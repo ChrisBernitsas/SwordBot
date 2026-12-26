@@ -78,7 +78,30 @@ python3 -B -m physics.benchmark --mode causal --mirrored-phases --episodes 320
 
 Repeat the benchmark with `--mode latency` for the other three rows. The manual capture below would resolve timing gaps left by the current data.
 
-### Optional localhost follow-up
+## Live follow-up, trial 1
+
+Lunar attacked OneClient with toggle sprint enabled. The three complete streams are preserved locally under `recordings/duel.ahWJi0DL/`. All passed schema, sequence, monotonic elapsed clock, and clean-stop checks. Lunar (entity 0) recorded 46 attack-down edges, 46 C0A swings, and 46 C02 sends to entity 1. Every send paired in order with a server attack and damage handler. Each C0A preceded its C02. The capture independently logged S14/S18/S19 on both clients (146/51/2 on Lunar and 241/7/8 on OneClient). It did not isolate the tracker timing cases.
+
+| Classification | Server tick or first → second tick |
+| --- | --- |
+| Opening iron-sword hit | 1337, 7 HP, fresh S12 |
+| Punch → rejected sprint punch, live target | 1570→1577, 1628→1633, 1984→1988, 2016→2021, 2042→2047, 2068→2072, 2090→2096, 2113→2117, 2137→2142, 2161→2165, 2222→2227, 2474→2479, 2493→2498, 2512→2517, 2540→2545, 2558→2563, 2582→2586, 2600→2604 |
+| Isolated fresh sprint punch | 2187, 1 HP, fresh S12, server clears sprint and Lunar ends tick sprinting |
+| Lethal punch → rejected sprint punch, zero-health target | 2245→2250. Preserve the rejection separately from living-target resistance. |
+| Punch → rejected sprint attack with iron sword selected | 2874→2878. C09 and C02 were processed in the same tick before the attacker's next living update. Effective incoming damage was still 1 HP. |
+| Punch → accepted sprint iron-sword override | 2915→2920 and 2949→2954. Slot handler ran the preceding tick. Incoming damage was 7 HP, prior damage 1, and only the 6 HP difference applied, capped by remaining health. Server cleared sprint and no S12 was sent. The second override was lethal. |
+
+The 19 living-target rejections had pre-hit resistance 13–16, unchanged health and server sprint at attack-handler exit, and no S12. In 16 cases Lunar END sprint remained true with forward and the sampled sprint binding held, and no C0B was sent in the attack tick. In ticks 2563, 2604 and 2878 the sampled forward binding was released, Lunar END sprint was false and C0B STOP followed C02. The server trace places each STOP after the rejected attack handler in the same tick. Tick END and packet samples do not directly expose the intermediate local sprint bit or physical sprint-key state under toggle sprint.
+
+Using the preceding client END state and the sampled attack-tick controls, the isolated next-tick motion prediction error across the 19 rejections was 0.01519–0.03184 blocks/tick with legacy movement and 0.00000376–0.0000959 with attack prediction. Together with the mapped fixture, this supports local attack slowdown and same-tick sprint restart independently of server damage acceptance. The diagnostic uses recorded pre-hit state per isolated comparison and does not measure free-running trajectory accuracy.
+
+Raw SHA-256 digests:
+
+- Lunar `a5fb5f0ba627f98c636ed8ade1f3060286ae7b5b116b3d9355997df2229cfc92`
+- OneClient `a682a28feaf56f0813f288ac5fb9f0a057e1cd5cf0f33a19e3717847d408fb37`
+- Server `cbc86f1fe97f7f38cc5dbddd1886c8287a7e322f3d91fba58815ebbdc6e4827f`
+
+### Localhost follow-up protocol
 
 Use only the rebuilt passive `out/recorder-only.jar` in the two clients. Start `bash server.sh --duel-trace` and join literally `localhost`. Use the flat floor, no armor and no regeneration, with both clients recording via J. Stop and save both before stopping the server. Keep the three local files and label the attempts with notes.
 
