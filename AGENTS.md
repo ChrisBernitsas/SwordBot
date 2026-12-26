@@ -23,6 +23,7 @@ Step by step, wants to understand why before building, short plain answers, uses
 | Hit detection and attack admission | Deterministic Survival targeting, click timing, and server admission checked against mapped Java. See [physics/README.md](physics/README.md#client-targeting-and-server-attack-admission). |
 | Player collision | Server push scans validated against 2,799 mapped Java cases. The normal-punch reanalysis finds plausible collision contributions, with exact hit-time motion still unobserved. See [physics/README.md](physics/README.md#player-to-player-collision). |
 | Integrated duel | Deterministic zero-latency flat-ground duel with separate client and server state. Integrated interactions have regression coverage. Live end-to-end validation is pending. See [physics/README.md](physics/README.md#deterministic-flat-ground-duel). |
+| Localhost duel validation | Paired client recording and opt-in authoritative capture are ready. Replay separates free-running error from same-input server comparisons. Manual trials are pending. See [DUEL-VALIDATION.md](DUEL-VALIDATION.md). |
 | Training | Pending. |
 
 Use the private [ChrisBernitsas/SwordBot](https://github.com/ChrisBernitsas/SwordBot) repository as `origin`. Preserve its independent history and check the branch and worktree before editing. Use focused phase or feature branches and pull requests for changes that need review, as in Bedwars Bot. Keep `main` as the validated baseline.
@@ -49,6 +50,7 @@ Run `bash test.sh` and the relevant targeted checks before committing. At meanin
 - `knockback.py`: knockback/explosion summary from recordings
 - `physics/`: independent damage, knockback, movement, targeting, attack input, and player collision components, plus the integrated duel and replay validators and [technical notes](physics/README.md)
 - `RESEARCH.md`: source registry and experimental verification status
+- `diagnostics/` and [DUEL-VALIDATION.md](DUEL-VALIDATION.md): localhost capture and replay workflow
 - `build.sh`, `server.sh`, `test.sh`, `tests/`, `SETUP.md`
 
 ## 6. Scripted bot behaviour

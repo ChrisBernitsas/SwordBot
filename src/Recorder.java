@@ -22,6 +22,8 @@ import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.settings.GameSettings;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
 import net.minecraft.network.Packet;
 import net.minecraft.network.PacketBuffer;
 import net.minecraft.network.play.client.C02PacketUseEntity;
@@ -214,6 +216,8 @@ public class Recorder {
          .append(",\"motion\":").append(vec(me.motionX, me.motionY, me.motionZ))
          .append(",\"health\":").append(me.getHealth())
          .append(",\"fall\":").append(me.fallDistance)
+         .append(",\"armor\":").append(me.getTotalArmorValue())
+         .append(",\"item\":").append(heldItem(me))
          .append(",\"others\":[");
         boolean first = true;
         for (EntityPlayer p : mc.theWorld.playerEntities) {
@@ -231,6 +235,11 @@ public class Recorder {
                 + ",\"yaw\":" + p.rotationYaw + ",\"headYaw\":" + p.rotationYawHead + ",\"pitch\":" + p.rotationPitch
                 + ",\"ground\":" + p.onGround + ",\"sprinting\":" + p.isSprinting() + ",\"blocking\":" + p.isBlocking()
                 + ",\"swinging\":" + p.isSwingInProgress + ",\"hurt\":" + p.hurtTime + "}";
+    }
+
+    private static int heldItem(EntityPlayer player) {
+        ItemStack item = player.getHeldItem();
+        return item == null ? 0 : Item.getIdFromItem(item.getItem());
     }
 
     private static String vec(double x, double y, double z) {

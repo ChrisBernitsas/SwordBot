@@ -1,0 +1,327 @@
+"""Replay two localhost recorder streams against a paired authoritative trace."""
+
+import argparse
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+import json
+import math
+from pathlib import Path
+
+from physics.damage import MeleeAttacker, PlayerDamageState, Weapon, resolve_melee_attempt
+from physics.duel import (
+    Duel, DuelAction, DuelConfig, MovementReport, PlayerSetup, ServerState, apply_server_movement,
+)
+from physics.knockback import add_sprint_knockback, encode_velocity_packet, melee_knockback
+from physics.movement import ClientMovement, FlatGround, MovementInput
+
+
+ITEMS = {
+    0: Weapon.EMPTY_HAND, 268: Weapon.WOOD_SWORD, 283: Weapon.GOLD_SWORD,
+    272: Weapon.STONE_SWORD, 267: Weapon.IRON_SWORD, 276: Weapon.DIAMOND_SWORD,
+}
+
+
+def read_trace(path, schema, reason):
+    with Path(path).open(encoding="utf-8") as stream:
+        rows = [json.loads(line) for line in stream]
+    if (not rows or rows[0]["type"] != "start" or rows[0].get("schema") != schema
+            or rows[-1]["type"] != "end" or rows[-1].get("reason") != reason):
+        raise ValueError(f"{path}: expected a clean schema {schema} trace ending with {reason}")
+    for seq, row in enumerate(rows):
+        if row["seq"] != seq or row["type"] == "capture_error":
+            raise ValueError(f"{path}: invalid capture at row {seq + 1}")
+        if seq and row["elapsed_ns"] < rows[seq - 1]["elapsed_ns"]:
+            raise ValueError(f"{path}: elapsed clock regressed at row {seq + 1}")
+    return rows
+
+
+def index_client(rows):
+    ticks = {}
+    attacks = []
+    velocity = []
+    for row in rows:
+        if row["type"] == "attack":
+            attacks.append(row["target"])
+        elif row["type"] == "velocity" and row["id"] == rows[0]["me"]:
+            velocity.append(tuple(row["raw"]))
+        elif row["type"] == "tick":
+            if row["tick"] != len(ticks):
+                raise ValueError("client tick sequence is discontinuous")
+            ticks[row["tick"]] = row, tuple(attacks), tuple(velocity)
+            attacks = []
+            velocity = []
+    return ticks
+
+
+def by_id(row):
+    states = {state["id"]: state for state in row["states"]}
+    if len(states) != 2:
+        raise ValueError("server row must contain two unique players")
+    return states
+
+
+def damage_state(state):
+    return PlayerDamageState(
+        health=state["health"], hurt_resistant_time=state["resistance"],
+        max_hurt_resistant_time=state["max_resistance"], hurt_time=state["hurt"],
+        last_damage=state["last_damage"], armor_points=state["armor"], blocking=state["blocking"],
+    )
+
+
+def weapon(item):
+    if item not in ITEMS:
+        raise ValueError(f"unsupported item ID {item}, use only empty hands and unenchanted swords")
+    return ITEMS[item]
+
+
+@dataclass
+class Metrics:
+    errors: dict = field(default_factory=lambda: defaultdict(list))
+    flags: Counter = field(default_factory=Counter)
+    counts: Counter = field(default_factory=Counter)
+
+    def compare(self, name, actual, predicted):
+        self.counts[name] += 1
+        self.flags[name] += actual != predicted
+
+    def difference(self, name, actual, predicted):
+        error = math.dist(actual, predicted) if isinstance(actual, (list, tuple)) else abs(actual - predicted)
+        self.errors[name].append(error)
+
+    def report(self):
+        lines = []
+        for name, values in sorted(self.errors.items()):
+            rms = math.sqrt(sum(value * value for value in values) / len(values))
+            lines.append(f"{name}: n={len(values)} RMS={rms:.8g} max={max(values):.8g} final={values[-1]:.8g}")
+        for name, count in sorted(self.counts.items()):
+            lines.append(f"{name}: {self.flags[name]}/{count} mismatches")
+        return lines
+
+
+def inspect_attacks(rows, metrics):
+    """Separate same-input mechanics checks from the open-loop duel prediction."""
+    context = None
+    for row in rows:
+        kind = row["type"]
+        if kind == "attack_begin":
+            if context is not None:
+                raise ValueError("nested server attack handler")
+            context = row, None, None, None
+        elif context is None:
+            continue
+        else:
+            begin, damage, accepted, velocity = context
+            source, target = begin["player"], begin["target"]
+            if kind == "damage_begin" and row["player"] == target and row["attacker"] == source:
+                damage = row
+            if kind == "damage_end" and row["player"] == target and row["attacker"] == source:
+                accepted = row["accepted"]
+            if kind == "velocity_send" and row["player"] == target and row["target"] == target:
+                velocity = row["raw"]
+            if kind != "attack_end":
+                context = begin, damage, accepted, velocity
+                continue
+            if (row["player"], row["target"]) != (source, target):
+                raise ValueError("mismatched server attack handler")
+            context = None
+            if damage is None:
+                continue
+            if accepted is None:
+                raise ValueError("missing server damage return")
+            states = by_id(damage)
+            a, b = states[source], states[target]
+            attacker = MeleeAttacker(weapon(a["item"]), a["sprinting"], a["fall"], a["ground"])
+            result = resolve_melee_attempt(attacker, damage_state(b))
+            after = by_id(row)[target]
+            metrics.compare("same-input damage acceptance", accepted, result.accepted)
+            metrics.difference("same-input raw damage (HP)", damage["incoming"], result.incoming_damage)
+            metrics.difference("same-input final health (HP)", after["health"], result.target.health)
+            metrics.compare("same-input resistance", after["resistance"], result.target.hurt_resistant_time)
+            metrics.compare("same-input velocity presence", velocity is not None, result.sends_velocity)
+            if velocity is None or not result.sends_velocity:
+                continue
+            if result.base_knockback:
+                # The sampler choice is hidden. Vertical is independent of its direction.
+                try:
+                    vector = melee_knockback(a["pos"], b["pos"], b["motion"], attacker_yaw=a["yaw"],
+                                             sprinting=result.sprint_bonus)
+                except ValueError as error:
+                    if "near-overlapping" not in str(error):
+                        raise
+                    vector = melee_knockback(a["pos"], b["pos"], b["motion"], attacker_yaw=a["yaw"],
+                                             sprinting=result.sprint_bonus, overlap_direction=(1, 0))
+                    metrics.difference("same-input overlap Y (wire units)", velocity[1],
+                                       encode_velocity_packet(vector)[1])
+                    continue
+            else:
+                vector = add_sprint_knockback(b["motion"], a["yaw"])
+            metrics.difference("same-input velocity (wire units)", velocity, encode_velocity_packet(vector))
+    if context is not None:
+        raise ValueError("unterminated server attack handler in comparison window")
+
+
+def server_state(state):
+    return ServerState(tuple(state["pos"]), tuple(state["motion"]), state["ground"],
+                       state["yaw"], state["pitch"], state["sprinting"], state["fall"],
+                       weapon(state["item"]), damage_state(state))
+
+
+def inspect_moves(rows, metrics, floor_height):
+    """Compare the shadow step at each complete movement-handler boundary."""
+    begin = None
+    world = FlatGround(floor_height)
+    for row in rows:
+        if row["type"] == "move_begin":
+            if begin is not None:
+                raise ValueError("nested server movement handler")
+            begin = row
+        elif row["type"] == "move_end":
+            if begin is None or row["player"] != begin["player"]:
+                raise ValueError("mismatched server movement handler")
+            player = row["player"]
+            old, new = by_id(begin), by_id(row)
+            neighbor = next(entity for entity in old if entity != player)
+            start, other = server_state(old[player]), server_state(old[neighbor])
+            end = new[player]
+            # The real accepted report is used only in this isolated comparison.
+            report = MovementReport(player, tuple(end["pos"]), end["ground"], end["yaw"], end["pitch"], None)
+            predicted, predicted_other = apply_server_movement(start, other, report, world)
+            metrics.difference("same-input shadow mover motion (blocks/tick)", end["motion"], predicted.velocity)
+            metrics.difference("same-input shadow neighbor motion (blocks/tick)",
+                               new[neighbor]["motion"], predicted_other.velocity)
+            begin = None
+    if begin is not None:
+        raise ValueError("unterminated server movement handler in comparison window")
+
+
+def action(row, presses, opponent):
+    keys = row["keys"]
+    return DuelAction(
+        movement=MovementInput(keys["w"], keys["s"], keys["a"], keys["d"], keys["jump"], keys["sprint"]),
+        yaw=row["me"]["headYaw"], pitch=row["me"]["pitch"], attack_presses=presses.count(opponent),
+        attack_held=keys["attack"], block=keys["use"], weapon=weapon(row["item"]),
+    )
+
+
+def replay(server, clients, after, count, floor_height, seed):
+    ids = tuple(rows[0]["me"] for rows in clients)
+    if ids[0] == ids[1]:
+        raise ValueError("the two client captures must represent distinct players")
+    client_ticks = tuple(index_client(rows) for rows in clients)
+    server_ticks = {}
+    events = defaultdict(list)
+    for row in server[1:-1]:
+        events[row["tick"]].append(row)
+        if row["type"] == "tick_end":
+            server_ticks[row["tick"]] = row
+
+    server_anchor, *client_anchors = after
+    for offset in range(count + 1):
+        if server_anchor + offset not in server_ticks or any(
+            anchor + offset not in ticks for anchor, ticks in zip(client_anchors, client_ticks)
+        ):
+            raise ValueError(f"missing complete aligned tick at offset {offset}")
+    baseline = by_id(server_ticks[server_anchor])
+    if set(baseline) != set(ids):
+        raise ValueError("server and client entity IDs differ")
+
+    setups = []
+    for player, ticks, anchor in zip(ids, client_ticks, client_anchors):
+        own = ticks[anchor][0]
+        s = baseline[player]
+        if (s["resistance"] or s["sprinting"] or s["blocking"] or own["me"]["sprinting"]
+                or not own["me"]["ground"] or not s["ground"] or own["me"]["blocking"]):
+            raise ValueError("choose a settled baseline outside hurt resistance, sprint and item use")
+        setups.append(PlayerSetup(
+            ClientMovement(tuple(own["me"]["pos"]), tuple(own["motion"]), own["me"]["ground"]),
+            damage_state(s), weapon(s["item"]), own["me"]["yaw"], own["me"]["pitch"], s["fall"],
+            tuple(s["motion"]),
+        ))
+    duel = Duel(*setups, seed=seed, config=DuelConfig(floor_height=floor_height, max_ticks=count))
+    metrics = Metrics()
+    ordering = []
+    compared = 0
+    for offset in range(1, count + 1):
+        tick = server_anchor + offset
+        rows = events[tick]
+        inspect_attacks(rows, metrics)
+        inspect_moves(rows, metrics, floor_height)
+        actual_server = by_id(server_ticks[tick])
+        attack_ids = [(r["player"], r["target"]) for r in rows if r["type"] == "attack_begin"]
+        wire = [(r["target"], tuple(r["raw"])) for r in rows
+                if r["type"] == "velocity_send" and r["player"] == r["target"]]
+        if attack_ids:
+            phases = [f'{r["type"]}:{r["player"]}' for r in rows
+                      if r["type"] not in ("tick_begin", "tick_end")]
+            ordering.append((tick, phases))
+
+        if duel.outcome is not None:
+            continue
+        observed = [ticks[anchor + offset] for anchor, ticks in zip(client_anchors, client_ticks)]
+        result = duel.step(*(action(row, presses, ids[1 - i]) for i, (row, presses, _) in enumerate(observed)))
+        compared += 1
+        predicted_ids = [(ids[e.intent.attacker], ids[e.intent.target]) for e in result.attacks]
+        predicted_wire = [(ids[e.velocity.target], e.velocity.wire) for e in result.attacks if e.velocity is not None]
+        metrics.compare("ordered attack IDs per tick", attack_ids, predicted_ids)
+        metrics.compare("ordered S12 wires per tick", wire, predicted_wire)
+        for i, ((local, _, received), client, state) in enumerate(zip(observed, duel.clients, duel.server)):
+            s = actual_server[ids[i]]
+            label = "AB"[i]
+            metrics.compare(f"{label} capture S12 send/receive per aligned tick",
+                            tuple(raw for target, raw in wire if target == ids[i]), received)
+            metrics.difference(f"{label} client position (blocks)", local["me"]["pos"], client.movement.position)
+            metrics.difference(f"{label} client motion (blocks/tick)", local["motion"], client.movement.velocity)
+            metrics.difference(f"{label} client health (HP)", local["health"], client.health)
+            metrics.difference(f"{label} server position (blocks)", s["pos"], state.feet)
+            metrics.difference(f"{label} server motion (blocks/tick)", s["motion"], state.velocity)
+            metrics.difference(f"{label} server health (HP)", s["health"], state.damage.health)
+            metrics.compare(f"{label} server resistance", s["resistance"], state.damage.hurt_resistant_time)
+            for flag in ("sprinting", "blocking", "ground"):
+                client_flag = {"sprinting": client.movement.sprinting, "blocking": client.blocking,
+                               "ground": client.movement.on_ground}[flag]
+                server_flag = {"sprinting": state.sprinting, "blocking": state.damage.blocking,
+                               "ground": state.on_ground}[flag]
+                metrics.compare(f"{label} client {flag}", local["me"][flag], client_flag)
+                metrics.compare(f"{label} server {flag}", s[flag], server_flag)
+                metrics.compare(f"{label} capture client/server {flag}", local["me"][flag], s[flag])
+    return metrics, ordering, compared
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("server", type=Path)
+    parser.add_argument("clients", type=Path, nargs=2, metavar="CLIENT")
+    parser.add_argument("--after", nargs=3, type=int, metavar=("SERVER_TICK", "A_TICK", "B_TICK"))
+    parser.add_argument("--ticks", type=int, default=40)
+    parser.add_argument("--floor-height", type=int, default=4)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--events", action="store_true", help="print server phase order in every attack tick")
+    args = parser.parse_args()
+    try:
+        server = read_trace(args.server, 1, "shutdown")
+        clients = tuple(read_trace(path, 2, "manual") for path in args.clients)
+        if args.after is None:
+            for label, rows in zip(("server", "A", "B"), (server, *clients)):
+                print(f"{label} landmarks (wall clock is a coarse alignment aid)")
+                tick = None
+                for row in rows:
+                    if row["type"] in ("tick", "tick_begin"):
+                        tick = row["tick"]
+                    if row["type"] in ("attack_begin", "attack", "hurt"):
+                        print(f'  tick {tick} seq {row["seq"]} ms {row["ms"]} {row["type"]}')
+            return
+        if args.ticks < 1:
+            raise ValueError("--ticks must be positive")
+        metrics, ordering, compared = replay(server, clients, args.after, args.ticks, args.floor_height, args.seed)
+    except (KeyError, ValueError, OSError) as error:
+        parser.error(str(error))
+    print(f"Anchors server/A/B {tuple(args.after)}  |  seed {args.seed}  |  open-loop ticks {compared}/{args.ticks}")
+    for line in metrics.report():
+        print(line)
+    if args.events:
+        for tick, phases in ordering:
+            print(f"server tick {tick}: {' → '.join(phases)}")
+
+
+if __name__ == "__main__":
+    main()

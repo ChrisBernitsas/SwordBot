@@ -28,4 +28,16 @@ spawn-animals=false
 spawn-npcs=false
 PROPS
 fi
-"$(/usr/libexec/java_home -v 1.8)/bin/java" -Xmx2G -jar server.jar nogui
+trace=()
+if [ "${1:-}" = "--duel-trace" ]; then
+  if ! grep -qx 'server-ip=127.0.0.1' server.properties; then
+    echo "Duel diagnostics require server-ip=127.0.0.1." >&2
+    exit 1
+  fi
+  bash ../diagnostics/build.sh
+  mkdir -p ../recordings
+  dir="$(mktemp -d ../recordings/duel.XXXXXXXX)"
+  trace=("-javaagent:../out/duel-trace-agent.jar=$dir/server.jsonl")
+  echo "Recording authoritative duel events to $dir/server.jsonl"
+fi
+"$(/usr/libexec/java_home -v 1.8)/bin/java" -Xmx2G "${trace[@]}" -jar server.jar nogui

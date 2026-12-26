@@ -321,26 +321,34 @@ class Duel:
         player = report.player
         state = self._server[player]
         neighbor = self._server[1 - player]
-        sprint = state.sprinting if report.sprint_change is None else report.sprint_change
-        dy = report.feet[1] - state.feet[1]
-        # Server motion is a shadow update from old server state and packet facts.
-        jumped = state.on_ground and not report.on_ground and dy > 0.0
-        shadow = step_movement(
-            ClientMovement(state.feet, state.velocity, state.on_ground, sprint_ticks=int(state.sprinting)),
-            MovementInput(jump=jumped), self._world, yaw=report.yaw, sprint_override=sprint,
+        self._server[player], self._server[1 - player] = apply_server_movement(
+            state, neighbor, report, self._world,
         )
-        fall_distance = 0.0 if report.on_ground else state.fall_distance
-        if not report.on_ground and dy < 0.0:
-            fall_distance = float32(fall_distance + float32(-dy))
-        state = replace(
-            state, feet=report.feet, on_ground=report.on_ground, velocity=shadow.velocity,
-            yaw=report.yaw, pitch=report.pitch, sprinting=sprint, fall_distance=fall_distance,
-            damage=tick_hurt_animation(state.damage),
-        )
-        velocity, other_velocity = resolve_player_push(
-            CollisionBody(state.feet, state.velocity),
-            CollisionBody(neighbor.feet, neighbor.velocity, pushable=not neighbor.damage.dead),
-            server_side=True,
-        )
-        self._server[player] = replace(state, velocity=velocity)
-        self._server[1 - player] = replace(neighbor, velocity=other_velocity)
+
+
+def apply_server_movement(
+    state: ServerState, neighbor: ServerState, report: MovementReport, world: FlatGround,
+) -> Tuple[ServerState, ServerState]:
+    """Apply the duel's shadow movement and post-report push to both server states."""
+    sprint = state.sprinting if report.sprint_change is None else report.sprint_change
+    dy = report.feet[1] - state.feet[1]
+    # Server motion is a shadow update from old server state and packet facts.
+    jumped = state.on_ground and not report.on_ground and dy > 0.0
+    shadow = step_movement(
+        ClientMovement(state.feet, state.velocity, state.on_ground, sprint_ticks=int(state.sprinting)),
+        MovementInput(jump=jumped), world, yaw=report.yaw, sprint_override=sprint,
+    )
+    fall_distance = 0.0 if report.on_ground else state.fall_distance
+    if not report.on_ground and dy < 0.0:
+        fall_distance = float32(fall_distance + float32(-dy))
+    state = replace(
+        state, feet=report.feet, on_ground=report.on_ground, velocity=shadow.velocity,
+        yaw=report.yaw, pitch=report.pitch, sprinting=sprint, fall_distance=fall_distance,
+        damage=tick_hurt_animation(state.damage),
+    )
+    velocity, other_velocity = resolve_player_push(
+        CollisionBody(state.feet, state.velocity),
+        CollisionBody(neighbor.feet, neighbor.velocity, pushable=not neighbor.damage.dead),
+        server_side=True,
+    )
+    return replace(state, velocity=velocity), replace(neighbor, velocity=other_velocity)
