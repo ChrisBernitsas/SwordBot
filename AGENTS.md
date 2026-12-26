@@ -1,38 +1,36 @@
-# SwordBot: Minecraft 1.8.9 PvP bot (project handoff)
+# SwordBot: Minecraft 1.8.9 combat research
 
-Handoff written 2026-12-25 from a planning and build session between Christopher (the user) and Claude.
+The original planning and build session is preserved in [swordbot-handoff.md](swordbot-handoff.md).
 
 ## 1. Goal
 - Build the strongest possible 1.8.9 **sword duel** bot: flat ground, no blocks, one opponent.
 - "Legit but superhuman": no hacks (no reach, velocity, hitbox or packet changes; only key/mouse style input and
   only information a player's client has), but reactions and timing may exceed a human's.
-- Later (not now): top-bridge PvP, then blocks, then Bedwars (blocks, shears, gapples, fireballs, TNT, beds).
+- SwordBot is the combat research workstream for Bedwars AI. Keep it in a separate repository from Bedwars Bot and transfer validated combat components when their interfaces are ready.
+- Start with flat-ground sword combat, then add varied equipment and health, terrain and void awareness, block interactions, utilities, and tactical decisions. Keep observation and skill interfaces open to those stages.
 
 ## 2. How the user likes to work
 Step by step, wants to understand why before building, short plain answers, uses the tools they already have.
 
-## 3. Current state (read this first)
-| Piece | State |
-|---|---|
-| Scripted bot | Built on the user's Mac, loaded in OneClient, fought the user. User: **Max is pretty good; only Max** |
-| Local server | Running vanilla 1.8.9, both accounts can join localhost |
-| Recorder (`src/Recorder.java`) | Just written. Only type-checked against hand-made stubs. **Never compiled against real Minecraft/Forge or run** |
-| `knockback.py` | Passes a synthetic test only |
-| Simulator, training | Not started |
+## 3. Current progress and Git workflow
 
-**Immediate next steps**
-1. `bash build.sh`; fix any compile errors in Recorder.java.
-2. Replace the old `examplemod-1.0.0.jar` with `out/bot-and-recorder.jar`.
-3. Bot OFF, J on the alt, main punches it while it stands still: ~20 normal and ~20 sprint hits, spaced out.
-4. `python3 knockback.py <combat-recordings>`. Vanilla expectation for a standing target (from memory of the
-   1.8.9 code, verify): normal ~0.40 horizontal / ~0.36 vertical; sprint ~0.90 / ~0.46.
-5. Start the simulator and replay recordings through it.
+| Milestone | State |
+|---|---|
+| Local scripted bot and recorder | Scripted bot runs only in singleplayer or on localhost. Recorder 0.2 builds against Forge and has live localhost validation. |
+| Knockback | Validated isolated normal and sprint punches with the recorder and checked the physics against mapped Java. See [KNOCKBACK-EXPERIMENT.md](KNOCKBACK-EXPERIMENT.md) for remaining live horizontal discrepancies. |
+| Flat-ground movement | Validated against mapped Java and replayed all 21 recorded post-hit trajectories. Active inputs have deterministic coverage. |
+| Melee damage and hurt resistance | Validated against 2,304 mapped Java cases through commit `0bde92a`. Live boundary timing and damage overrides still need controlled local captures. |
+| Full simulator and training | Component physics is in place. End-to-end duel simulation and training are pending. |
+
+Use the private [ChrisBernitsas/SwordBot](https://github.com/ChrisBernitsas/SwordBot) repository as `origin`. Preserve its independent history and check the branch and worktree before editing. Use focused phase or feature branches and pull requests for changes that need review, as in Bedwars Bot. Keep `main` as the validated baseline.
+
+Run `bash test.sh` and the relevant targeted checks before committing. At meaningful milestones, commit independently tested components with their tests and documentation, push the validated branch, and verify the remote ref matches the local commit. Record the distinction between automated tests, mapped Java comparisons, and live evidence. Keep credentials, game account files, raw recordings, JARs, server worlds, generated dependencies and build output local. Keep [RESEARCH.md](RESEARCH.md) incremental and record verification status.
 
 ## 4. Environment
 - MacBook Pro, Apple M4 Pro, 24 GB, macOS, arm64.
 - Java: Zulu 8 (x86_64, 1.8.0_502), an Oracle arm64 1.8 browser-plugin JRE (server.sh currently picks this one and
   works), Zulu 17 (used to run Gradle). Git 2.50.
-- Project folder on the Mac: `~/Downloads/swordbot`.
+- Project folder on the Mac: `~/Desktop/Bedwars AI/SwordBot`.
 - Bot client: OneClient, profile "1.8.9 Fabric" (Ornithe), alt account. User's client: Lunar, main account.
 - Build: the `lineargraph/Forge1.8.9Template` repo (architectury loom), cloned into `template/` by build.sh.
   Mod id/jar name default to `examplemod`; our classes use `@Mod` ids `swordbot` and `combatrecorder`.
@@ -46,6 +44,8 @@ Step by step, wants to understand why before building, short plain answers, uses
 - `src/SwordBot.java`: Forge glue (reads state, presses keys, turns)
 - `src/Recorder.java`: passive per-tick and packet logger (JSON lines)
 - `knockback.py`: knockback/explosion summary from recordings
+- `physics/`: independent damage, knockback, and movement components with replay validators and [technical notes](physics/README.md)
+- `RESEARCH.md`: source registry and experimental verification status
 - `build.sh`, `server.sh`, `test.sh`, `tests/`, `SETUP.md`
 
 ## 6. Scripted bot behaviour
@@ -68,7 +68,7 @@ Step by step, wants to understand why before building, short plain answers, uses
 the void); click rule ignores ping; reaction delay applies only to opponent position, not to hurt timers.
 
 ## 7. 1.8.9 mechanics that matter
-- A target normally takes a new hit every 10 ticks (hurt-resistance window), so CPS matters much less than timing.
+- Equal or weaker damage is rejected during the first ten resistance ticks. Stronger damage can apply the difference without refreshing the window. An accepted sprint override can still apply sprint-only knockback.
 - Miss penalty: a miss sets a 10-tick counter, but it **resets on any tick where attack isn't held**
   (`sendClickBlockToController(false)`). The user noticed this in game; an earlier claim of a flat 10-tick lockout
   was wrong.
@@ -79,10 +79,11 @@ the void); click rule ignores ping; reaction delay applies only to opponent posi
 
 ## 8. Plan for the trained bot
 ### Simulator (most important)
-- Python, vectorised, flat ground only at first; give it a block-grid interface from the start.
-- Port 1.8.9 movement, sprinting, collision, reach/hit detection, hurt window, knockback, damage/armour, latency.
-- Validate tick by tick against recordings and the real server. Model only what affects the fight.
-- Randomise knockback (and later explosion) strengths so the policy doesn't depend on exact values.
+1. Complete controlled localhost validation of the damage boundaries and active movement cases as needed. Pause for the user before collecting live recordings.
+2. Add and verify flat-ground attack targeting, reach, and player collision as independently testable components.
+3. Compose the existing components in a deterministic two-player tick loop with explicit server state, client-observed state, packet application, and event order. Replay controlled exchanges end to end.
+4. Validate local latency and observation timing before using them in the simulator. Extend the environment interface to a block grid and add equipment and terrain cases when the curriculum reaches them.
+5. Begin policies or training after the relevant simulator behavior has been validated and the work is authorized.
 
 ### Ping
 Per player, random each match, with jitter (e.g. 0-150 ms): delayed view of the opponent, delayed hit
@@ -138,9 +139,11 @@ JSON lines. `start` (own entity id, server), `tick` (ping, keys, own state, moti
 within 16 blocks), and packet events `velocity`, `explosion`, `hurt`, `attack`, `action` (sprint/sneak changes).
 No player names are stored. It can't see the opponent's key presses; crits and damage must be inferred.
 
-Caveats: the "attacker sprinting" grouping in knockback.py reads the last tick's flag of the nearest player and can
-be wrong; velocity packets also follow non-player damage; potions, held item and enchantments aren't recorded;
-the packet tap reads world state from the network thread.
+Recorder 0.2 uses a per-session ordered queue with sequence numbers and monotonic timestamps. The packet tap reads
+packet fields on the network thread, and the client tick path snapshots world state. The attacker sprint grouping
+in `knockback.py` uses the nearest player's last observed flag. Treat it as an inference. Keep controlled run
+labels separate from inferred attacker inputs. Velocity can have other causes, and the recorder omits exact server
+hit-time state, potions, held items and enchantments.
 
 ## 12. Prior art
 - github.com/robbiebusinessacc/rl-mc-pvp-bot: 1.8 sword bot, NumPy sim (2.44M env-steps/s, position RMSE 0.007

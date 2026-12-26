@@ -1,7 +1,52 @@
+# Local Minecraft runtime, build outputs, and dependency caches
 /out/
 /server/
 /template/
-/recordings/
-/combat-recordings/
+.gradle/
+build/
+run/
+.minecraft/
+mods/
+*.jar
+*.class
+
+# Captures, replay and generated model data
+recordings/
+combat-recordings/
+datasets/
+checkpoints/
+*.jsonl
+*.mcpr
+*.log
+*.npy
+*.npz
+*.pt
+*.pth
+*.onnx
+
+# Local credentials and Minecraft launcher/account data
+.env
+.env.*
+!.env.example
+credentials.json
+launcher_accounts*.json
+launcher_profiles*.json
+launcher_msa_credentials*.bin
+profilekeys/
+servers.dat*
+accounts.json
+usercache.json
+usernamecache.json
+ops.json
+whitelist.json
+banned-players.json
+banned-ips.json
+*.pem
+*.key
+*.p12
+
+# Python and OS caches
 __pycache__/
+.pytest_cache/
+.venv/
 .DS_Store
