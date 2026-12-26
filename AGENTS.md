@@ -24,6 +24,7 @@ Step by step, wants to understand why before building, short plain answers, uses
 | Player collision | Server push scans validated against 2,799 mapped Java cases. The normal-punch reanalysis finds plausible collision contributions, with exact hit-time motion still unobserved. See [physics/README.md](physics/README.md#player-to-player-collision). |
 | Integrated duel | Deterministic zero-latency flat-ground duel with separate client and server state. Integrated interactions have regression coverage. Live-confirmed corrections separate effective attack damage, sprint-only server motion and ordered movement handlers. The default free-running schedule remains idealized. See [physics/README.md](physics/README.md#deterministic-flat-ground-duel). |
 | Causal scheduling | Independent client and server clocks, packet stage logging, per-connection FIFO and delay hooks have deterministic coverage. The scheduler separates explicit sword release from the held key and sends final S06 health when a queued movement report follows lethal damage. The timing follow-up still shows 569 movement/attack order mismatches over 814 scored ticks. |
+| Simulated latency | Per-player directional delays and FIFO jitter, independent phases, frame task draining and client catch-up are implemented. Deterministic timing and combat cases pass. Aggregate comparison against both localhost captures and remaining timing differences are in [DUEL-LATENCY-RESULTS.md](DUEL-LATENCY-RESULTS.md). Live injected delay remains pending. |
 | Localhost duel validation | The [timing follow-up](DUEL-TIMING-RESULTS.md) confirms both clients’ markers, all 24 damage handlers, and 11,264 movement-handler motion comparisons. Lunar retained block across two false held-use spans. Observed packet ordering is checked separately from prediction. Opposed simultaneous attacks remain pending. |
 | Training | Pending. |
 
@@ -87,12 +88,11 @@ the void); click rule ignores ping; reaction delay applies only to opponent posi
 ### Simulator (most important)
 1. Complete controlled localhost validation of the damage boundaries and active movement cases as needed. Pause for the user before collecting live recordings.
 2. Replay controlled exchanges through the integrated duel and compare event order and motion against localhost server diagnostics. Include close passes, block/release timing, and hits before and after movement reports.
-3. Keep improving client frame and server handler scheduling with the completed loopback timing capture. Resolve focus attribution and packet arrival versus handler phase before testing injected delay. Extend to a block grid and add equipment and terrain cases when the curriculum reaches them.
+3. Compare the packet and application phases under controlled injected delay after agreeing on a live experiment with the user. Resolve focus attribution and capture receive-to-handler timing as needed. Extend to a block grid and add equipment and terrain cases when the curriculum reaches them.
 4. Begin policies or training after the relevant simulator behavior has been validated and the work is authorized.
 
 ### Ping
-Per player, random each match, with jitter (e.g. 0-150 ms): delayed view of the opponent, delayed hit
-registration, delayed knockback. Bot observes estimated pings and its own recent actions.
+The simulator supports per-player outbound and inbound delays with a nominal transport RTT of 0–150 ms and independently seeded jitter. The current observation API exposes the applied local state and opponent view. Estimated ping and recent-action features belong to later policy work.
 For live tests, write a small TCP delay proxy between a client and the local server (not written yet; SwordBot
 accepts `localhost:<port>`).
 

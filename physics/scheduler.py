@@ -4,6 +4,7 @@ import heapq
 from collections import deque
 from dataclasses import dataclass, replace
 from enum import Enum
+from random import Random
 from typing import Callable, Optional, Tuple, Union
 
 from physics._math import Vec3, float32
@@ -12,25 +13,7 @@ from physics.duel import (
     AttackIntent, ClientState, Duel, DuelAction, MovementReport, Observation, OpponentView,
     TickResult, VelocityUpdate, validate_action,
 )
-
-
-TICK_NS = 50_000_000
-
-
-@dataclass(frozen=True)
-class TickClock:
-    phase_ns: int = 0
-    period_ns: int = TICK_NS
-    intervals_ns: Tuple[int, ...] = ()
-
-    def __post_init__(self):
-        if type(self.phase_ns) is not int or self.phase_ns < 0:
-            raise ValueError("clock phase must be a nonnegative integer")
-        if any(type(interval) is not int or interval <= 0 for interval in (self.period_ns, *self.intervals_ns)):
-            raise ValueError("clock intervals must be positive integers")
-
-    def interval_after(self, tick: int) -> int:
-        return self.intervals_ns[tick] if tick < len(self.intervals_ns) else self.period_ns
+from physics.timing import ClientClock, LinkTiming, TICK_NS, TickClock, client_frames
 
 
 @dataclass(frozen=True)
@@ -110,6 +93,7 @@ class PacketEvent:
     time_ns: int
     stage: Stage
     packet: Packet
+    sampled_delay_ns: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -131,18 +115,31 @@ class ScheduledTick:
 class DuelScheduler:
     """Own a fresh Duel and advance its event timeline one server tick at a time.
 
-    Delay is an optional nonnegative integer nanosecond callback, called once
-    per packet at generation. Per-direction, per-player FIFO is preserved.
+    Link profiles use independent seeded jitter per connection direction.
+    A delay callback can instead provide one nonnegative sample per packet.
     """
 
     def __init__(
         self, duel: Duel, *, server_clock: TickClock = TickClock(),
-        client_clocks: Tuple[TickClock, TickClock] = (TickClock(), TickClock()),
+        client_clocks: Tuple[ClientClock, ClientClock] = (TickClock(), TickClock()),
         delay_ns: Optional[Callable[[Packet, int], int]] = None,
+        links: Optional[Tuple[LinkTiming, LinkTiming]] = None,
+        timing_seed: int = 0,
     ):
+        if len(client_clocks) != 2 or (links is not None and len(links) != 2):
+            raise ValueError("expected a clock and link settings for each of the two clients")
+        if links is not None and delay_ns is not None:
+            raise ValueError("choose link settings or a delay callback")
+        if type(timing_seed) is not int:
+            raise ValueError("timing seed must be an integer")
         self.duel = duel
-        self._clocks = client_clocks
-        self._next_client = [clock.phase_ns for clock in client_clocks]
+        seed_rng = Random(timing_seed)
+        self._client_frames = [client_frames(clock, Random(seed_rng.getrandbits(64))) for clock in client_clocks]
+        self._next_frame = [next(frames) for frames in self._client_frames]
+        self._server_rng = Random(seed_rng.getrandbits(64))
+        self._link_rngs = {(player, to_server): Random(seed_rng.getrandbits(64))
+                           for player in (0, 1) for to_server in (True, False)}
+        self._links = links
         self._client_ticks = [0, 0]
         self._next_server = server_clock.phase_ns
         self._server_clock = server_clock
@@ -164,6 +161,10 @@ class DuelScheduler:
             raise ValueError("player ID must be 0 or 1")
         return Observation(self.duel.clients[player], self._views[player])
 
+    def step_observed(self, action_for: Callable[[int, int, Observation], DuelAction]) -> ScheduledTick:
+        """Give the controller only the client state and last applied opponent view."""
+        return self.step(lambda player, tick: action_for(player, tick, self.observe(player)))
+
     def step(self, action_for: Callable[[int, int], DuelAction]) -> ScheduledTick:
         """Sample inputs at each client clock. Client tick indices start at zero."""
         if self.duel.outcome is not None:
@@ -171,36 +172,41 @@ class DuelScheduler:
         self._events = []
         completed = []
         while True:
-            now = min(self._next_server, *self._next_client)
+            now = min(self._next_server, *(time for time, _ in self._next_frame))
             if self._transit:
                 now = min(now, self._transit[0][0])
             self._deliver(now)
-            for player, next_tick in enumerate(self._next_client):
-                if now == next_tick:
-                    self._apply_inbound(player, now)
+            for player, (deadline, count) in enumerate(self._next_frame):
+                if now != deadline:
+                    continue
+                self._apply_inbound(player, now)
+                for _ in range(count):
                     tick = self._client_ticks[player]
                     self._generate_client(player, action_for(player, tick), now)
                     completed.append(ClientTick(player, tick, now, self.duel.clients[player]))
                     self._client_ticks[player] += 1
-                    self._next_client[player] += self._clocks[player].interval_after(tick)
+                self._next_frame[player] = next(self._client_frames[player])
             self._deliver(now)
             if now == self._next_server:
                 result = self._process_server(now)
-                self._next_server += self._server_clock.interval_after(result.tick - 1)
+                self._next_server += self._server_clock.interval_after(result.tick - 1, self._server_rng)
                 self._deliver(now)
                 return ScheduledTick(result, now, tuple(completed), tuple(self._events))
 
     def _send(self, packet: Packet, now: int) -> None:
-        delay = 0 if self._delay_ns is None else self._delay_ns(packet, now)
+        lane = packet.player, packet.to_server
+        if self._links is not None:
+            delay = self._links[packet.player].sample(packet.to_server, self._link_rngs[lane])
+        else:
+            delay = 0 if self._delay_ns is None else self._delay_ns(packet, now)
         if type(delay) is not int or delay < 0:
             raise ValueError("packet delay must be a nonnegative integer")
-        lane = packet.player, packet.to_server
         due = max(now + delay, self._lane_due.get(lane, now))
         self._lane_due[lane] = due
         sequence = self._sequence
         self._sequence += 1
         heapq.heappush(self._transit, (due, sequence, packet))
-        self._events.append(PacketEvent(sequence, now, Stage.GENERATED, packet))
+        self._events.append(PacketEvent(sequence, now, Stage.GENERATED, packet, sampled_delay_ns=delay))
 
     def _deliver(self, now: int) -> None:
         while self._transit and self._transit[0][0] == now:
