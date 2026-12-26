@@ -26,6 +26,7 @@ Step by step, wants to understand why before building, short plain answers, uses
 | Causal scheduling | Independent client and server clocks, packet stage logging, per-connection FIFO and delay hooks have deterministic coverage. The scheduler separates explicit sword release from the held key and sends final S06 health when a queued movement report follows lethal damage. The timing follow-up still shows 569 movement/attack order mismatches over 814 scored ticks. |
 | Simulated latency | Per-player directional delays and FIFO jitter, independent phases, frame task draining and client catch-up are implemented. Deterministic timing and combat cases pass. Aggregate comparison against both localhost captures and remaining timing differences are in [DUEL-LATENCY-RESULTS.md](DUEL-LATENCY-RESULTS.md). Live injected delay remains pending. |
 | Localhost duel validation | The [timing follow-up](DUEL-TIMING-RESULTS.md) confirms both clients’ markers, all 24 damage handlers, and 11,264 movement-handler motion comparisons. Lunar retained block across two false held-use spans. Observed packet ordering is checked separately from prediction. Opposed simultaneous attacks remain pending. |
+| Benchmark and reference opponents | Four observation-only simulator opponents match the Java decision and mouse-turn fixture. [DUEL-BENCHMARK.md](DUEL-BENCHMARK.md) records worker scaling, profiling, outcome metrics and the compiled-batch recommendation. |
 | Training | Pending. |
 
 Use the private [ChrisBernitsas/SwordBot](https://github.com/ChrisBernitsas/SwordBot) repository as `origin`. Preserve its independent history and check the branch and worktree before editing. Use focused phase or feature branches and pull requests for changes that need review, as in Bedwars Bot. Keep `main` as the validated baseline.
@@ -33,7 +34,7 @@ Use the private [ChrisBernitsas/SwordBot](https://github.com/ChrisBernitsas/Swor
 Run `bash test.sh` and the relevant targeted checks before committing. At meaningful milestones, commit independently tested components with their tests and documentation, push the validated branch, and verify the remote ref matches the local commit. Record the distinction between automated tests, mapped Java comparisons, and live evidence. Keep credentials, game account files, raw recordings, JARs, server worlds, generated dependencies and build output local. Keep [RESEARCH.md](RESEARCH.md) incremental and record verification status.
 
 ## 4. Environment
-- MacBook Pro, Apple M4 Pro, 24 GB, macOS, arm64.
+- The current benchmark host reports Mac16,1, Apple M4 (4 performance and 6 efficiency cores), 24 GiB, macOS, arm64. The original handoff described an M4 Pro.
 - Java: Zulu 8 (x86_64, 1.8.0_502), an Oracle arm64 1.8 browser-plugin JRE (server.sh currently picks this one and
   works), Zulu 17 (used to run Gradle). Git 2.50.
 - Project folder on the Mac: `~/Desktop/Bedwars AI/SwordBot`.
@@ -50,7 +51,7 @@ Run `bash test.sh` and the relevant targeted checks before committing. At meanin
 - `src/SwordBot.java`: Forge glue (reads state, presses keys, turns)
 - `src/Recorder.java`: passive per-tick and packet logger (JSON lines)
 - `knockback.py`: knockback/explosion summary from recordings
-- `physics/`: independent damage, knockback, movement, targeting, attack input, and player collision components, plus the integrated duel, causal scheduler and replay validators and [technical notes](physics/README.md)
+- `physics/`: reference combat components, duel and scheduler, replay validators, simulation-only scripted opponents and benchmark. See [technical notes](physics/README.md).
 - `RESEARCH.md`: source registry and experimental verification status
 - `diagnostics/` and [DUEL-VALIDATION.md](DUEL-VALIDATION.md): localhost capture and replay workflow
 - `build.sh`, `server.sh`, `test.sh`, `tests/`, `SETUP.md`
@@ -117,8 +118,7 @@ Elo against frozen versions in sim, then 100+ live rounds against strong players
 transfer, fix the simulator first.
 
 ### Why not just speed up a real server
-~99B steps (prior art) is ~157 years at 20 tps for one duel; even 1000x total speedup is ~57 days. That project's
-simulator produces that many steps in about 11 hours (simulation only). M4 Pro is slower than its M4 Max.
+~99B steps (prior art) is ~157 years at 20 tps for one duel; even 1000x total speedup is ~57 days. The upstream default vectorized benchmark extrapolates to about 11 hours of simulation alone. SwordBot’s collection-only estimates use [local measurements](DUEL-BENCHMARK.md).
 231k params is ~1 MB and trains on the laptop; 57.2M (~230 MB) would want a real GPU.
 
 ## 9. Bedwars extension (later)
@@ -153,8 +153,7 @@ hit-time state, potions and enchantments. Recent captures include held item IDs 
 ## 12. Prior art
 - github.com/robbiebusinessacc/rl-mc-pvp-bot: 1.8 sword bot, NumPy sim (2.44M env-steps/s, position RMSE 0.007
   blocks), 231k-param GRU policy, ~99B steps on one M4 Max, reads screen. No published human win rates.
-- github.com/zeyadhost/TenetOne: 1.8.9 sim checked against server classes, PPO league, latency modelling, 150 ms
-  humanisation layer, 57.2M params. No published human win rates.
+- github.com/zeyadhost/TenetOne: NumPy batches and shared-memory worker shards, 1.8.9 golden traces, whole-tick latency, PPO league, 150 ms motor delay and a reported 57.2M-parameter policy. Source details and licensing status are in the research registry.
 - github.com/AngelFireLA/MinecraftRL: tick-synchronised Forge 1.8.9 RL environment.
 Check licences before reusing code.
 

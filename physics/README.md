@@ -253,3 +253,13 @@ Opponent targeting uses the last applied view from the server. The scheduler app
 The validation CLI defaults to this causal mode with nominal 50 ms clocks and fixed ties. Client inputs come from each recording's aligned action proxies. Positions, motions, actual handler order and inbound packets stay outside the prediction after initialization. The measured blocking flag is available as a separately labeled sensitivity input. Live timing, replay changes and the remaining capture needs are recorded in [DUEL-VALIDATION-RESULTS.md](../DUEL-VALIDATION-RESULTS.md#causal-scheduler-rerun).
 
 The follow-up matched both clients’ outbound and inbound packet streams to the server in FIFO order. See the [localhost timing measurements](../DUEL-TIMING-RESULTS.md) for the health refresh correction, raw-edge replay comparison and remaining order errors.
+
+### Reference opponents and rollout benchmark
+
+`physics.scripted.ScriptedOpponent` ports Easy, Medium, Hard and Max from `src/BotBrain.java` and the Forge mouse quantization. Create one instance per player per episode and pass only the player's applied `Observation` to `act`. Its output is a regular `DuelAction`. The simulator's targeting and damage rules still decide what happens. The pre-turn local yaw stands in for the live head yaw, which the simplified client state does not expose separately. The benchmark uses `DuelScheduler.step_observed` in both scheduled modes.
+
+```sh
+python3 -B -m physics.benchmark --mode causal --episodes 320 --workers 1 2 4 8 10 --repeat 3
+```
+
+The same command can use `direct` or `latency`. `--profile /tmp/sword.prof` records a single-worker profile. See [DUEL-BENCHMARK.md](../DUEL-BENCHMARK.md) for workload, measurement scope and the optimization plan.
