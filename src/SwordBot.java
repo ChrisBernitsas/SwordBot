@@ -1,0 +1,153 @@
+package com.example;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.entity.EntityPlayerSP;
+import net.minecraft.client.gui.GuiGameOver;
+import net.minecraft.client.settings.GameSettings;
+import net.minecraft.client.settings.KeyBinding;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.util.ChatComponentText;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.fml.client.registry.ClientRegistry;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.gameevent.InputEvent;
+import net.minecraftforge.fml.common.gameevent.TickEvent;
+import org.lwjgl.input.Keyboard;
+
+@Mod(modid = "swordbot", version = "0.1", clientSideOnly = true)
+public class SwordBot {
+
+    private final Minecraft mc = Minecraft.getMinecraft();
+    private final BotBrain brain = new BotBrain(System.nanoTime());
+    private final KeyBinding toggleKey = new KeyBinding("Toggle sword bot", Keyboard.KEY_B, "SwordBot");
+    private final KeyBinding levelKey = new KeyBinding("Bot difficulty", Keyboard.KEY_N, "SwordBot");
+    private boolean enabled = false;
+    private boolean oldPause = true;
+
+    @Mod.EventHandler
+    public void init(FMLInitializationEvent event) {
+        ClientRegistry.registerKeyBinding(toggleKey);
+        ClientRegistry.registerKeyBinding(levelKey);
+        MinecraftForge.EVENT_BUS.register(this);
+    }
+
+    @SubscribeEvent
+    public void onKey(InputEvent.KeyInputEvent event) {
+        if (toggleKey.isPressed()) {
+            if (enabled) {
+                disable("Bot off");
+            } else if (!isLocal()) {
+                say("Bot only runs on a local server (localhost)");
+            } else {
+                enabled = true;
+                brain.reset();
+                // Keep running while you are using the other window.
+                oldPause = mc.gameSettings.pauseOnLostFocus;
+                mc.gameSettings.pauseOnLostFocus = false;
+                say("Bot on: " + brain.level().name);
+            }
+        }
+        if (levelKey.isPressed()) {
+            brain.nextLevel();
+            say("Difficulty: " + brain.level().name);
+        }
+    }
+
+    @SubscribeEvent
+    public void onTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.START || !enabled) return;
+        EntityPlayerSP me = mc.thePlayer;
+        if (me == null || mc.theWorld == null || !isLocal()) {
+            disable(null);
+            return;
+        }
+        if (mc.currentScreen instanceof GuiGameOver) {
+            me.respawnPlayer();
+            mc.displayGuiScreen(null);
+            brain.reset();
+            return;
+        }
+        EntityPlayer target = nearest(me);
+        if (mc.currentScreen != null || target == null) {
+            releaseAll();
+            brain.reset();
+            return;
+        }
+
+        BotBrain.View v = new BotBrain.View();
+        v.x = me.posX; v.y = me.posY; v.z = me.posZ;
+        v.eyeHeight = me.getEyeHeight();
+        v.yaw = me.rotationYaw; v.pitch = me.rotationPitch;
+        v.lookYaw = me.rotationYawHead;
+        v.onGround = me.onGround;
+        v.hurtTime = me.hurtTime; v.maxHurtTime = me.maxHurtTime;
+        v.tx = target.posX; v.ty = target.posY; v.tz = target.posZ;
+        v.targetHurtTime = target.hurtTime;
+
+        BotBrain.Action a = brain.tick(v);
+        turn(me, a.yawDelta, a.pitchDelta);
+
+        GameSettings keys = mc.gameSettings;
+        hold(keys.keyBindForward, a.forward);
+        hold(keys.keyBindBack, a.back);
+        hold(keys.keyBindLeft, a.left);
+        hold(keys.keyBindRight, a.right);
+        hold(keys.keyBindJump, a.jump);
+        hold(keys.keyBindSprint, a.sprint);
+        // One normal click, released straight away. The game does the hit detection.
+        if (a.attack) KeyBinding.onTick(keys.keyBindAttack.getKeyCode());
+    }
+
+    /** Turns in whole mouse steps at the current sensitivity, like a real mouse. */
+    private void turn(EntityPlayerSP me, float yawDelta, float pitchDelta) {
+        float f = mc.gameSettings.mouseSensitivity * 0.6f + 0.2f;
+        float scale = f * f * f * 8.0f;
+        int mouseX = Math.round(yawDelta / (scale * 0.15f));
+        int mouseY = Math.round(-pitchDelta / (scale * 0.15f));
+        me.setAngles(mouseX * scale, mouseY * scale);
+    }
+
+    private EntityPlayer nearest(EntityPlayerSP me) {
+        EntityPlayer best = null;
+        double bestDistance = 40.0;
+        for (EntityPlayer p : mc.theWorld.playerEntities) {
+            if (p == me || p.isDead || p.getHealth() <= 0 || p.isInvisible() || p.isSpectator()) continue;
+            double d = me.getDistanceToEntity(p);
+            if (d < bestDistance) { best = p; bestDistance = d; }
+        }
+        return best;
+    }
+
+    private boolean isLocal() {
+        if (mc.isSingleplayer()) return true;
+        if (mc.getCurrentServerData() == null) return false;
+        String ip = mc.getCurrentServerData().serverIP.toLowerCase().trim();
+        String host = ip.split(":")[0];
+        return host.equals("localhost") || host.equals("127.0.0.1");
+    }
+
+    private void hold(KeyBinding key, boolean down) {
+        KeyBinding.setKeyBindState(key.getKeyCode(), down);
+    }
+
+    private void releaseAll() {
+        GameSettings k = mc.gameSettings;
+        for (KeyBinding key : new KeyBinding[] {k.keyBindForward, k.keyBindBack, k.keyBindLeft,
+                k.keyBindRight, k.keyBindJump, k.keyBindSprint}) {
+            hold(key, false);
+        }
+    }
+
+    private void disable(String message) {
+        enabled = false;
+        releaseAll();
+        mc.gameSettings.pauseOnLostFocus = oldPause;
+        if (message != null) say(message);
+    }
+
+    private void say(String text) {
+        if (mc.thePlayer != null) mc.thePlayer.addChatMessage(new ChatComponentText("[SwordBot] " + text));
+    }
+}

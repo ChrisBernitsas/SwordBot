@@ -1,0 +1,31 @@
+#!/bin/bash
+# Sets up (first run) and starts a local 1.8.9 flat-world server.
+set -e
+cd "$(dirname "$0")"
+mkdir -p server && cd server
+if [ ! -f server.jar ]; then
+  curl -L -o server.jar https://launcher.mojang.com/v1/objects/b58b2ceb36e01bcd8dbf49c8fb66c55a9f0676cd/server.jar
+  echo "b58b2ceb36e01bcd8dbf49c8fb66c55a9f0676cd  server.jar" | shasum -c -
+fi
+if [ ! -f eula.txt ]; then
+  read -p "Read https://aka.ms/MinecraftEULA . Type yes if you accept it: " answer
+  [ "$answer" = "yes" ] || exit 1
+  echo "eula=true" > eula.txt
+fi
+if [ ! -f server.properties ]; then
+cat > server.properties <<PROPS
+server-ip=127.0.0.1
+server-port=25565
+online-mode=true
+level-type=FLAT
+generate-structures=false
+difficulty=1
+gamemode=0
+pvp=true
+spawn-protection=0
+spawn-monsters=false
+spawn-animals=false
+spawn-npcs=false
+PROPS
+fi
+"$(/usr/libexec/java_home -v 1.8)/bin/java" -Xmx2G -jar server.jar nogui

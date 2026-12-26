@@ -1,0 +1,160 @@
+# SwordBot: Minecraft 1.8.9 PvP bot (project handoff)
+
+Handoff written 2026-12-25 from a planning and build session between Christopher (the user) and Claude.
+
+## 1. Goal
+- Build the strongest possible 1.8.9 **sword duel** bot: flat ground, no blocks, one opponent.
+- "Legit but superhuman": no hacks (no reach, velocity, hitbox or packet changes; only key/mouse style input and
+  only information a player's client has), but reactions and timing may exceed a human's.
+- Later (not now): top-bridge PvP, then blocks, then Bedwars (blocks, shears, gapples, fireballs, TNT, beds).
+
+## 2. How the user likes to work
+Step by step, wants to understand why before building, short plain answers, uses the tools they already have.
+
+## 3. Current state (read this first)
+| Piece | State |
+|---|---|
+| Scripted bot | Built on the user's Mac, loaded in OneClient, fought the user. User: **Max is pretty good; only Max** |
+| Local server | Running vanilla 1.8.9, both accounts can join localhost |
+| Recorder (`src/Recorder.java`) | Just written. Only type-checked against hand-made stubs. **Never compiled against real Minecraft/Forge or run** |
+| `knockback.py` | Passes a synthetic test only |
+| Simulator, training | Not started |
+
+**Immediate next steps**
+1. `bash build.sh`; fix any compile errors in Recorder.java.
+2. Replace the old `examplemod-1.0.0.jar` with `out/bot-and-recorder.jar`.
+3. Bot OFF, J on the alt, main punches it while it stands still: ~20 normal and ~20 sprint hits, spaced out.
+4. `python3 knockback.py <combat-recordings>`. Vanilla expectation for a standing target (from memory of the
+   1.8.9 code, verify): normal ~0.40 horizontal / ~0.36 vertical; sprint ~0.90 / ~0.46.
+5. Start the simulator and replay recordings through it.
+
+## 4. Environment
+- MacBook Pro, Apple M4 Pro, 24 GB, macOS, arm64.
+- Java: Zulu 8 (x86_64, 1.8.0_502), an Oracle arm64 1.8 browser-plugin JRE (server.sh currently picks this one and
+  works), Zulu 17 (used to run Gradle). Git 2.50.
+- Project folder on the Mac: `~/Downloads/swordbot`.
+- Bot client: OneClient, profile "1.8.9 Fabric" (Ornithe), alt account. User's client: Lunar, main account.
+- Build: the `lineargraph/Forge1.8.9Template` repo (architectury loom), cloned into `template/` by build.sh.
+  Mod id/jar name default to `examplemod`; our classes use `@Mod` ids `swordbot` and `combatrecorder`.
+- OneClient loads the Forge jar through Polyfrost's `ForgeCompat` mod (github.com/Polyfrost/ForgeCompat), which remaps
+  SRG names and supports the tick event, key event and keybind registration. It skips blacklisted mods.
+  It does not implement all of Forge, so check ForgeCompat before using a new Forge API.
+- The official Mojang launcher failed to update and the Forge installer link errored; that route was dropped.
+
+## 5. Files
+- `src/BotBrain.java`: decision logic, no Minecraft imports, unit-testable
+- `src/SwordBot.java`: Forge glue (reads state, presses keys, turns)
+- `src/Recorder.java`: passive per-tick and packet logger (JSON lines)
+- `knockback.py`: knockback/explosion summary from recordings
+- `build.sh`, `server.sh`, `test.sh`, `tests/`, `SETUP.md`
+
+## 6. Scripted bot behaviour
+| Level | Reaction delay (opponent position) | Max turn deg/tick (yaw/pitch) | Aim noise (blocks) | W-tap | Strafe | Jump reset |
+|---|---|---|---|---|---|---|
+| Easy | 4 ticks | 12/8 | 0.25 | no | no | no |
+| Medium | 2 | 25/15 | 0.12 | yes | yes | no |
+| Hard | 1 | 40/25 | 0.05 | yes | yes | yes |
+| Max | 0 | 60/40 | 0 | yes | yes | yes |
+
+- Aims at body centre (height clamped to own eye level), turns in mouse-sensitivity steps.
+- Clicks only if the ray hits the hitbox (+0.1 border) within 3.0, target hurtTime <= 1, at least 2 ticks apart.
+  One tap per click (`KeyBinding.onTick`), button never held.
+- Hit test uses `rotationYawHead` (vanilla 1.8 hit detection lags yaw by one tick) and current pitch.
+- W-tap: releases W for the tick of the hit. Jump reset: jumps when own hurtTime == maxHurtTime and on ground.
+- Strafe: random direction every 6-17 ticks within 5 blocks.
+- Sets `pauseOnLostFocus=false` while on; auto-respawns; runs only on singleplayer/localhost/127.0.0.1.
+
+**Known gaps:** no spacing, hit selecting, block-hit, counter-strafe or adaptation; no edge awareness (will walk into
+the void); click rule ignores ping; reaction delay applies only to opponent position, not to hurt timers.
+
+## 7. 1.8.9 mechanics that matter
+- A target normally takes a new hit every 10 ticks (hurt-resistance window), so CPS matters much less than timing.
+- Miss penalty: a miss sets a 10-tick counter, but it **resets on any tick where attack isn't held**
+  (`sendClickBlockToController(false)`). The user noticed this in game; an earlier claim of a flat 10-tick lockout
+  was wrong.
+- Holding sprint through a hit desyncs sprint with the server (MC-69459), so W-tap/S-tap/block-hit is needed.
+- Jump reset reduces knockback taken. Crits work while sprinting. Sword block reduces damage.
+- Knockback is applied by the server; movement is client-side; hits are aimed using the delayed view of the opponent.
+- KB redirection should emerge if knockback and air movement are simulated correctly.
+
+## 8. Plan for the trained bot
+### Simulator (most important)
+- Python, vectorised, flat ground only at first; give it a block-grid interface from the start.
+- Port 1.8.9 movement, sprinting, collision, reach/hit detection, hurt window, knockback, damage/armour, latency.
+- Validate tick by tick against recordings and the real server. Model only what affects the fight.
+- Randomise knockback (and later explosion) strengths so the policy doesn't depend on exact values.
+
+### Ping
+Per player, random each match, with jitter (e.g. 0-150 ms): delayed view of the opponent, delayed hit
+registration, delayed knockback. Bot observes estimated pings and its own recent actions.
+For live tests, write a small TCP delay proxy between a client and the local server (not written yet; SwordBot
+accepts `localhost:<port>`).
+
+### Policy
+- Observations: relative position/velocity, both yaws/pitches, ground/sprint/swing state, health, hurt timer, ping,
+  recent own actions.
+- Actions at 20 Hz: W/S, A/D, jump, sprint, attack, block, mouse yaw/pitch. Keep the turn-speed cap and mouse steps.
+- Small MLP + GRU (~231k params in prior art) to start. Leave block inputs/actions present but disabled, so later
+  training can continue the same network instead of transplanting weights.
+- Techniques aren't named or hard-coded; let training decide when W-tap, hit select etc. pay off.
+
+### Training
+PPO self-play; league of current self, past snapshots, scripted bots (including aggressive ones) and exploiters.
+Reward mainly winning, small early damage-difference shaping that fades. Time limit with timeout bad for both, and
+watch round length and hits/minute, to prevent both sides learning to wait forever.
+
+### Later options
+Short lookahead search; imitation opponents from recorded human fights.
+
+### Evaluation
+Elo against frozen versions in sim, then 100+ live rounds against strong players at equal ping; if sim wins don't
+transfer, fix the simulator first.
+
+### Why not just speed up a real server
+~99B steps (prior art) is ~157 years at 20 tps for one duel; even 1000x total speedup is ~57 days. That project's
+simulator produces that many steps in about 11 hours (simulation only). M4 Pro is slower than its M4 Max.
+231k params is ~1 MB and trains on the laptop; 57.2M (~230 MB) would want a real GPU.
+
+## 9. Bedwars extension (later)
+Adds nearby-block grid, inventory, hotbar/place/break/use actions, block collision, explosions, tool speeds,
+potions/gapples, shop and generators; high-level policy choosing goals over skill policies (sword, bridging, bed
+breaking, fireball). Difficulty: single skills doable; full 1v1 very hard; full teams vs top players is
+research-lab scale. Top-bridge sword bot first, then blocks.
+
+## 10. Hypixel
+- The user relayed this message from Hypixel (not independently verified):
+  > "You are free to build your Bedwars bot on hypixel.net with scripts or however you would like. Our anticheat
+  > won't distinguish it from other accounts so if it isn't within our anticheat bounds it may get banned and that's
+  > up to you. Feel free to develop it on our server as it's a neat project."
+- Public rules say to avoid automated macros and treat unlisted mods as disallowed
+  (support.hypixel.net/hc/en-us/articles/6472550754962). Keep a copy of the permission.
+- Plan: use only `recorder-only.jar` there, on the alt, in `/duel`s between the user's own accounts, to measure
+  knockback (standing, sprint hits, airborne). Bedwars values may differ from Duels; fireball values need Bedwars.
+  Replay Mod (on the allowed list) is an alternative source of received knockback.
+- Design decision in this session: the control bot stays localhost-only; the Hypixel build has no control code.
+
+## 11. Recorder format
+JSON lines. `start` (own entity id, server), `tick` (ping, keys, own state, motion, health, fall distance, others
+within 16 blocks), and packet events `velocity`, `explosion`, `hurt`, `attack`, `action` (sprint/sneak changes).
+No player names are stored. It can't see the opponent's key presses; crits and damage must be inferred.
+
+Caveats: the "attacker sprinting" grouping in knockback.py reads the last tick's flag of the nearest player and can
+be wrong; velocity packets also follow non-player damage; potions, held item and enchantments aren't recorded;
+the packet tap reads world state from the network thread.
+
+## 12. Prior art
+- github.com/robbiebusinessacc/rl-mc-pvp-bot: 1.8 sword bot, NumPy sim (2.44M env-steps/s, position RMSE 0.007
+  blocks), 231k-param GRU policy, ~99B steps on one M4 Max, reads screen. No published human win rates.
+- github.com/zeyadhost/TenetOne: 1.8.9 sim checked against server classes, PPO league, latency modelling, 150 ms
+  humanisation layer, 57.2M params. No published human win rates.
+- github.com/AngelFireLA/MinecraftRL: tick-synchronised Forge 1.8.9 RL environment.
+Check licences before reusing code.
+
+## 13. Background that started this
+The user shared a transcript of a YouTube video (youtube.com/watch?v=eza59HY3kI0) about an AI sword bot on a newer
+(1.9+ style) version that beat strong players, trained in simulation, adapting over a few minutes, with about 150 ms
+reaction time. Claims are the video's own. Its cooldown-based crit timing doesn't apply to 1.8.
+A friend of the user raised: how to handle different ping ranges, how to simulate Hypixel physics, and whether
+self-play could stall (both sides waiting). Sections 8 and 10 answer these.
+
+This is not Mineflayer: the bot is a mod inside a real game client.
