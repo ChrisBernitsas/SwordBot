@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from physics.validate_duel import Metrics, inspect_attacks, inspect_moves, read_trace, replay
+from physics.validate_duel import Metrics, action, inspect_attacks, inspect_moves, packet_trajectories, read_trace, replay
 
 
 KEYS = dict(w=False, s=False, a=False, d=False, jump=False, sprint=False, attack=False, use=False)
@@ -64,6 +64,19 @@ class DuelReplayTests(unittest.TestCase):
         ], metrics, 4)
         self.assertAlmostEqual(metrics.errors["same-input shadow mover motion (blocks/tick)"][0], 0.125)
         self.assertLess(metrics.errors["same-input shadow neighbor motion (blocks/tick)"][0], 1e-12)
+
+    def test_observed_block_is_an_explicit_input_sensitivity_mode(self):
+        row = dict(keys=KEYS, item=267, me=dict(headYaw=0, pitch=0, blocking=True))
+        self.assertFalse(action(row, (), 17, "key").block)
+        self.assertTrue(action(row, (), 17, "observed").block)
+
+    def test_packet_probe_stops_when_movement_input_begins(self):
+        rows = client(11, 0)
+        rows.insert(2, dict(type="velocity", seq=2, id=11, raw=[0, 2886, 3200]))
+        rows[-1] = {**rows[-1], "keys": {**KEYS, "w": True}}
+        [(seq, samples)] = packet_trajectories(rows, 4)
+        self.assertEqual((seq, len(samples)), (2, 1))
+        self.assertFalse(samples[0][3])
 
     def test_trace_rejects_gaps_and_incomplete_sessions(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -22,8 +22,8 @@ Step by step, wants to understand why before building, short plain answers, uses
 | Melee damage and hurt resistance | Validated against 2,304 mapped Java cases through commit `0bde92a`. Live boundary timing and damage overrides still need controlled local captures. |
 | Hit detection and attack admission | Deterministic Survival targeting, click timing, and server admission checked against mapped Java. See [physics/README.md](physics/README.md#client-targeting-and-server-attack-admission). |
 | Player collision | Server push scans validated against 2,799 mapped Java cases. The normal-punch reanalysis finds plausible collision contributions, with exact hit-time motion still unobserved. See [physics/README.md](physics/README.md#player-to-player-collision). |
-| Integrated duel | Deterministic zero-latency flat-ground duel with separate client and server state. Integrated interactions have regression coverage. Live end-to-end validation is pending. See [physics/README.md](physics/README.md#deterministic-flat-ground-duel). |
-| Localhost duel validation | Paired client recording and opt-in authoritative capture are ready. Replay separates free-running error from same-input server comparisons. Manual trials are pending. See [DUEL-VALIDATION.md](DUEL-VALIDATION.md). |
+| Integrated duel | Deterministic zero-latency flat-ground duel with separate client and server state. Integrated interactions have regression coverage. First live comparison completed. Scheduling, equipment and sprint-override corrections are documented. See [physics/README.md](physics/README.md#deterministic-flat-ground-duel). |
+| Localhost duel validation | Paired client recording and opt-in authoritative capture are ready. Replay separates free-running error from same-input server comparisons. Seven manual trial windows are documented in [DUEL-VALIDATION-RESULTS.md](DUEL-VALIDATION-RESULTS.md). Opposed simultaneous attacks remain pending. |
 | Training | Pending. |
 
 Use the private [ChrisBernitsas/SwordBot](https://github.com/ChrisBernitsas/SwordBot) repository as `origin`. Preserve its independent history and check the branch and worktree before editing. Use focused phase or feature branches and pull requests for changes that need review, as in Bedwars Bot. Keep `main` as the validated baseline.
@@ -147,7 +147,7 @@ Recorder 0.2 uses a per-session ordered queue with sequence numbers and monotoni
 packet fields on the network thread, and the client tick path snapshots world state. The attacker sprint grouping
 in `knockback.py` uses the nearest player's last observed flag. Treat it as an inference. Keep controlled run
 labels separate from inferred attacker inputs. Velocity can have other causes, and the recorder omits exact server
-hit-time state, potions, held items and enchantments.
+hit-time state, potions and enchantments. Recent captures include held item IDs and armor points.
 
 ## 12. Prior art
 - github.com/robbiebusinessacc/rl-mc-pvp-bot: 1.8 sword bot, NumPy sim (2.44M env-steps/s, position RMSE 0.007

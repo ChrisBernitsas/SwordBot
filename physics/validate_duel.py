@@ -12,7 +12,7 @@ from physics.duel import (
     Duel, DuelAction, DuelConfig, MovementReport, PlayerSetup, ServerState, apply_server_movement,
 )
 from physics.knockback import add_sprint_knockback, encode_velocity_packet, melee_knockback
-from physics.movement import ClientMovement, FlatGround, MovementInput
+from physics.movement import ClientMovement, FlatGround, MovementInput, apply_velocity_packet, step_movement
 
 
 ITEMS = {
@@ -194,16 +194,17 @@ def inspect_moves(rows, metrics, floor_height):
         raise ValueError("unterminated server movement handler in comparison window")
 
 
-def action(row, presses, opponent):
+def action(row, presses, opponent, block_source):
     keys = row["keys"]
     return DuelAction(
         movement=MovementInput(keys["w"], keys["s"], keys["a"], keys["d"], keys["jump"], keys["sprint"]),
         yaw=row["me"]["headYaw"], pitch=row["me"]["pitch"], attack_presses=presses.count(opponent),
-        attack_held=keys["attack"], block=keys["use"], weapon=weapon(row["item"]),
+        attack_held=keys["attack"], block=keys["use"] if block_source == "key" else row["me"]["blocking"],
+        weapon=weapon(row["item"]),
     )
 
 
-def replay(server, clients, after, count, floor_height, seed):
+def replay(server, clients, after, count, floor_height, seed, block_source="key"):
     ids = tuple(rows[0]["me"] for rows in clients)
     if ids[0] == ids[1]:
         raise ValueError("the two client captures must represent distinct players")
@@ -229,9 +230,9 @@ def replay(server, clients, after, count, floor_height, seed):
     for player, ticks, anchor in zip(ids, client_ticks, client_anchors):
         own = ticks[anchor][0]
         s = baseline[player]
-        if (s["resistance"] or s["sprinting"] or s["blocking"] or own["me"]["sprinting"]
-                or not own["me"]["ground"] or not s["ground"] or own["me"]["blocking"]):
-            raise ValueError("choose a settled baseline outside hurt resistance, sprint and item use")
+        if (s["resistance"] or s["sprinting"] or own["me"]["sprinting"]
+                or not own["me"]["ground"] or not s["ground"] or own["me"]["blocking"] != s["blocking"]):
+            raise ValueError("choose a settled baseline outside hurt resistance and sprint, with matching block state")
         setups.append(PlayerSetup(
             ClientMovement(tuple(own["me"]["pos"]), tuple(own["motion"]), own["me"]["ground"]),
             damage_state(s), weapon(s["item"]), own["me"]["yaw"], own["me"]["pitch"], s["fall"],
@@ -258,7 +259,7 @@ def replay(server, clients, after, count, floor_height, seed):
         if duel.outcome is not None:
             continue
         observed = [ticks[anchor + offset] for anchor, ticks in zip(client_anchors, client_ticks)]
-        result = duel.step(*(action(row, presses, ids[1 - i]) for i, (row, presses, _) in enumerate(observed)))
+        result = duel.step(*(action(row, presses, ids[1 - i], block_source) for i, (row, presses, _) in enumerate(observed)))
         compared += 1
         predicted_ids = [(ids[e.intent.attacker], ids[e.intent.target]) for e in result.attacks]
         predicted_wire = [(ids[e.velocity.target], e.velocity.wire) for e in result.attacks if e.velocity is not None]
@@ -287,6 +288,33 @@ def replay(server, clients, after, count, floor_height, seed):
     return metrics, ordering, compared
 
 
+def packet_trajectories(rows, floor_height, limit=20):
+    """Seed at the preceding client tick and replay passive ticks once per wire update."""
+    world = FlatGround(floor_height)
+    target = rows[0]["me"]
+    pre = None
+    active = None
+    results = []
+    for row in rows:
+        if row["type"] == "velocity" and row["id"] == target and pre is not None:
+            state = ClientMovement(tuple(pre["me"]["pos"]), tuple(pre["motion"]), pre["me"]["ground"])
+            active = apply_velocity_packet(state, tuple(row["raw"])) if not pre["me"]["sprinting"] else None
+            samples = []
+            results.append((row["seq"], samples))
+        elif row["type"] == "tick":
+            pre = row
+            controlled = any(row["keys"][key] for key in ("w", "s", "a", "d", "jump"))
+            if active is None or controlled or len(samples) >= limit:
+                active = None
+                continue
+            actual = row["me"]
+            active = step_movement(active, MovementInput(), world, yaw=actual["yaw"],
+                                   using_item=actual["blocking"])
+            samples.append((math.dist(active.position, actual["pos"]), math.dist(active.velocity, row["motion"]),
+                            actual["ground"], active.on_ground))
+    return results
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("server", type=Path)
@@ -295,11 +323,24 @@ def main():
     parser.add_argument("--ticks", type=int, default=40)
     parser.add_argument("--floor-height", type=int, default=4)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--block-source", choices=("key", "observed"), default="key")
+    parser.add_argument("--packet-trajectories", action="store_true", help="replay passive client motion after each actual S12")
     parser.add_argument("--events", action="store_true", help="print server phase order in every attack tick")
     args = parser.parse_args()
     try:
         server = read_trace(args.server, 1, "shutdown")
         clients = tuple(read_trace(path, 2, "manual") for path in args.clients)
+        if args.packet_trajectories:
+            for label, rows in zip("AB", clients):
+                for seq, samples in packet_trajectories(rows, args.floor_height):
+                    if not samples:
+                        print(f"{label} S12 seq {seq}: no passive samples")
+                        continue
+                    pos, motion, ground, predicted_ground = zip(*samples)
+                    mismatches = sum(a != b for a, b in zip(ground, predicted_ground))
+                    print(f"{label} S12 seq {seq}: n={len(samples)} max_pos={max(pos):.8g} "
+                          f"max_motion={max(motion):.8g} ground_mismatches={mismatches}")
+            return
         if args.after is None:
             for label, rows in zip(("server", "A", "B"), (server, *clients)):
                 print(f"{label} landmarks (wall clock is a coarse alignment aid)")
@@ -312,10 +353,10 @@ def main():
             return
         if args.ticks < 1:
             raise ValueError("--ticks must be positive")
-        metrics, ordering, compared = replay(server, clients, args.after, args.ticks, args.floor_height, args.seed)
+        metrics, ordering, compared = replay(server, clients, args.after, args.ticks, args.floor_height, args.seed, args.block_source)
     except (KeyError, ValueError, OSError) as error:
         parser.error(str(error))
-    print(f"Anchors server/A/B {tuple(args.after)}  |  seed {args.seed}  |  open-loop ticks {compared}/{args.ticks}")
+    print(f"Anchors server/A/B {tuple(args.after)}  |  seed {args.seed}  |  block source {args.block_source}  |  open-loop ticks {compared}/{args.ticks}")
     for line in metrics.report():
         print(line)
     if args.events:
