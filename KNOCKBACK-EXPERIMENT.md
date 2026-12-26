@@ -79,6 +79,10 @@ Horizontal is the Euclidean magnitude of the packet’s X/Z components. Vertical
 
 All ten match the quantized vertical prediction from the observed pre-hit vertical motion. Seven horizontal magnitudes are within 0.000143 blocks/tick of the 0.40 prediction, consistent with truncation of two packet components at 1/8000 resolution. Hits 5, 8, and 10 exceed 0.40 by 0.08211, 0.06775, and 0.04678 blocks/tick, respectively. They are the only three hits at observed horizontal separations below 0.60 blocks. Close-range player collision and unobserved server-side residual motion are plausible explanations. The client snapshots cannot establish server contact or pre-hit server motion. The outliers have the same vertical component as the rest of the batch and lack the additional 0.10 vertical predicted for a sprint bonus under this setup. All ten are retained in the raw file and statistics.
 
+### Collision reanalysis
+
+The three outliers are the only hits whose last client snapshot shows both physical box overlap and eligibility for the vanilla push-region query. Applying recorded poses as proxies for server geometry, with one or two simulated pushes per observed tick, can approach the horizontal magnitudes for hits 5 and 8. Neither schedule reconstructs the wire vectors. Hit 10 retains an X/Z error of about 0.183–0.186 blocks/tick. The snapshots omit the exact collision and attack order, server positions, and server motion. The raw file and measurements are unchanged. See the [collision analysis](physics/README.md#close-range-normal-punches) for the counterfactual setup and numbers.
+
 ## Ten-hit sprint-punch batch
 
 Original OneClient file `1798247530569-3231121088044225136.jsonl`. Labeled byte-identical copy `recordings/sprint-10hit-target-1798247530569-3231121088044225136.jsonl` (270,564 bytes, SHA-256 `f15f92fb8c13f61c59009b9d35bb5568d777b76c453f3802c09bed605972acf2`).

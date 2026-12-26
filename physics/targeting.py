@@ -6,6 +6,7 @@ from enum import Enum
 from typing import Optional
 
 from physics._math import Vec3, float32, sin_cos
+from physics.geometry import Bounds, player_bounds
 
 _SURVIVAL_BLOCK_REACH = 4.5
 _SURVIVAL_ENTITY_REACH = 3.0
@@ -16,27 +17,6 @@ _MIN_PLANE_DELTA_SQUARED = 1.0000000116860974e-7
 def squared_distance(first: Vec3, second: Vec3) -> float:
     x, y, z = (a - b for a, b in zip(first, second))
     return x * x + y * y + z * z
-
-
-@dataclass(frozen=True)
-class Bounds:
-    minimum: Vec3
-    maximum: Vec3
-
-    def contains(self, point: Vec3) -> bool:
-        return all(low < value < high for low, value, high in zip(self.minimum, point, self.maximum))
-
-    def expanded(self, margin: float) -> "Bounds":
-        x, y, z = self.minimum
-        u, v, w = self.maximum
-        return Bounds((x - margin, y - margin, z - margin), (u + margin, v + margin, w + margin))
-
-
-def player_bounds(feet: Vec3, *, width: float = 0.6, height: float = 1.8) -> Bounds:
-    """Player box at its current client feet position."""
-    x, y, z = feet
-    radius = float32(width) / 2.0
-    return Bounds((x - radius, y, z - radius), (x + radius, y + float32(height), z + radius))
 
 
 @dataclass(frozen=True)

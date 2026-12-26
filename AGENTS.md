@@ -21,6 +21,7 @@ Step by step, wants to understand why before building, short plain answers, uses
 | Flat-ground movement | Validated against mapped Java and replayed all 21 recorded post-hit trajectories. Active inputs have deterministic coverage. |
 | Melee damage and hurt resistance | Validated against 2,304 mapped Java cases through commit `0bde92a`. Live boundary timing and damage overrides still need controlled local captures. |
 | Hit detection and attack admission | Deterministic Survival targeting, click timing, and server admission checked against mapped Java. See [physics/README.md](physics/README.md#client-targeting-and-server-attack-admission). |
+| Player collision | Server push scans validated against 2,799 mapped Java cases. The normal-punch reanalysis finds plausible collision contributions, with exact hit-time motion still unobserved. See [physics/README.md](physics/README.md#player-to-player-collision). |
 | Full simulator and training | Component physics is in place. End-to-end duel simulation and training are pending. |
 
 Use the private [ChrisBernitsas/SwordBot](https://github.com/ChrisBernitsas/SwordBot) repository as `origin`. Preserve its independent history and check the branch and worktree before editing. Use focused phase or feature branches and pull requests for changes that need review, as in Bedwars Bot. Keep `main` as the validated baseline.
@@ -45,7 +46,7 @@ Run `bash test.sh` and the relevant targeted checks before committing. At meanin
 - `src/SwordBot.java`: Forge glue (reads state, presses keys, turns)
 - `src/Recorder.java`: passive per-tick and packet logger (JSON lines)
 - `knockback.py`: knockback/explosion summary from recordings
-- `physics/`: independent damage, knockback, movement, targeting, and attack input components with replay validators and [technical notes](physics/README.md)
+- `physics/`: independent damage, knockback, movement, targeting, attack input, and player collision components with replay validators and [technical notes](physics/README.md)
 - `RESEARCH.md`: source registry and experimental verification status
 - `build.sh`, `server.sh`, `test.sh`, `tests/`, `SETUP.md`
 
@@ -81,10 +82,9 @@ the void); click rule ignores ping; reaction delay applies only to opponent posi
 ## 8. Plan for the trained bot
 ### Simulator (most important)
 1. Complete controlled localhost validation of the damage boundaries and active movement cases as needed. Pause for the user before collecting live recordings.
-2. Add and verify flat-ground player collision as a separate component. Keep it independent of the validated attack targeting and reach rules.
-3. Compose the existing components in a deterministic two-player tick loop with explicit server state, client-observed state, packet application, and event order. Replay controlled exchanges end to end.
-4. Validate local latency and observation timing before using them in the simulator. Extend the environment interface to a block grid and add equipment and terrain cases when the curriculum reaches them.
-5. Begin policies or training after the relevant simulator behavior has been validated and the work is authorized.
+2. Compose the existing components in a deterministic two-player tick loop with explicit server state, client-observed state, packet application, and event order. Replay controlled exchanges end to end, including close passes and post-push hits.
+3. Validate local latency and observation timing before using them in the simulator. Extend the environment interface to a block grid and add equipment and terrain cases when the curriculum reaches them.
+4. Begin policies or training after the relevant simulator behavior has been validated and the work is authorized.
 
 ### Ping
 Per player, random each match, with jitter (e.g. 0-150 ms): delayed view of the opponent, delayed hit
