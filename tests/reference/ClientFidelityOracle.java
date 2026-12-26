@@ -9,6 +9,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityOtherPlayerMP;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.client.multiplayer.PlayerControllerMP;
+import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityTrackerEntry;
@@ -54,6 +55,12 @@ public final class ClientFidelityOracle {
         @Override public void addToSendQueue(Packet packet) {
             packets.add(packet.getClass().getSimpleName() + ":" + attacker.motionZ + ":" + attacker.isSprinting());
         }
+    }
+
+    private static final class OneEntityWorld extends WorldClient {
+        Entity remote;
+        OneEntityWorld() { super(null, null, 0, null, null); } // Allocated without world startup.
+        @Override public Entity getEntityByID(int id) { return remote; }
     }
 
     private static final class Tracker extends EntityTrackerEntry {
@@ -117,6 +124,19 @@ public final class ClientFidelityOracle {
             System.out.println("interpolate " + remote.posX + " " + remote.posY + " " + remote.posZ
                     + " " + remote.rotationYaw + " " + remote.rotationPitch);
         }
+        OneEntityWorld receiver = (OneEntityWorld) unsafe.allocateInstance(OneEntityWorld.class);
+        receiver.remote = remote;
+        field(Minecraft.class, "mcThread").set(mc, Thread.currentThread());
+        field(NetHandlerPlayClient.class, "clientWorldController").set(connection, receiver);
+        remote.setPosition(0, 4, 0);
+        remote.rotationYaw = remote.rotationPitch = 0;
+        connection.handleEntityMovement(new S14PacketEntity.S17PacketEntityLookMove(
+                2, (byte) 0, (byte) 0, (byte) 0, (byte) 64, (byte) 32, true));
+        remote.onLivingUpdate();
+        connection.handleEntityMovement(new S14PacketEntity.S15PacketEntityRelMove(
+                2, (byte) 12, (byte) 0, (byte) 0, true));
+        for (int i = 0; i < 3; i++) remote.onLivingUpdate();
+        System.out.println("position-only " + remote.posX + " " + remote.rotationYaw + " " + remote.rotationPitch);
         remote.setPosition(0, 4, 0);
         remote.rotationYaw = remote.rotationPitch = 0;
         remote.onGround = true;
@@ -132,6 +152,14 @@ public final class ClientFidelityOracle {
         remote.isAirBorne = true;
         remote.setPosition(-.126, 4.42, 0);
         tracker.updatePlayerList(Collections.emptyList());
+
+        remote.setPosition(0, 4.09375, 0);
+        remote.onGround = false;
+        Tracker landing = new Tracker(remote);
+        remote.setPosition(0, 4, 0);
+        remote.onGround = true;
+        landing.updatePlayerList(Collections.emptyList());
+        while (landing.updateCounter <= 60) landing.updatePlayerList(Collections.emptyList());
     }
 
     private static Field field(Class<?> owner, String name) throws Exception {

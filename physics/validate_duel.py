@@ -232,7 +232,7 @@ def action(row, presses, opponent, block_source, *, attack_edges=None, use_relea
 
 
 def replay(server, clients, after, count, floor_height, seed, block_source="key", schedule="causal",
-           attack_source="wire", mapped_client=True):
+           attack_source="wire", mapped_client=True, observation_sample=None):
     ids = tuple(rows[0]["me"] for rows in clients)
     if ids[0] == ids[1]:
         raise ValueError("the two client captures must represent distinct players")
@@ -363,6 +363,8 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
                 remote = next((other for other in local.get("others", ()) if other["id"] == ids[1 - i]), None)
                 if remote is not None:
                     view = scheduler.observe(i).opponent
+                    if observation_sample is not None:
+                        observation_sample(label, local, remote, view)
                     metrics.difference(f"{label} observed opponent position (blocks)", remote["pos"], view.feet)
                     metrics.difference(f"{label} observed opponent yaw (degrees)", 0,
                                        (view.yaw - remote["yaw"] + 180) % 360 - 180)

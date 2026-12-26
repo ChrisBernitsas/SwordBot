@@ -101,6 +101,73 @@ Raw SHA-256 digests:
 - OneClient `a682a28feaf56f0813f288ac5fb9f0a057e1cd5cf0f33a19e3717847d408fb37`
 - Server `cbc86f1fe97f7f38cc5dbddd1886c8287a7e322f3d91fba58815ebbdc6e4827f`
 
+## Live follow-up, trial 2
+
+Both client traces and the authoritative server trace passed schema, sequence, monotonic clock and normal-close checks. The labeled raw directory is `recordings/duel.ooCy7Gxy/`. It contains the whole session, including two unexpected accepted OneClient-to-Lunar attacks at server ticks 1787 and 1845. Each attack and S12 preceded both movement handlers in its server tick. Lunar moved from knockback in those intervals, so the full receipt analysis retains both. The three continuous free-running windows exclude the attacks and separate repositioning. OneClient had three recorded attack-down edges, six C0As and two C02s. Both C02s followed a C0A. One held-input interval produced four C0As without a C02. This capture does not resolve the reason for those swings or validate borderline cached picks.
+
+### Tracker generation, timing and application
+
+- Lunar received 377 S14, 25 S18 and 59 S19 head packets for OneClient. OneClient received 85 S14 and 10 S18 for Lunar. The closest server END was within 1 ms of 99% of the pose taps in each stream. This is same-host wall-time correspondence, with millisecond precision and no server-side tracker send timestamp. It does not measure one-way transport. The tap-to-next-START medians were 17.53 ms and 15.18 ms, respectively, with p95 of 51.11 and 37.45 ms. START is an application boundary proxy. Receipt timestamps are from Netty.
+- On Lunar, 221 consecutive pose intervals were two server ticks and 18 were one tick. There were longer gaps during smaller changes and pauses. All 61 zero-displacement, no-look refreshes shared server tick phase 39 mod 60. OneClient's 75 refreshes shared phase 8 mod 60. This agrees with separate tracker ages, the two-tick cadence and the 60-tick refresh. A dirty update can run off cadence. The traces did not record the server dirty flags, so individual off-cadence causes remain unresolved.
+- The decoded movement and absolute endpoints matched the closest server END's coordinate floors on 256/258 Lunar packets and 20/20 OneClient packets. Across Lunar's matching endpoints, the 1/32-block coordinate floor introduced .0301 blocks RMS, .0406 p95 and .0483 maximum. Two grounded Lunar receipts at server ticks 4779 and 4899 decoded to Y 3.90625 over a server floor at Y 4. The mapped tracker and new regression reproduce this case. A landing S18 resets the receiver's base even when movement was below the four-unit threshold for refreshing the sender's base. A later S14 refresh sends the signed −3 Y delta relative to that older sender base. No client floor clamp should erase this.
+- OneClient jumped 11 times at END ticks 4035, 4087, 4137, 4190, 4255, 4308, 4320, 4375, 4407, 4439 and 4475. Ten takeoff and ten landing transitions appeared in Lunar's stream, all S18. The landing at 4319 lasted one local tick before another jump, and Lunar did not receive an intervening grounded pose. OneClient also saw four S18 ground changes from the two Lunar knockbacks. Packet-derived ground matched every scored client END. Ground applies immediately with the packet, before the three-tick position interpolation completes.
+- S19 head yaw matched every scored tick on both receivers. Lunar body yaw and pitch differed from the mapped replay by .570° and .720° RMS, with maxima of 3.75° and 10°. The mapped JVM now exercises the actual S14 handler and confirms that position-only packets restart interpolation with the current angles, interrupting an unfinished turn. At Lunar END 587, a position-only S14 instead continued toward the preceding S18 look target. Keeping the last wire look target on such packets reduced Lunar body yaw RMS to .000000284° and pitch RMS to .000000036°. OneClient's remote angles matched the mapped model throughout its observed range, but it did not see a comparable rapid rotation sequence. The Lunar result is profile-specific evidence. The default keeps mapped behavior.
+
+### Position errors and combat relevance
+
+Receipt replay starts from one settled client pose, applies the intercepted packets in FIFO at the next recorded START, and advances interpolation once per local tick. It does not substitute recorded poses during replay. The one-tick-late pass moves the same receipt stream one client tick later. The server snapshot comparison uses the last captured END at or before each client END on the common host clock. Rows below give median, RMS, p95, p99 and maximum in blocks, with empirical nearest-rank percentiles.
+
+| Predicted reference against observed opponent | Samples | Median | RMS | p95 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Lunar, receipt replay | 4,679 | 0 | .00000123 | .00000351 | .00000527 | .00000690 |
+| OneClient, receipt replay | 4,634 | 0 | .00000028 | 0 | 0 | .00000629 |
+| Lunar, receipts one tick late | 4,679 | 0 | .0628 | .2037 | .2511 | .2875 |
+| Lunar, newest wire position without interpolation | 4,679 | 0 | .0960 | .2260 | .4421 | .5750 |
+| Lunar, latest authoritative server pose | 4,679 | .0375 | .1283 | .3952 | .5122 | .5748 |
+| First duel capture, legacy free replay | 1,056 | .0376 | .2448 | .5622 | .8602 | 1.4834 |
+| First duel capture, mapped free replay | 1,056 | 0 | .0904 | .2275 | .3361 | .5376 |
+| Timing follow-up, legacy free replay (input edges) | 1,496 | .0391 | .1695 | .4344 | .6075 | .7862 |
+| Timing follow-up, mapped free replay (input edges) | 1,496 | 0 | .1007 | .2507 | .3953 | .5514 |
+| Trial 2, legacy free replay (both receivers) | 2,046 | .00817 | .7703 | 2.0992 | 2.4876 | 2.7262 |
+| Trial 2, mapped free replay (both receivers) | 2,046 | 0 | .7545 | 2.0506 | 2.5361 | 2.7643 |
+
+For the two historical mapped runs, horizontal/vertical RMS was .0758/.0494 and .0977/.0244; radial/lateral horizontal RMS relative to the observer was .0749/.0116 and .0969/.0122. The remaining error was mostly in separation rather than sideways aim. The Lunar receipt replay residual is consistent with the recorder's five-decimal rounding. Even restricted to 645 moving or airborne samples, receipt-driven RMS was .00000331 blocks. Over those same samples, a one-tick delay gave .169 blocks RMS and the last server END differed from the actual client view by .330 blocks RMS. The client genuinely saw lagged and quantized positions. The historical free-running residual therefore cannot be interpreted as a decoder error or removed by replacing the client view with authoritative state.
+
+The long Trial 2 movement window contains five sprint starts with the sampled sprint binding false. In that 475-tick window, an isolated movement replay from one anchor drifted to 1.57 blocks RMS with sampled bindings. Giving only the five observed C0B START ticks an inferred sprint intent reduced it to .00000647 blocks RMS. This identifies a large action reconstruction error, without establishing whether toggle sprint, vanilla double-tap, or input sampling produced the missing intent. The C0B-assisted run is diagnostic. The free simulator still generates its own C0B and receives no future pose corrections.
+
+The targeting probe holds each recorded END observer position, head yaw and pitch fixed and substitutes only the opponent pose. The reach subset places the real ray-box intercept within .15 blocks of 3.0; the hitbox subset checks whether expanding versus contracting the real box by .10 blocks changes the reach-limited result. These are END-derived pick decisions, not observed click outcomes, and the subsets overlap.
+
+| Comparison | Changed picks, all | Near reach | Near hitbox |
+| --- | ---: | ---: | ---: |
+| Trial 2 Lunar, receipt replay | 0/4,679 | 0/5 | 0/392 |
+| Trial 2 Lunar, one tick late | 19/4,679 | 3/5 | 15/392 |
+| Trial 2 Lunar, latest server END | 40/4,679 | 2/5 | 16/392 |
+| First duel capture, legacy → mapped | 17→6/1,056 | 7→3/21 | 8→4/54 |
+| Timing follow-up, legacy → mapped | 17→5/1,496 | 6→4/210 | 8→3/229 |
+| Trial 2, legacy → mapped free replay | 65→62/2,046 | 1→1/4 | 14→15/107 |
+
+### Scheduling and readiness
+
+Outbound C03 matched the server handler stream by payload and FIFO. Over Lunar's paired span, the server handled zero/one/two reports on 285/4,110/285 ticks. OneClient's distribution was 305/4,025/305. Median tap-to-handler was 18 ms for Lunar versus 34 ms for OneClient. These differences combine generation phase, transport and handler queueing. Fixed nominal clocks disagreed with Trial 2's per-tick combined handler order on 1,022 of 1,023 replay ticks. The earlier fight windows remain at 410/528 and 569/814 combined handler mismatches, but ordered attack mismatches are 18/528 and 41/814. Same-input checks still match all 39 damage handlers and 24 player S12 events, and all 377 passive knockback movement ticks retain matching grounded flags. High handler mismatch counts include movement-only reordering. The boundary probe and the earlier health divergence establish that timing can affect combat despite exact same-input damage.
+
+The simulator's runtime defaults are unchanged. The regression suite passed 97 Python tests plus the Java bot and recorder tests, and the mapped JVM reproduced both the no-look interruption and the landing offset. The 320-duel mirrored latency benchmark retained digest `3819599f`, 154/154 wins, 12 timeouts and 0/160 mirrored disagreements. It ran at 5,780–5,806 steps/s versus the previous 5,852 steps/s sample, with no new runtime execution path.
+
+The next focused milestone is a targeting capture near the reach sphere and a lateral hitbox edge, with a deliberate turn then click, a clear miss, and consistent flat-ground gear. The useful missing evidence is the target actually picked at click dispatch and its ordering relative to C0A and C02. The tracking evidence supports an initial flat-ground Python proof of learning once that targeting check is complete and training is separately authorized. The current data do not justify blocking that initial experiment on injected latency. A directed one-way delay experiment is needed before claiming latency robustness or transferring spacing behavior. The fixed-clock validation residuals should stay visible in evaluation.
+
+### Raw SHA-256 digests
+
+- Lunar `90f931f6d866665e9a4c15053100ebdda85329167c111e40a518c92a716685df`
+- OneClient `2f138bd18dca029df5e14bddbdb55ead2b5519242283e85f4c63b5fb86f7a7a8`
+- Server `e0b8e666f96c5f6433c9254c4e15950ccdae6f9d9dae599c722c8cfa9a5a4f79`
+
+### Reproduce trial 2
+
+```sh
+python3 -B -m physics.observation_validation recordings/duel.ooCy7Gxy --windows tracker
+python3 -B -m physics.observation_validation recordings/duel.wz4A5P1Z --windows first
+python3 -B -m physics.observation_validation recordings/duel.YPgQMlFD --windows followup
+```
+
 ### Localhost follow-up protocol
 
 Use only the rebuilt passive `out/recorder-only.jar` in the two clients. Start `bash server.sh --duel-trace` and join literally `localhost`. Use the flat floor, no armor and no regeneration, with both clients recording via J. Stop and save both before stopping the server. Keep the three local files and label the attempts with notes.

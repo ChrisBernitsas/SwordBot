@@ -89,6 +89,8 @@ class PlayerTracker:
         elif moved or turned:
             updates.append(RemotePose(delta if moved else (0, 0, 0),
                                       look if turned else None, state.on_ground))
+        # Vanilla updates the sender's delta base only on its moved threshold.
+        # A sub-threshold S18 still resets the receiver's base.
         if moved:
             self.position = pos
         if turned:

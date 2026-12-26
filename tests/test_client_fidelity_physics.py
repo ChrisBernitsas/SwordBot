@@ -123,6 +123,35 @@ class FidelityTests(unittest.TestCase):
             self.assertAlmostEqual(remote.view.feet[1], 4 + i / 3)
             self.assertEqual((remote.view.feet[0], remote.view.feet[2]), (i, -i))
 
+    def test_position_only_packet_restarts_interpolation_at_current_angles(self):
+        remote = RemotePlayer(Duel(player(0), player(2)).server[0])
+        remote.apply_pose(RemotePose((0, 0, 0), (64, 32), True))
+        remote.tick()
+        remote.apply_pose(RemotePose((12, 0, 0), None, True))
+        for _ in range(3):
+            remote.tick()
+        self.assertEqual((remote.view.feet[0], remote.view.yaw, remote.view.pitch), (.375, 30, 15))
+
+    def test_landing_absolute_does_not_update_sender_base_below_threshold(self):
+        state = Duel(player(0), player(2)).server[0]
+        in_air = replace(state, feet=(0, 4.09375, 0), on_ground=False)
+        tracker = PlayerTracker(in_air)
+        remote = RemotePlayer(in_air)
+        (landing,) = tracker.tick(state)
+        self.assertEqual(landing, RemotePose((0, 128, 0), (0, 0), True, absolute=True))
+        remote.apply_pose(landing)
+        for _ in range(3):
+            remote.tick()
+        self.assertEqual(remote.view.feet[1], 4)
+        for _ in range(57):
+            self.assertEqual(tracker.tick(state), ())
+        (refresh,) = tracker.tick(state)
+        self.assertEqual(refresh, RemotePose((0, -3, 0), None, True))
+        remote.apply_pose(refresh)
+        for _ in range(3):
+            remote.tick()
+        self.assertEqual(remote.view.feet[1], 3.90625)
+
     def test_tie_order_is_explicit_and_mirrored_phases_swap_results(self):
         def race(order):
             duel = Duel(player(0, health=1), player(2, yaw=180, health=1))
