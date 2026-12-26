@@ -16,7 +16,7 @@ The technical reference is the Minecraft 1.8.9 bytecode resolved by SwordBot’s
 | `S12PacketEntityVelocity` | Clamp each component independently to ±3.9, multiply by 8000, then truncate toward zero. Decoding divides by 8000. |
 | `NetHandlerPlayClient.handleEntityVelocity` | The client applies the decoded packet velocity. Subsequent drag, gravity and collision belong to the client movement step. |
 
-The caller supplies finite hit-time inputs for a successful, fresh hit with base knockback applied, an unenchanted attacker, and a player target. Hit eligibility, resistance, damage, sprint state tracking, and enchantments are outside this function. For near-overlapping players the caller must supply a resolved outward X/Z direction. This keeps the function deterministic and lets the caller own random state. Collision or utility impulses can be reflected in the supplied pre-hit motion or handled by their own physics functions. This module does not advance a tick or own world state.
+The caller supplies finite hit-time inputs for a successful, fresh hit with base knockback applied, an unenchanted attacker, and a player target. Use the melee damage component below to resolve hurt resistance and route base and sprint-only knockback. For near-overlapping players the caller must supply a resolved outward X/Z direction. This keeps the function deterministic and lets the caller own random state. Collision or utility impulses can be reflected in the supplied pre-hit motion or handled by their own physics functions. This module does not advance a tick or own world state.
 
 ### Verification
 
@@ -73,3 +73,49 @@ Each replay starts from the last grounded local snapshot before a hurt/velocity 
 | Sprint batch | 10 | 200 | 13 / 13 for every hit | 0.00000632 / 0.00001244 | 0.00000443 / 0.00000798 |
 
 All 377 modeled grounded flags agree with the recordings, including the three close-range normal hits. The residual differences are consistent with rounding the initial and comparison snapshots to five decimal places. The recordings validate passive displacement, drag, truncation, and landing after a real packet. Active directional movement and jumping are verified against mapped Java for this scope. Live active-input validation would need a passive-recorded walk and stop, a sideways or diagonal walk at known yaw, and a sprint jump on the same floor.
+
+## Server-side player melee damage
+
+`physics/damage.py` models a Survival player attacking another Survival player. Supply a `MeleeAttacker` snapshot of the attacker's weapon and server-side critical and sprint state, and a `PlayerDamageState` snapshot of the target. Initialize health in hit points (20 by default, two per heart), counters in ticks, and armor with its total vanilla armor points (0–20). Set `blocking` when the server considers the target to be actively using a sword. The caller can supply `valid_target=False` for an attempt rejected by targeting, reach or visibility, server PvP rules, invulnerability, or other admission checks. Respawn protection is a separate admission check in `EntityPlayerMP.attackEntityFrom`.
+
+`attack_damage`, `critical_eligible`, `classify_hit`, and `mitigate_melee_damage` can be used independently. `resolve_melee_attempt` returns whether damage was accepted, how it was classified, the attempted raw damage, the mitigated amount before health clamping, and the updated target state. Health reaching zero immediately marks it dead for further damage. Death animation, respawning, regeneration, item durability and breakage, effects, absorption, enchantments, and damage sources other than scoped melee belong outside this component.
+
+### Mapped rules and update order
+
+The primary reference is the MCP stable 22 mapped bytecode from the local Forge/Loom build. The model also checks the corresponding classes in the local Mojang 1.8.9 server JAR, including the vanilla player armor path where Forge inserts its special armor hook. [Forge/Loom build template](https://github.com/lineargraph/Forge1.8.9Template) · [Mojang 1.8.9 server JAR](https://launcher.mojang.com/v1/objects/b58b2ceb36e01bcd8dbf49c8fb66c55a9f0676cd/server.jar)
+
+| Mapped method | Rule |
+| --- | --- |
+| `EntityPlayer.applyEntityAttributes`, `ItemSword.getItemAttributeModifiers` | The player attack attribute starts at 1. Unenchanted sword totals are 5 for wood or gold, 6 for stone, 7 for iron, and 8 for diamond. |
+| `EntityPlayer.attackTargetEntityWithCurrentItem` | A critical against a player requires positive fall distance, airborne state, and no ladder, water, blindness, or riding. A critical multiplies base damage by 1.5. Sprinting can coexist with a critical. |
+| `EntityLivingBase.attackEntityFrom` | With `hurtResistantTime > maxHurtResistantTime / 2`, compare against raw `lastDamage`. Equal or weaker damage is rejected. A stronger hit replaces `lastDamage` and sends only the raw difference to mitigation. At or below half, apply the whole hit, store the new raw damage, and set the counters to 20 (default resistance maximum) and 10 (`hurtTime`). |
+| `EntityPlayer.damageEntity`, `EntityLivingBase.applyArmorCalculations` | On the full hit or accepted raw difference, active sword blocking applies `(1 + damage) × 0.5`, then armor applies `damage × (25 − armor points) / 25`. Java float rounding is applied at each arithmetic step. This means a blocked punch still deals 1 HP before armor. |
+| `EntityPlayerMP.onUpdate`, `EntityLivingBase.onEntityUpdate` | Resistance decrements once per multiplayer server-player tick. The entity base update separately decrements `hurtTime`. For a server player the base update is reached via `EntityPlayerMP.onUpdateEntity` in movement packet handling. |
+
+Call `tick_hurt_resistance` at the authoritative server tick and `tick_hurt_animation` at the entity base update if tracking that counter. Resolve attempts in their actual order relative to those updates. Attempts do not advance either counter. With the default resistance of 20, equal damage becomes a fresh hit after ten resistance decrements. A stronger hit above that threshold leaves both timers as they were. Multiple attacks between resistance updates see the same timer and the latest accepted `lastDamage`, even when armor or blocking changed.
+
+### Damage and velocity outcomes
+
+| Attempt outcome | Health effect | Hurt animation | Impulse for ordinary Survival player targets |
+| --- | --- | --- | --- |
+| Rejected | No damage | No new hurt status | None. The attacker keeps their sprint state. |
+| Additional damage | Mitigated raw difference | No new hurt status or timer reset | Sprint bonus only if the attacker was sprinting. |
+| Fresh hit | Mitigated full damage | New hurt status and timer reset | Base knockback, plus sprint bonus if the attacker was sprinting. |
+
+When `base_knockback` is true, call `melee_knockback` with `sprinting=result.sprint_bonus`. On a sprint-only result, call `add_sprint_knockback` with the pre-hit target velocity and attacker yaw. This adds the yaw-directed bonus without halving existing velocity or applying the base vertical cap. An accepted sprint hit also stops server sprinting and multiplies the attacker's server X/Z motion by 0.6. The caller owns these updates. The velocity outcome assumes the vanilla zero knockback-resistance player attribute and an initially clear target velocity-change flag. Vanilla sends the target's packet and restores its pre-hit server motion, while the receiving client starts from the decoded packet velocity.
+
+The recorder's outgoing attack denotes an attempt. Target-client health samples can show a health change, but a damage override can occur without a new hurt packet. Client `hurtTime` is an animation counter. Client sprint, blocking and fall snapshots and outgoing sprint actions do not settle what the server had processed at hit time. The server owns `lastDamage`, the resistance counter, and the equipment and movement state used for these decisions.
+
+### Damage verification and next local captures
+
+`bash test.sh` passes 10 damage tests and the existing movement, knockback, bot, and recorder checks. A temporary JVM harness called the mapped `EntityPlayer.attackTargetEntityWithCurrentItem` against another mapped player with a stub world. All 2,304 deterministic cases matched on incoming damage, acceptance, health, last damage, timers immediately after the attempt, hurt status, accepted critical effects, attacker sprint state, and resulting target Z motion. The cases covered all weapons, full diamond armor, blocking, falling and grounded attacks, lethal outcomes, and resistance counters at 9, 10, 11 and 20. The harness exercised the mapped attack and damage methods with Forge's ordinary armor path. Multiplayer tick sites, vanilla mitigation arithmetic and velocity packet handling were checked in bytecode. The harness did not run the server packet loop.
+
+The existing target-side knockback recordings contain 21 hurt events. Each first post-event health sample is 1 HP below the preceding sample, in line with both normal and sprint punches. The spaced-out design verifies the fresh-punch case and does not resolve the hurt-resistance threshold.
+
+For live validation, use passive recordings on both localhost clients, turn off natural regeneration, and label equipment and trial conditions. Let hurt resistance expire between trials. The minimum comparisons are:
+
+1. On an unarmored target, land two equal attacks at counters 11 and 10 in separate trials, and land a weaker follow-up above 10. Confirm the first equal and the weaker follow-up are rejected and the second equal hit is fresh.
+2. Start with a punch, then use a stronger sword above 10, first walking and then server-sprinting in separate trials. Compare the health difference, hurt status and velocity packet. Repeat the setup until both follow-ups are confirmed in reach.
+3. With one sword, compare grounded unblocked, falling unblocked, grounded blocking, and grounded blocking with known armor. For the last trial start at low enough health to include a lethal hit, or capture a separate lethal hit if a larger starting health is needed to measure the mitigated amount.
+
+For an exact boundary check, pair the passive recordings with read-only diagnostics in a controlled local server run. Log the processing tick and order, incoming and previous raw damage, pre/post health and counters, target equipment and active item use, attacker server sprint and fall state, and emitted hurt/velocity events. Client timestamps alone cannot establish whether a hit was processed at 11 or 10. No additional live session was started for this implementation.

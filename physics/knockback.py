@@ -1,4 +1,4 @@
-"""Vanilla Java Edition 1.8.9 knockback for a fresh, successful player hit."""
+"""Vanilla Java Edition 1.8.9 player melee knockback."""
 
 import math
 from typing import Optional, Tuple
@@ -47,13 +47,15 @@ def melee_knockback(
     vy = min(vy / 2.0 + _BASE_STRENGTH, _BASE_STRENGTH)
     vz = vz / 2.0 + dz / distance * _BASE_STRENGTH
 
-    if sprinting:
-        sine, cosine = sin_cos(travel_radians(attacker_yaw))
-        vx -= sine * 0.5
-        vy += 0.1
-        vz += cosine * 0.5
+    velocity = (vx, vy, vz)
+    return add_sprint_knockback(velocity, attacker_yaw) if sprinting else velocity
 
-    return vx, vy, vz
+
+def add_sprint_knockback(velocity: Vec3, attacker_yaw: float) -> Vec3:
+    """Add the sprint impulse to current motion, with or without base knockback."""
+    vx, vy, vz = velocity
+    sine, cosine = sin_cos(travel_radians(attacker_yaw))
+    return vx - sine * 0.5, vy + 0.1, vz + cosine * 0.5
 
 
 def encode_velocity_packet(velocity: Vec3) -> WireVelocity:
