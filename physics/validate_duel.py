@@ -7,9 +7,9 @@ import json
 import math
 from pathlib import Path
 
-from physics.damage import MeleeAttacker, PlayerDamageState, Weapon, resolve_melee_attempt
+from physics.damage import MeleeAttacker, PlayerDamageState, Weapon, attack_damage, resolve_melee_attempt
 from physics.duel import (
-    Duel, DuelAction, DuelConfig, MovementReport, PlayerSetup, ServerState, apply_server_movement,
+    AttackEvent, Duel, DuelAction, DuelConfig, MovementReport, PlayerSetup, ServerState, apply_server_movement,
 )
 from physics.knockback import add_sprint_knockback, encode_velocity_packet, melee_knockback
 from physics.movement import ClientMovement, FlatGround, MovementInput, apply_velocity_packet, step_movement
@@ -98,11 +98,16 @@ class Metrics:
         return lines
 
 
-def inspect_attacks(rows, metrics):
+def inspect_attacks(rows, metrics, attributes=None):
     """Separate same-input mechanics checks from the open-loop duel prediction."""
     context = None
+    if attributes is None:
+        attributes = {}
     for row in rows:
         kind = row["type"]
+        if kind == "living_begin":
+            player = row["player"]
+            attributes[player] = attack_damage(weapon(by_id(row)[player]["item"]))
         if kind == "attack_begin":
             if context is not None:
                 raise ValueError("nested server attack handler")
@@ -130,7 +135,8 @@ def inspect_attacks(rows, metrics):
                 raise ValueError("missing server damage return")
             states = by_id(damage)
             a, b = states[source], states[target]
-            attacker = MeleeAttacker(weapon(a["item"]), a["sprinting"], a["fall"], a["ground"])
+            attacker = MeleeAttacker(weapon(a["item"]), a["sprinting"], a["fall"], a["ground"],
+                                     attack_attribute=attributes.get(source))
             result = resolve_melee_attempt(attacker, damage_state(b))
             after = by_id(row)[target]
             metrics.compare("same-input damage acceptance", accepted, result.accepted)
@@ -138,24 +144,27 @@ def inspect_attacks(rows, metrics):
             metrics.difference("same-input final health (HP)", after["health"], result.target.health)
             metrics.compare("same-input resistance", after["resistance"], result.target.hurt_resistant_time)
             metrics.compare("same-input velocity presence", velocity is not None, result.sends_velocity)
+            retained = b["motion"]
+            if result.sprint_bonus and not result.sends_velocity:
+                retained = add_sprint_knockback(retained, a["yaw"])
+            metrics.difference("same-input retained motion (blocks/tick)", after["motion"], retained)
             if velocity is None or not result.sends_velocity:
                 continue
-            if result.base_knockback:
-                # The sampler choice is hidden. Vertical is independent of its direction.
-                try:
-                    vector = melee_knockback(a["pos"], b["pos"], b["motion"], attacker_yaw=a["yaw"],
-                                             sprinting=result.sprint_bonus)
-                except ValueError as error:
-                    if "near-overlapping" not in str(error):
-                        raise
-                    vector = melee_knockback(a["pos"], b["pos"], b["motion"], attacker_yaw=a["yaw"],
-                                             sprinting=result.sprint_bonus, overlap_direction=(1, 0))
-                    metrics.difference("same-input overlap Y (wire units)", velocity[1],
-                                       encode_velocity_packet(vector)[1])
-                    continue
+            # The overlap direction is hidden. With a fallback only Y is comparable.
+            overlap = False
+
+            def overlap_direction():
+                nonlocal overlap
+                overlap = True
+                return 1, 0
+
+            vector = melee_knockback(a["pos"], b["pos"], b["motion"], attacker_yaw=a["yaw"],
+                                     sprinting=result.sprint_bonus, overlap_direction=overlap_direction)
+            encoded = encode_velocity_packet(vector)
+            if overlap:
+                metrics.difference("same-input overlap Y (wire units)", velocity[1], encoded[1])
             else:
-                vector = add_sprint_knockback(b["motion"], a["yaw"])
-            metrics.difference("same-input velocity (wire units)", velocity, encode_velocity_packet(vector))
+                metrics.difference("same-input velocity (wire units)", velocity, encoded)
     if context is not None:
         raise ValueError("unterminated server attack handler in comparison window")
 
@@ -163,7 +172,7 @@ def inspect_attacks(rows, metrics):
 def server_state(state):
     return ServerState(tuple(state["pos"]), tuple(state["motion"]), state["ground"],
                        state["yaw"], state["pitch"], state["sprinting"], state["fall"],
-                       weapon(state["item"]), damage_state(state))
+                       weapon(state["item"]), damage_state(state), attack_damage(weapon(state["item"])))
 
 
 def inspect_moves(rows, metrics, floor_height):
@@ -242,10 +251,11 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
     metrics = Metrics()
     ordering = []
     compared = 0
+    attributes = {player: attack_damage(weapon(state["item"])) for player, state in baseline.items()}
     for offset in range(1, count + 1):
         tick = server_anchor + offset
         rows = events[tick]
-        inspect_attacks(rows, metrics)
+        inspect_attacks(rows, metrics, attributes)
         inspect_moves(rows, metrics, floor_height)
         actual_server = by_id(server_ticks[tick])
         attack_ids = [(r["player"], r["target"]) for r in rows if r["type"] == "attack_begin"]
@@ -263,6 +273,13 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
         compared += 1
         predicted_ids = [(ids[e.intent.attacker], ids[e.intent.target]) for e in result.attacks]
         predicted_wire = [(ids[e.velocity.target], e.velocity.wire) for e in result.attacks if e.velocity is not None]
+        actual_handlers = [(row["type"], row["player"]) for row in rows
+                           if row["type"] in ("attack_begin", "move_begin")]
+        predicted_handlers = [
+            ("attack_begin", ids[event.intent.attacker]) if isinstance(event, AttackEvent)
+            else ("move_begin", ids[event.player]) for event in result.events
+        ]
+        metrics.compare("ordered attack and move handlers per tick", actual_handlers, predicted_handlers)
         metrics.compare("ordered attack IDs per tick", attack_ids, predicted_ids)
         metrics.compare("ordered S12 wires per tick", wire, predicted_wire)
         for i, ((local, _, received), client, state) in enumerate(zip(observed, duel.clients, duel.server)):

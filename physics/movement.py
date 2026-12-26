@@ -92,6 +92,16 @@ def _travel_acceleration(strafe: float, forward: float, speed: float, yaw: float
     )
 
 
+def jump_motion(velocity: Vec3, *, yaw: float, sprinting: bool) -> Vec3:
+    """Apply the shared living-entity jump impulse before any travel."""
+    vx, _, vz = velocity
+    if sprinting:
+        sine, cosine = sin_cos(float32(float32(yaw) * float32(0.017453292)))
+        vx -= float32(sine * float32(0.2))
+        vz += float32(cosine * float32(0.2))
+    return vx, float32(0.42), vz
+
+
 def step_movement(
     state: ClientMovement,
     controls: MovementInput,
@@ -121,13 +131,8 @@ def step_movement(
     vx, vy, vz = (v if abs(v) >= 0.005 else 0.0 for v in state.velocity)
     jump_ticks = max(0, state.jump_ticks - 1) if controls.jump else 0
     if controls.jump and state.on_ground and jump_ticks == 0:
-        vy = float32(0.42)
+        vx, vy, vz = jump_motion((vx, vy, vz), yaw=yaw, sprinting=sprinting)
         jump_ticks = 10
-        if sprinting:
-            # jump() uses a pre-rounded radians multiplier, unlike moveFlying().
-            sine, cosine = sin_cos(float32(float32(yaw) * float32(0.017453292)))
-            vx -= float32(sine * float32(0.2))
-            vz += float32(cosine * float32(0.2))
 
     friction = float32(0.91)
     if state.on_ground:

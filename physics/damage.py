@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 from enum import Enum
+from typing import Optional
 
 from physics._math import float32
 
@@ -27,6 +28,7 @@ class MeleeAttacker:
     in_water: bool = False
     blind: bool = False
     riding: bool = False
+    attack_attribute: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -71,8 +73,13 @@ class MeleeResult:
         return self.kind is HitKind.FRESH
 
     @property
-    def sends_velocity(self) -> bool:
+    def applies_knockback(self) -> bool:
         return self.base_knockback or self.sprint_bonus
+
+    @property
+    def sends_velocity(self) -> bool:
+        """A fresh hit sets velocityChanged for an ordinary player target."""
+        return self.base_knockback
 
 
 def critical_eligible(attacker: MeleeAttacker) -> bool:
@@ -140,7 +147,8 @@ def resolve_melee_attempt(
         return MeleeResult(target, HitKind.REJECTED)
 
     critical = critical_eligible(attacker)
-    incoming = attack_damage(attacker.weapon, critical=critical)
+    base = attack_damage(attacker.weapon) if attacker.attack_attribute is None else float32(attacker.attack_attribute)
+    incoming = float32(base * 1.5) if critical else base
     kind = classify_hit(target, incoming)
     if kind is HitKind.REJECTED:
         return MeleeResult(target, kind, incoming, critical_eligible=critical)

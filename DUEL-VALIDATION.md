@@ -38,7 +38,7 @@ Replace the three tick arguments with the settled end-of-tick snapshots immediat
 
 The free-running replay initializes once. It reports RMS, maximum and final position, motion and health errors, state mismatches, and differences in ordered attack IDs and S12 vectors. It does not reset predictions to later observations. Early model termination reduces the number of ticks compared. Server order comes from the trace. Packet send and receive can fall on different sides of an aligned tick boundary.
 
-The same-input probes diagnose individual mechanics separately. The damage probe uses recorded server hit-time inputs to compare actual acceptance, raw damage, resistance, health and S12. For near overlap it compares only wire Y because vanilla's random direction is unavailable. The motion probe supplies the recorded pre-handler states and the accepted movement report to the same shadow-step function the duel uses, then compares both players' post-handler motion. Neither probe updates the free-running duel.
+The same-input probes diagnose individual mechanics separately. The damage probe uses recorded server hit-time inputs to compare actual acceptance, raw damage, resistance, health, retained server motion and S12. The probe reconstructs the attack attribute from the selected item at the preceding living update. For near overlap it compares only wire Y because vanilla's random direction is unavailable. The motion probe supplies the recorded pre-handler states and the accepted movement report to the same movement-handler function the duel uses, then compares both players' post-handler motion. Neither probe updates the free-running duel.
 
 ## Mapped hook scopes and verification
 

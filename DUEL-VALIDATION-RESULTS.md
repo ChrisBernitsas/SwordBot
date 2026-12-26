@@ -80,3 +80,31 @@ python3 -B -m physics.validate_duel "$d/server.jsonl" "$d/lunar-main.jsonl" "$d/
 ```
 
 For the blocked hit, use `--after 17785 4886 4925 --ticks 35 --block-source observed` for the sensitivity comparison. All raw files remain local.
+
+## Rerun after the three simulator corrections
+
+The table above is the original `6449e6b` baseline. This rerun uses the same 11 windows, 528 ticks, anchors, inputs, seed and original raw files. Maxima below are over both players, with position in blocks, motion in blocks/tick and health in HP. Each arrow gives baseline → corrected. Complete per-player RMS, maximum and final values are available from the original replay commands.
+
+| Window | Client position | Client motion | Server position | Server motion | Client / server health maxima |
+| --- | --- | --- | --- | --- | --- |
+| 1 walk | 7.02e-6 → 7.02e-6 | 6.18e-6 → 6.18e-6 | .279 → .279 | .0826 → .0596 | 0 / 0 |
+| 1 strafe | 1.04e-5 → 1.04e-5 | 6.75e-6 → 6.75e-6 | .216 → .216 | .111 → .0844 | 0 / 0 |
+| 1 jump | 4.93e-6 → 4.93e-6 | 4.00e-6 → 4.00e-6 | .377 → .377 | .298 → .298 | 0 / 0 |
+| 2 | .887 → .887 | .416 → .416 | 1.16 → 1.16 | .412 → .498 | 1 / 1 |
+| 3 | 1.01 → 1.01 | .667 → .667 | 1.62 → 1.62 | .412 → .498 | 1 / 1 |
+| 4 | 1.20e-5 → .539 | 7.17e-6 → .273 | .539 → .239 | .412 → .0834 | 3 / 3 |
+| 5 | .539 → 8.42e-6 | .416 → .594 | .887 → .539 | .412 → .498 | 7 / 7 |
+| 6 | .588 → .596 | .436 → .438 | .959 → .970 | .418 → .499 | 1 / 1 |
+| 7a–b | .539 → .539 | .416 → .416 | .887 → .887 | .412 → .498 | 6 / 6 |
+| 7c | .887 → .887 | .416 → .416 | .887 → .887 | .412 → .498 | 6 → 1 / 6 → 0 |
+| 7d | 2.64 → .539 | .416 → .416 | 2.64 → .539 | .532 → .498 | 6 / 0 |
+
+Trial 7c now rejects the follow-up with 1 HP incoming damage. The residual client health difference is one sample before the fresh punch is reflected on both clocks. Trial 7d retains the sprint override on the server and no longer produces an extra predicted S12. Trial 4's key-based block reconstruction still overpredicts damage by 3 HP. The observed-block input variant still removes that health error. It uses the flag only as an input, with no position or motion resets.
+
+Across the fixed windows, attack tick/ID mismatches stayed at 18, ordered S12 mismatches fell from 13 to 12, and attack/movement handler-order mismatches fell from 411 to 410 of 528 server ticks. The combined comparison uses each tick's ordered `attack_begin` and `move_begin` rows. The baseline lists all predicted attacks before its movement reports, and the corrected loop reports its actual generated sequence. A move count difference also counts as an order mismatch. Fixed client ordering improved trial 5 position and worsened trial 4 position, and several peak velocity errors grew. The free-running schedule still picks one report per player per tick by default. No server trace order or report content is passed into that schedule.
+
+In the **separate same-input checks**, all 1,062 report handlers in the windows matched both players' post-handler motion exactly. The previous maximum mover-motion error was 0.09762 blocks/tick. All 15 damage handlers now match acceptance, raw damage, health, resistance, velocity presence, and retained server motion. The 10 actual S12 vectors still match exactly. Effective attack damage in the diagnostic is reconstructed from the selected item at each recorded living update. The original trace did not measure the numeric attribute directly.
+
+The capture shows the important timings in mapped `NetHandlerPlayServer.processPlayer`. It first calls `EntityPlayerMP.onUpdateEntity`, including travel and collision at a transient pose. It then rewinds position before applying the packet displacement and checks for the jump transition with the new packet orientation. In the jump trial, server Y motion was `0.42F` at the end of the first lifted report, with gravity and drag on the following movement handler. Fresh damage at tick 15094 left resistance 20 in the handler and 19 at tick end. That fixes the timer phase relative to multiple queued reports and attacks.
+
+No additional capture is needed to verify these three mechanics in the recorded cases. Live validation of cross-client event order, especially opposed attacks and the exact 11-to-10 resistance boundary, still needs a targeted capture. Exact client-side scheduling would benefit from recording C03 and C09 sends alongside client tick boundaries and the raw attack and use inputs. No latency model or training was started.

@@ -4,18 +4,18 @@ import math
 import random
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Optional, Tuple
+from typing import Optional, Tuple, Union
 
 from physics._math import Vec3, float32
 from physics.attack import ServerPlayer, admits_player_attack, step_attack_input
 from physics.collision import CollisionBody, resolve_player_push
 from physics.damage import (
-    MeleeAttacker, MeleeResult, PlayerDamageState, Weapon, resolve_melee_attempt,
+    MeleeAttacker, MeleeResult, PlayerDamageState, Weapon, attack_damage, resolve_melee_attempt,
     tick_hurt_animation, tick_hurt_resistance,
 )
 from physics.geometry import player_bounds
 from physics.knockback import WireVelocity, add_sprint_knockback, encode_velocity_packet, melee_knockback
-from physics.movement import ClientMovement, FlatGround, MovementInput, apply_velocity_packet, step_movement
+from physics.movement import ClientMovement, FlatGround, MovementInput, apply_velocity_packet, jump_motion, step_movement
 from physics.targeting import ClientTarget, ClientView, pick_player
 
 
@@ -28,6 +28,21 @@ class DuelAction:
     attack_held: bool = False
     block: bool = False
     weapon: Optional[Weapon] = None
+
+
+@dataclass(frozen=True)
+class ClientInput:
+    player: int
+    action: DuelAction
+
+
+@dataclass(frozen=True)
+class ClientTravel:
+    player: int
+    movement: MovementInput = MovementInput()
+
+
+ClientEvent = Union[ClientInput, ClientTravel]
 
 
 @dataclass(frozen=True)
@@ -65,6 +80,7 @@ class ServerState:
     fall_distance: float
     weapon: Weapon
     damage: PlayerDamageState
+    attack_attribute: float
 
 
 @dataclass(frozen=True)
@@ -132,6 +148,7 @@ class TickResult:
     attacks: Tuple[AttackEvent, ...]
     reports: Tuple[MovementReport, ...]
     outcome: Optional[Outcome]
+    events: Tuple[Union[AttackEvent, MovementReport], ...]
 
 
 @dataclass(frozen=True)
@@ -178,7 +195,7 @@ class Duel:
             ServerState(p.movement.position,
                         p.movement.velocity if p.server_velocity is None else p.server_velocity,
                         p.movement.on_ground, p.yaw, p.pitch, p.movement.sprinting,
-                        p.fall_distance, p.weapon, p.damage)
+                        p.fall_distance, p.weapon, p.damage, attack_damage(p.weapon))
             for p in setups
         ]
 
@@ -206,10 +223,25 @@ class Duel:
         ))
 
     def step(self, first: DuelAction = DuelAction(), second: DuelAction = DuelAction()) -> TickResult:
+        return self.step_events((
+            ClientInput(0, first), ClientTravel(0, first.movement),
+            ClientInput(1, second), ClientTravel(1, second.movement),
+        ))
+
+    def step_events(self, events: Tuple[ClientEvent, ...]) -> TickResult:
+        """Run caller-ordered client phases in one server tick.
+
+        Each travel generates a report from simulated motion. The caller may
+        schedule zero or multiple reports per player without supplying recorded state.
+        """
         if self._outcome is not None:
             raise RuntimeError("duel has ended")
-        actions = first, second
-        for action in actions:
+        for event in events:
+            if not isinstance(event, (ClientInput, ClientTravel)) or event.player not in (0, 1):
+                raise ValueError("expected a client input or travel event for player 0 or 1")
+            if not isinstance(event, ClientInput):
+                continue
+            action = event.action
             if not isinstance(action.attack_presses, int) or action.attack_presses < 0:
                 raise ValueError("attack presses must be a nonnegative integer")
             if action.weapon is not None and not isinstance(action.weapon, Weapon):
@@ -219,19 +251,23 @@ class Duel:
             if action.pitch is not None and not -90 <= action.pitch <= 90:
                 raise ValueError("pitch must be in [-90, 90]")
 
-        intents = []
-        for player, action in enumerate(actions):
-            intents.extend(self._prepare_input(player, action))
+        attacks, reports, ordered = [], [], []
+        for event in events:
+            player = event.player
+            if isinstance(event, ClientInput):
+                for intent in self._prepare_input(player, event.action):
+                    hit = self._resolve_attack(intent)
+                    attacks.append(hit)
+                    ordered.append(hit)
+                    self._deliver_attack(hit)
+            elif not self._server[player].damage.dead:
+                report = self._move_client(player, event.movement)
+                reports.append(report)
+                ordered.append(report)
+                self._accept_movement(report)
 
-        attacks = tuple(self._resolve_attack(intent) for intent in intents)
-        for event in attacks:
-            self._deliver_attack(event)
-
-        reports = tuple(self._move_client(player, action) for player, action in enumerate(actions)
-                        if not self._server[player].damage.dead)
-        for report in reports:
-            self._accept_movement(report)
-
+        # Dedicated-server queued packet handlers precede the player tick.
+        self._server = [replace(state, damage=tick_hurt_resistance(state.damage)) for state in self._server]
         self._tick += 1
         for player, state in enumerate(self._server):
             if state.damage.dead:
@@ -239,7 +275,7 @@ class Duel:
                 break
         if self._outcome is None and self._tick >= self._config.max_ticks:
             self._outcome = Outcome(EndReason.TIMEOUT, None)
-        return TickResult(self._tick, attacks, reports, self._outcome)
+        return TickResult(self._tick, tuple(attacks), tuple(reports), self._outcome, tuple(ordered))
 
     def _prepare_input(self, player: int, action: DuelAction) -> Tuple[AttackIntent, ...]:
         client = self._clients[player]
@@ -258,11 +294,13 @@ class Duel:
             client.miss_counter, pick, queued_presses=action.attack_presses, held=action.attack_held,
             using_item=client.blocking and weapon is client.weapon,
         )
-        # The model publishes both equipment/use changes before processing attacks.
+        # updateController syncs the existing local slot before key polling.
+        # PlayerControllerMP.attackEntity also syncs immediately before C02.
+        reported_weapon = weapon if click.attempts else client.weapon
         self._clients[player] = replace(client, yaw=yaw, pitch=pitch, weapon=weapon, blocking=blocking,
                                         hurt_time=max(0, client.hurt_time - 1), miss_counter=click.miss_counter)
-        damage = replace(tick_hurt_resistance(server.damage), blocking=blocking)
-        self._server[player] = replace(server, weapon=weapon, damage=damage)
+        damage = replace(server.damage, blocking=blocking)
+        self._server[player] = replace(server, weapon=reported_weapon, damage=damage)
         return tuple(AttackIntent(player, target) for target in click.attempts)
 
     def _resolve_attack(self, intent: AttackIntent) -> AttackEvent:
@@ -274,18 +312,21 @@ class Duel:
         )
         hit = resolve_melee_attempt(
             MeleeAttacker(weapon=source.weapon, sprinting=source.sprinting, fall_distance=source.fall_distance,
-                          on_ground=source.on_ground),
+                          on_ground=source.on_ground, attack_attribute=source.attack_attribute),
             target.damage, valid_target=admitted,
         )
         self._server[intent.target] = replace(target, damage=hit.target)
         velocity = None
-        if hit.sends_velocity:
+        if hit.applies_knockback:
             if hit.base_knockback:
                 motion = melee_knockback(source.feet, target.feet, target.velocity, attacker_yaw=source.yaw,
                                          sprinting=hit.sprint_bonus, overlap_direction=self._overlap_direction)
             else:
                 motion = add_sprint_knockback(target.velocity, source.yaw)
-            velocity = VelocityUpdate(intent.target, encode_velocity_packet(motion))
+            if hit.sends_velocity:
+                velocity = VelocityUpdate(intent.target, encode_velocity_packet(motion))
+            else:
+                self._server[intent.target] = replace(self._server[intent.target], velocity=motion)
         if hit.sprint_bonus:
             x, y, z = source.velocity
             self._server[intent.attacker] = replace(source, velocity=(x * 0.6, y, z * 0.6), sprinting=False)
@@ -308,9 +349,9 @@ class Duel:
             hurt_time=event.damage.target.hurt_time if event.damage.base_knockback else client.hurt_time,
         )
 
-    def _move_client(self, player: int, action: DuelAction) -> MovementReport:
+    def _move_client(self, player: int, controls: MovementInput) -> MovementReport:
         state = self._clients[player]
-        movement = step_movement(state.movement, action.movement, self._world,
+        movement = step_movement(state.movement, controls, self._world,
                                  yaw=state.yaw, using_item=state.blocking)
         sprint = movement.sprinting
         sprint_change = sprint if sprint != state.reported_sprinting else None
@@ -329,26 +370,31 @@ class Duel:
 def apply_server_movement(
     state: ServerState, neighbor: ServerState, report: MovementReport, world: FlatGround,
 ) -> Tuple[ServerState, ServerState]:
-    """Apply the duel's shadow movement and post-report push to both server states."""
+    """Apply one trusted vanilla-style report for ordinary flat Survival play."""
     sprint = state.sprinting if report.sprint_change is None else report.sprint_change
-    dy = report.feet[1] - state.feet[1]
-    # Server motion is a shadow update from old server state and packet facts.
-    jumped = state.on_ground and not report.on_ground and dy > 0.0
-    shadow = step_movement(
-        ClientMovement(state.feet, state.velocity, state.on_ground, sprint_ticks=int(state.sprinting)),
-        MovementInput(jump=jumped), world, yaw=report.yaw, sprint_override=sprint,
-    )
-    fall_distance = 0.0 if report.on_ground else state.fall_distance
-    if not report.on_ground and dy < 0.0:
-        fall_distance = float32(fall_distance + float32(-dy))
-    state = replace(
-        state, feet=report.feet, on_ground=report.on_ground, velocity=shadow.velocity,
-        yaw=report.yaw, pitch=report.pitch, sprinting=sprint, fall_distance=fall_distance,
-        damage=tick_hurt_animation(state.damage),
+    # onUpdateEntity runs at the old pose and refreshes equipment attributes.
+    travel = step_movement(
+        ClientMovement(state.feet, state.velocity, state.on_ground, sprint_ticks=int(sprint)),
+        MovementInput(), world, yaw=state.yaw, sprint_override=sprint,
     )
     velocity, other_velocity = resolve_player_push(
-        CollisionBody(state.feet, state.velocity),
+        CollisionBody(travel.position, travel.velocity),
         CollisionBody(neighbor.feet, neighbor.velocity, pushable=not neighbor.damage.dead),
         server_side=True,
     )
-    return replace(state, velocity=velocity), replace(neighbor, velocity=other_velocity)
+
+    # The handler rewinds transient travel position before using the packet.
+    delta = tuple(b - a for a, b in zip(state.feet, report.feet))
+    if travel.on_ground and not report.on_ground and delta[1] > 0.0:
+        velocity = jump_motion(velocity, yaw=report.yaw, sprinting=sprint)
+    if world.move(state.feet, delta).clipped_y:
+        velocity = (velocity[0], 0.0, velocity[2])
+    fall_distance = 0.0 if report.on_ground else state.fall_distance
+    if not report.on_ground and delta[1] < 0.0:
+        fall_distance = float32(fall_distance + float32(-delta[1]))
+    state = replace(
+        state, feet=report.feet, on_ground=report.on_ground, velocity=velocity,
+        yaw=report.yaw, pitch=report.pitch, sprinting=sprint, fall_distance=fall_distance,
+        damage=tick_hurt_animation(state.damage), attack_attribute=attack_damage(state.weapon),
+    )
+    return state, replace(neighbor, velocity=other_velocity)

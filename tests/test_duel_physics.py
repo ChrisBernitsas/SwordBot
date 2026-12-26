@@ -2,7 +2,7 @@ import unittest
 from dataclasses import replace
 
 from physics.damage import HitKind, PlayerDamageState, Weapon
-from physics.duel import AttackIntent, Duel, DuelAction, DuelConfig, EndReason, PlayerSetup
+from physics.duel import AttackIntent, ClientInput, ClientTravel, Duel, DuelAction, DuelConfig, EndReason, PlayerSetup
 from physics.knockback import decode_velocity_packet
 from physics.movement import ClientMovement, FlatGround, MovementInput, apply_velocity_packet, step_movement
 
@@ -21,13 +21,13 @@ PUNCH = DuelAction(attack_presses=1)
 class DuelTests(unittest.TestCase):
     def test_simultaneous_nonlethal_attempts_both_apply_in_id_order(self):
         duel = Duel(player(0), player(2, yaw=180))
-        tick = duel.step(PUNCH, PUNCH)
+        tick = duel.step_events((ClientInput(0, PUNCH), ClientInput(1, PUNCH), ClientTravel(0), ClientTravel(1)))
         self.assertEqual(tuple(event.intent for event in tick.attacks), (AttackIntent(0, 1), AttackIntent(1, 0)))
         self.assertEqual(tuple(event.velocity.wire for event in tick.attacks),
                          ((0, 2886, 3200), (0, 2886, -3200)))
         self.assertEqual(tuple(state.damage.health for state in duel.server), (19, 19))
         self.assertEqual(tuple(state.health for state in duel.clients), (19, 19))
-        self.assertEqual(tuple(state.damage.hurt_resistant_time for state in duel.server), (20, 20))
+        self.assertEqual(tuple(state.damage.hurt_resistant_time for state in duel.server), (19, 19))
         self.assertEqual(tuple(report.player for report in tick.reports), (0, 1))
         self.assertLess(duel.clients[0].movement.position[2], 0)
         self.assertGreater(duel.clients[1].movement.position[2], 2)
@@ -48,7 +48,7 @@ class DuelTests(unittest.TestCase):
         duel = Duel(player(0), player(0.3, yaw=180))
         first = duel.step(DuelAction(attack_presses=3))
         self.assertEqual([e.damage.kind for e in first.attacks], [HitKind.FRESH, HitKind.REJECTED, HitKind.REJECTED])
-        for resistant in range(19, 10, -1):
+        for resistant in range(18, 9, -1):
             tick = duel.step(PUNCH)
             self.assertIs(tick.attacks[0].damage.kind, HitKind.REJECTED)
             self.assertEqual(duel.server[1].damage.hurt_resistant_time, resistant)
@@ -58,26 +58,38 @@ class DuelTests(unittest.TestCase):
     def test_damage_override_updates_health_without_resetting_timers_or_sending_base_velocity(self):
         duel = Duel(player(0), player(1.5, yaw=180))
         duel.step(PUNCH)
-        tick = duel.step(replace(PUNCH, weapon=Weapon.IRON_SWORD))
+        quick = duel.step_events((ClientInput(0, replace(PUNCH, weapon=Weapon.IRON_SWORD)),))
+        self.assertIs(quick.attacks[0].damage.kind, HitKind.REJECTED)
+        self.assertEqual(quick.attacks[0].damage.incoming_damage, 1)
+        self.assertEqual(duel.server[0].weapon, Weapon.IRON_SWORD)
+        self.assertEqual(duel.server[0].attack_attribute, 1)
+        tick = duel.step_events((ClientTravel(0), ClientInput(0, PUNCH), ClientTravel(1)))
         event = tick.attacks[0]
         self.assertIs(event.damage.kind, HitKind.ADDITIONAL)
         self.assertEqual(event.damage.applied_damage, 6)
         self.assertIsNone(event.velocity)
-        self.assertEqual(duel.server[1].damage.hurt_resistant_time, 19)
+        self.assertEqual(duel.server[1].damage.hurt_resistant_time, 17)
         self.assertEqual(duel.clients[1].hurt_time, 9)
         self.assertEqual(duel.clients[1].health, 13)
 
-    def test_sprint_override_delivers_bonus_only_and_consumes_server_sprint(self):
+    def test_sprint_override_retains_server_bonus_without_sending_a_packet(self):
         duel = Duel(player(0), player(2, yaw=180))
         run = DuelAction(movement=MovementInput(forward=True, sprint=True))
         duel.step(replace(run, attack_presses=1))
         self.assertTrue(duel.server[0].sprinting)
         self.assertIs(duel.step(replace(run, attack_presses=1)).attacks[0].damage.kind, HitKind.REJECTED)
         self.assertTrue(duel.server[0].sprinting)
-        hit = duel.step(replace(run, attack_presses=1, weapon=Weapon.DIAMOND_SWORD)).attacks[0]
+        duel.step(replace(run, weapon=Weapon.DIAMOND_SWORD))
+        duel.step(run)
+        previous_client = duel.clients[1].movement
+        previous_server = duel.server[1].velocity
+        hit = duel.step_events((ClientInput(0, PUNCH),)).attacks[0]
         self.assertIs(hit.damage.kind, HitKind.ADDITIONAL)
         self.assertTrue(hit.damage.sprint_bonus)
-        self.assertEqual(hit.velocity.wire[2], 4000)
+        self.assertIsNone(hit.velocity)
+        self.assertEqual(duel.clients[1].movement, previous_client)
+        self.assertAlmostEqual(duel.server[1].velocity[1], previous_server[1] + 0.1)
+        self.assertAlmostEqual(duel.server[1].velocity[2], previous_server[2] + 0.5)
         self.assertFalse(duel.server[0].sprinting)
         self.assertTrue(duel.clients[0].movement.sprinting)
         self.assertFalse(duel.observe(1).opponent.sprinting)
@@ -94,6 +106,39 @@ class DuelTests(unittest.TestCase):
                                  MovementInput(), FlatGround(4), yaw=180)
         self.assertEqual(duel.clients[1].movement, expected)
         self.assertNotEqual(duel.server[1].velocity, decode_velocity_packet(event.velocity.wire))
+
+    def test_hotbar_input_without_attack_syncs_next_client_input_before_attack(self):
+        duel = Duel(player(0), player(1.5, yaw=180))
+        duel.step(PUNCH)
+        duel.step(DuelAction(weapon=Weapon.IRON_SWORD))
+        self.assertIs(duel.clients[0].weapon, Weapon.IRON_SWORD)
+        self.assertIs(duel.server[0].weapon, Weapon.EMPTY_HAND)
+        hit = duel.step(PUNCH).attacks[0].damage
+        self.assertIs(hit.kind, HitKind.REJECTED)
+        self.assertEqual(hit.incoming_damage, 1)
+        self.assertEqual(duel.server[0].attack_attribute, 7)
+        self.assertIs(duel.step(PUNCH).attacks[0].damage.kind, HitKind.ADDITIONAL)
+
+    def test_multiple_reports_and_an_interleaved_attack_with_one_resistance_decrement(self):
+        duel = Duel(player(0), player(2, yaw=180))
+        tick = duel.step_events((ClientTravel(1), ClientInput(0, PUNCH), ClientTravel(1)))
+        self.assertEqual(tick.reports[0].feet, (0, 4, 2))
+        self.assertEqual(tick.events, (tick.reports[0], tick.attacks[0], tick.reports[1]))
+        self.assertGreater(tick.reports[1].feet[2], 2)
+        self.assertEqual(duel.server[1].damage.hurt_resistant_time, 19)
+        self.assertAlmostEqual(duel.server[1].velocity[1], 0.42)
+
+    def test_contact_scan_uses_transient_travel_pose_before_reported_position(self):
+        duel = Duel(player(0), player(1, yaw=180))
+        report = duel.step_events((ClientTravel(0, MovementInput(forward=True, sprint=True)),)).reports[0]
+        self.assertGreater(report.feet[2], 0)
+        self.assertEqual(duel.server[1].velocity[2], 0)
+
+        start = replace(player(0), server_velocity=(0, -0.0784, 0.3))
+        duel = Duel(start, player(1, yaw=180))
+        report = duel.step_events((ClientTravel(0),)).reports[0]
+        self.assertEqual(report.feet[2], 0)
+        self.assertGreater(duel.server[1].velocity[2], 0)
 
     def test_jump_requires_falling_for_critical_and_resets_on_landing(self):
         duel = Duel(player(0, weapon=Weapon.DIAMOND_SWORD), player(1.6, yaw=180))
@@ -114,7 +159,8 @@ class DuelTests(unittest.TestCase):
     def test_block_and_armor_reduce_damage_and_blocking_gates_next_press(self):
         duel = Duel(player(0, weapon=Weapon.DIAMOND_SWORD),
                     player(1.8, yaw=180, weapon=Weapon.WOOD_SWORD, armor=20))
-        blocked = duel.step(PUNCH, DuelAction(block=True, movement=MovementInput(forward=True, sprint=True)))
+        block = DuelAction(block=True, movement=MovementInput(forward=True, sprint=True))
+        blocked = duel.step_events((ClientInput(1, block), ClientInput(0, PUNCH), ClientTravel(1, block.movement)))
         self.assertAlmostEqual(blocked.attacks[0].damage.applied_damage, 0.9)
         self.assertFalse(duel.clients[1].movement.sprinting)
         self.assertEqual(duel.step(second=PUNCH).attacks, ())  # release after item-use input gate
