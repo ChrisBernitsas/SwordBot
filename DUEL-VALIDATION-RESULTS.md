@@ -108,3 +108,38 @@ In the **separate same-input checks**, all 1,062 report handlers in the windows 
 The capture shows the important timings in mapped `NetHandlerPlayServer.processPlayer`. It first calls `EntityPlayerMP.onUpdateEntity`, including travel and collision at a transient pose. It then rewinds position before applying the packet displacement and checks for the jump transition with the new packet orientation. In the jump trial, server Y motion was `0.42F` at the end of the first lifted report, with gravity and drag on the following movement handler. Fresh damage at tick 15094 left resistance 20 in the handler and 19 at tick end. That fixes the timer phase relative to multiple queued reports and attacks.
 
 No additional capture is needed to verify these three mechanics in the recorded cases. Live validation of cross-client event order, especially opposed attacks and the exact 11-to-10 resistance boundary, still needs a targeted capture. Exact client-side scheduling would benefit from recording C03 and C09 sends alongside client tick boundaries and the raw attack and use inputs. No latency model or training was started.
+
+## Causal scheduler rerun
+
+`--timing` analyzes the original streams independently of the simulator. Median tick intervals were 50.012 ms on the server, 49.984 ms in Lunar and 66.097 ms in OneClient. The number of adjacent client tick-end markers less than 1 ms apart was 3 in Lunar and 2,013 in OneClient. Each client had 14 gaps over 75 ms. In the full server trace, the distribution of movement handlers per player per server tick was:
+
+| Player | 0 | 1 | 2 | 3 | 4 | 5 | 9 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Lunar (A) | 1,445 | 12,218 | 1,441 | 0 | 1 | 0 | 0 |
+| OneClient (B) | 3,491 | 8,163 | 3,446 | 3 | 0 | 1 | 1 |
+
+All 15 outgoing attacks pair with server handlers by connection order and target. Client packet tap to server handler was 1–52 ms by the shared host wall clock. This interval includes main-thread queueing and clock resolution. It cannot identify one-way network delay. The C03 arrival schedule cannot be reconstructed from client end snapshots alone. Batches could originate in the client game loop, Netty, or the server main-thread queue. The short tick-end intervals show that client batching is plausible.
+
+The experiment below uses all 11 original windows, 528 ticks, the same seed, anchors and inferred actions. The causal run uses independent clocks set to the same nominal 50 ms period and phase, with zero transport delay. That choice avoids fitting phases or replaying recorded server events. The clocks can generate zero or multiple reports, but this particular nominal configuration generates one per active client per server tick. The scheduler uses the mapped C03 position/rotation flags and applies delivered feedback before the next client travel. Client metrics are compared at each generated client tick end. Position is in blocks, motion in blocks/tick, and health in HP. Each cell shows the maximum across both players as legacy → causal.
+
+| Window | Client position | Client motion | Server position | Server motion | Client health | Server health |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 walk | 7.02e-6 | 6.18e-6 | .279 | .0596 | 0 | 0 |
+| 1 strafe | 1.04e-5 | 6.75e-6 | .216 | .0844 | 0 | 0 |
+| 1 jump | 4.93e-6 | 4.00e-6 | .377 | .298 | 0 | 0 |
+| 2 | .887 → .539 | .416 | 1.16 → .887 | .498 | 1 | 1 |
+| 3 | 1.01 → .134 | .667 → .0332 | 1.62 → 1.01 | .498 | 1 → 0 | 1 |
+| 4 | .539 | .273 → .416 | .239 | .0834 | 3 → 4 | 3 |
+| 5 | 8.42e-6 | .594 → 5.99e-6 | .539 | .498 | 7 | 7 |
+| 6 | .596 → .112 | .438 → .0177 | .970 → .596 | .49939 → .49961 | 1 → 0 | 1 |
+| 7a–b | .539 → .0270 | .416 → .00511 | .887 → .539 | .498 | 6 | 6 |
+| 7c | .887 → .539 | .416 | .887 → .539 | .498 | 1 | 0 |
+| 7d | .539 → .114 | .416 → .0280 | .539 → .351 | .498 → .0901 | 6 | 0 |
+
+Single values are equal to the displayed precision. Ordered attack IDs (18), S12 sends (12) and combined movement/attack handlers (410) retain the same mismatch counts out of 528. Movement counts differ on 204 Lunar and 230 OneClient player-ticks. Client tap S12 vectors differ from modeled applications on two Lunar and eight OneClient player-ticks. Better client trajectories in several hit windows are consistent with separating application from server processing. Packet-handler timing remains unresolved. The separate same-input probes still agree for all 15 damage handlers and 1,062 movement handlers. To reproduce either prediction, use the original replay commands with `--schedule causal` (default) or `--schedule legacy`. Run the same command with `--timing` and the three paths to reproduce the capture summary.
+
+### Blocking input and the next capture
+
+The Lunar trace contains one continuous interval of 1,604 tick-end samples where use was false and blocking was true (ticks 3760–5363). All use-key and block samples agree in OneClient. The authoritative Lunar block began at server tick 16568, remained active during the trial 4 hit at 17791, and ended on the next recorded Lunar release handler at 18264. The mapped client checks the held key in `Minecraft.runTick` when an item is active and normally calls `PlayerControllerMP.onStoppedUsingItem` when it sees release. The existing trace establishes a mismatch between the end-of-tick key bit and the active item. It cannot tell whether focus changes, a client-specific input path, or the sampled phase caused it. Under `--block-source observed`, the causal replay removes trial 4's 3 HP server damage error but still has a transient 4 HP client error. S06 is modeled at the next eligible movement handler and applied on a client boundary. The original capture lacks its send and tap markers.
+
+A short paired capture is needed before validating the timing model against real client and server phases. The updated recorder logs loopback-only tick starts, attack/use input edges, C03/C09, C08/C07 release, and incoming S06. The server logger adds S06 send to the existing hook. Use the [targeted timing runbook](DUEL-VALIDATION.md#targeted-timing-follow-up). The updated instrumentation has build and local ForgeCompat hook inspection coverage. Its in-game emission on both profiles is pending.

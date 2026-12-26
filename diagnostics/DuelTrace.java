@@ -119,7 +119,7 @@ public final class DuelTrace {
     }
 
     public static void outbound(lm handler, ff<?> packet) {
-        if (!active() || !(packet instanceof hm || packet instanceof gi)) return;
+        if (!active() || !(packet instanceof hm || packet instanceof gi || packet instanceof hp)) return;
         try {
             JsonObject event = new JsonObject();
             if (packet instanceof hm) {
@@ -128,6 +128,9 @@ public final class DuelTrace {
                 for (Field axis : WIRE) wire.add(new com.google.gson.JsonPrimitive(axis.getInt(packet)));
                 event.add("raw", wire);
                 capture("velocity_send", handler.b.F(), event);
+            } else if (packet instanceof hp) {
+                event.addProperty("health", HEALTH.getFloat(packet));
+                capture("health_send", handler.b.F(), event);
             } else if (STATUS_CODE.getByte(packet) == 2) {
                 event.addProperty("target", STATUS_ID.getInt(packet));
                 capture("hurt_send", handler.b.F(), event);
@@ -204,6 +207,7 @@ public final class DuelTrace {
         }
     }
 
+    private static final Field HEALTH = field(hp.class, "a");
     private static final Field HIT_ID = field(in.class, "a");
     private static final Field LAST_DAMAGE = field(pr.class, "aX");
     private static final Field STATUS_ID = field(gi.class, "a");

@@ -239,33 +239,30 @@ class Duel:
         for event in events:
             if not isinstance(event, (ClientInput, ClientTravel)) or event.player not in (0, 1):
                 raise ValueError("expected a client input or travel event for player 0 or 1")
-            if not isinstance(event, ClientInput):
-                continue
-            action = event.action
-            if not isinstance(action.attack_presses, int) or action.attack_presses < 0:
-                raise ValueError("attack presses must be a nonnegative integer")
-            if action.weapon is not None and not isinstance(action.weapon, Weapon):
-                raise ValueError("weapon must be a supported Weapon")
-            if action.yaw is not None and not math.isfinite(action.yaw):
-                raise ValueError("yaw must be finite")
-            if action.pitch is not None and not -90 <= action.pitch <= 90:
-                raise ValueError("pitch must be in [-90, 90]")
+            if isinstance(event, ClientInput):
+                validate_action(event.action)
 
-        attacks, reports, ordered = [], [], []
+        ordered = []
         for event in events:
             player = event.player
             if isinstance(event, ClientInput):
-                for intent in self._prepare_input(player, event.action):
+                previous = self._clients[player]
+                intents = self._prepare_input(player, event.action, self.observe(player).opponent)
+                current = self._clients[player]
+                self._select_weapon(player, current.weapon if intents else previous.weapon)
+                self._set_server_block(player, current.blocking)
+                for intent in intents:
                     hit = self._resolve_attack(intent)
-                    attacks.append(hit)
                     ordered.append(hit)
                     self._deliver_attack(hit)
             elif not self._server[player].damage.dead:
                 report = self._move_client(player, event.movement)
-                reports.append(report)
                 ordered.append(report)
                 self._accept_movement(report)
 
+        return self._finish_tick(ordered)
+
+    def _finish_tick(self, ordered) -> TickResult:
         # Dedicated-server queued packet handlers precede the player tick.
         self._server = [replace(state, damage=tick_hurt_resistance(state.damage)) for state in self._server]
         self._tick += 1
@@ -275,12 +272,15 @@ class Duel:
                 break
         if self._outcome is None and self._tick >= self._config.max_ticks:
             self._outcome = Outcome(EndReason.TIMEOUT, None)
-        return TickResult(self._tick, tuple(attacks), tuple(reports), self._outcome, tuple(ordered))
+        return TickResult(
+            self._tick, tuple(e for e in ordered if isinstance(e, AttackEvent)),
+            tuple(e for e in ordered if isinstance(e, MovementReport)), self._outcome, tuple(ordered),
+        )
 
-    def _prepare_input(self, player: int, action: DuelAction) -> Tuple[AttackIntent, ...]:
+    def _prepare_input(
+        self, player: int, action: DuelAction, opponent: OpponentView,
+    ) -> Tuple[AttackIntent, ...]:
         client = self._clients[player]
-        server = self._server[player]
-        opponent = self.observe(player).opponent
         yaw = client.yaw if action.yaw is None else action.yaw
         pitch = client.pitch if action.pitch is None else action.pitch
         weapon = client.weapon if action.weapon is None else action.weapon
@@ -294,13 +294,8 @@ class Duel:
             client.miss_counter, pick, queued_presses=action.attack_presses, held=action.attack_held,
             using_item=client.blocking and weapon is client.weapon,
         )
-        # updateController syncs the existing local slot before key polling.
-        # PlayerControllerMP.attackEntity also syncs immediately before C02.
-        reported_weapon = weapon if click.attempts else client.weapon
         self._clients[player] = replace(client, yaw=yaw, pitch=pitch, weapon=weapon, blocking=blocking,
                                         hurt_time=max(0, client.hurt_time - 1), miss_counter=click.miss_counter)
-        damage = replace(server.damage, blocking=blocking)
-        self._server[player] = replace(server, weapon=reported_weapon, damage=damage)
         return tuple(AttackIntent(player, target) for target in click.attempts)
 
     def _resolve_attack(self, intent: AttackIntent) -> AttackEvent:
@@ -336,18 +331,32 @@ class Duel:
         angle = self._rng.random() * math.tau
         return math.cos(angle), math.sin(angle)
 
+    def _select_weapon(self, player: int, weapon: Weapon) -> None:
+        self._server[player] = replace(self._server[player], weapon=weapon)
+
+    def _set_server_block(self, player: int, blocking: bool) -> None:
+        state = self._server[player]
+        self._server[player] = replace(state, damage=replace(state.damage, blocking=blocking))
+
     def _deliver_attack(self, event: AttackEvent) -> None:
         if not event.damage.accepted:
             return
         target = event.intent.target
-        client = self._clients[target]
-        movement = client.movement
+        if event.damage.base_knockback:
+            self._apply_client_hurt(target, event.damage.target.hurt_time)
         if event.velocity is not None:
-            movement = apply_velocity_packet(movement, event.velocity.wire)
-        self._clients[target] = replace(
-            client, movement=movement, health=event.damage.target.health,
-            hurt_time=event.damage.target.hurt_time if event.damage.base_knockback else client.hurt_time,
-        )
+            self._apply_client_velocity(event.velocity)
+        self._apply_client_health(target, event.damage.target.health)
+
+    def _apply_client_hurt(self, player: int, ticks: int) -> None:
+        self._clients[player] = replace(self._clients[player], hurt_time=ticks)
+
+    def _apply_client_velocity(self, update: VelocityUpdate) -> None:
+        client = self._clients[update.target]
+        self._clients[update.target] = replace(client, movement=apply_velocity_packet(client.movement, update.wire))
+
+    def _apply_client_health(self, player: int, health: float) -> None:
+        self._clients[player] = replace(self._clients[player], health=health)
 
     def _move_client(self, player: int, controls: MovementInput) -> MovementReport:
         state = self._clients[player]
@@ -365,6 +374,17 @@ class Duel:
         self._server[player], self._server[1 - player] = apply_server_movement(
             state, neighbor, report, self._world,
         )
+
+
+def validate_action(action: DuelAction) -> None:
+    if not isinstance(action.attack_presses, int) or action.attack_presses < 0:
+        raise ValueError("attack presses must be a nonnegative integer")
+    if action.weapon is not None and not isinstance(action.weapon, Weapon):
+        raise ValueError("weapon must be a supported Weapon")
+    if action.yaw is not None and not math.isfinite(action.yaw):
+        raise ValueError("yaw must be finite")
+    if action.pitch is not None and not -90 <= action.pitch <= 90:
+        raise ValueError("pitch must be in [-90, 90]")
 
 
 def apply_server_movement(

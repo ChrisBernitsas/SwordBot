@@ -1,0 +1,298 @@
+"""Causal two-client scheduling over the flat-ground duel handlers."""
+
+import heapq
+from collections import deque
+from dataclasses import dataclass, replace
+from enum import Enum
+from typing import Callable, Optional, Tuple, Union
+
+from physics._math import Vec3, float32
+from physics.damage import Weapon
+from physics.duel import (
+    AttackIntent, ClientState, Duel, DuelAction, MovementReport, Observation, OpponentView,
+    TickResult, VelocityUpdate, validate_action,
+)
+
+
+TICK_NS = 50_000_000
+
+
+@dataclass(frozen=True)
+class TickClock:
+    phase_ns: int = 0
+    period_ns: int = TICK_NS
+    intervals_ns: Tuple[int, ...] = ()
+
+    def __post_init__(self):
+        if type(self.phase_ns) is not int or self.phase_ns < 0:
+            raise ValueError("clock phase must be a nonnegative integer")
+        if any(type(interval) is not int or interval <= 0 for interval in (self.period_ns, *self.intervals_ns)):
+            raise ValueError("clock intervals must be positive integers")
+
+    def interval_after(self, tick: int) -> int:
+        return self.intervals_ns[tick] if tick < len(self.intervals_ns) else self.period_ns
+
+
+@dataclass(frozen=True)
+class SelectWeapon:
+    weapon: Weapon
+
+
+@dataclass(frozen=True)
+class SwordUse:
+    active: bool
+
+
+@dataclass(frozen=True)
+class SprintAction:
+    active: bool
+
+
+@dataclass(frozen=True)
+class PlayerMovementPacket:
+    on_ground: bool
+    feet: Optional[Vec3]
+    look: Optional[Tuple[float, float]]
+
+
+@dataclass
+class WalkingReports:
+    feet: Vec3
+    look: Tuple[float, float]
+    ticks_since_position: int = 0
+
+    def packet_for(self, report: MovementReport) -> PlayerMovementPacket:
+        look = float32(report.yaw), float32(report.pitch)
+        dx, dy, dz = (current - previous for current, previous in zip(report.feet, self.feet))
+        moving = dx * dx + dy * dy + dz * dz > 0.0009 or self.ticks_since_position >= 20
+        rotating = look != self.look
+        if moving:
+            self.feet = report.feet
+        if rotating:
+            self.look = look
+        self.ticks_since_position = 0 if moving else self.ticks_since_position + 1
+        return PlayerMovementPacket(report.on_ground, self.feet if moving else None, look if rotating else None)
+
+
+@dataclass(frozen=True)
+class HurtUpdate:
+    ticks: int
+
+
+@dataclass(frozen=True)
+class HealthUpdate:
+    health: float
+
+
+Payload = Union[
+    SelectWeapon, SwordUse, SprintAction, AttackIntent, PlayerMovementPacket,
+    HurtUpdate, HealthUpdate, VelocityUpdate, OpponentView,
+]
+
+
+@dataclass(frozen=True)
+class Packet:
+    player: int
+    to_server: bool
+    payload: Payload
+
+
+class Stage(Enum):
+    GENERATED = "generated"
+    DELIVERED = "delivered"
+    PROCESSED = "processed"
+    APPLIED = "applied"
+
+
+@dataclass(frozen=True)
+class PacketEvent:
+    sequence: int
+    time_ns: int
+    stage: Stage
+    packet: Packet
+
+
+@dataclass(frozen=True)
+class ClientTick:
+    player: int
+    tick: int
+    time_ns: int
+    state: ClientState
+
+
+@dataclass(frozen=True)
+class ScheduledTick:
+    server: TickResult
+    time_ns: int
+    clients: Tuple[ClientTick, ...]
+    packets: Tuple[PacketEvent, ...]
+
+
+class DuelScheduler:
+    """Own a fresh Duel and advance its event timeline one server tick at a time.
+
+    Delay is an optional nonnegative integer nanosecond callback, called once
+    per packet at generation. Per-direction, per-player FIFO is preserved.
+    """
+
+    def __init__(
+        self, duel: Duel, *, server_clock: TickClock = TickClock(),
+        client_clocks: Tuple[TickClock, TickClock] = (TickClock(), TickClock()),
+        delay_ns: Optional[Callable[[Packet, int], int]] = None,
+    ):
+        self.duel = duel
+        self._clocks = client_clocks
+        self._next_client = [clock.phase_ns for clock in client_clocks]
+        self._client_ticks = [0, 0]
+        self._next_server = server_clock.phase_ns
+        self._server_clock = server_clock
+        self._delay_ns = delay_ns
+        self._transit = []
+        self._sequence = 0
+        self._lane_due = {}
+        self._server_inbox = deque()
+        self._client_inboxes = [deque(), deque()]
+        self._views = [self._server_view(player) for player in (0, 1)]
+        self._sent_views = self._views.copy()
+        self._sent_health = [state.damage.health for state in duel.server]
+        self._sent_weapons = [state.weapon for state in duel.clients]
+        self._reporters = [WalkingReports(state.movement.position, (float32(state.yaw), float32(state.pitch)))
+                           for state in duel.clients]
+
+    def observe(self, player: int) -> Observation:
+        if player not in (0, 1):
+            raise ValueError("player ID must be 0 or 1")
+        return Observation(self.duel.clients[player], self._views[player])
+
+    def step(self, action_for: Callable[[int, int], DuelAction]) -> ScheduledTick:
+        """Sample inputs at each client clock. Client tick indices start at zero."""
+        if self.duel.outcome is not None:
+            raise RuntimeError("duel has ended")
+        self._events = []
+        completed = []
+        while True:
+            now = min(self._next_server, *self._next_client)
+            if self._transit:
+                now = min(now, self._transit[0][0])
+            self._deliver(now)
+            for player, next_tick in enumerate(self._next_client):
+                if now == next_tick:
+                    self._apply_inbound(player, now)
+                    tick = self._client_ticks[player]
+                    self._generate_client(player, action_for(player, tick), now)
+                    completed.append(ClientTick(player, tick, now, self.duel.clients[player]))
+                    self._client_ticks[player] += 1
+                    self._next_client[player] += self._clocks[player].interval_after(tick)
+            self._deliver(now)
+            if now == self._next_server:
+                result = self._process_server(now)
+                self._next_server += self._server_clock.interval_after(result.tick - 1)
+                self._deliver(now)
+                return ScheduledTick(result, now, tuple(completed), tuple(self._events))
+
+    def _send(self, packet: Packet, now: int) -> None:
+        delay = 0 if self._delay_ns is None else self._delay_ns(packet, now)
+        if type(delay) is not int or delay < 0:
+            raise ValueError("packet delay must be a nonnegative integer")
+        lane = packet.player, packet.to_server
+        due = max(now + delay, self._lane_due.get(lane, now))
+        self._lane_due[lane] = due
+        sequence = self._sequence
+        self._sequence += 1
+        heapq.heappush(self._transit, (due, sequence, packet))
+        self._events.append(PacketEvent(sequence, now, Stage.GENERATED, packet))
+
+    def _deliver(self, now: int) -> None:
+        while self._transit and self._transit[0][0] == now:
+            _, sequence, packet = heapq.heappop(self._transit)
+            inbox = self._server_inbox if packet.to_server else self._client_inboxes[packet.player]
+            inbox.append((sequence, packet))
+            self._events.append(PacketEvent(sequence, now, Stage.DELIVERED, packet))
+
+    def _generate_client(self, player: int, action: DuelAction, now: int) -> None:
+        validate_action(action)
+        prior = self.duel.clients[player]
+        if prior.health <= 0:
+            return
+        self._sync_weapon(player, prior.weapon, now)
+        intents = self.duel._prepare_input(player, action, self._views[player])
+        current = self.duel.clients[player]
+        if prior.blocking and not current.blocking:
+            self._sync_weapon(player, current.weapon, now)
+            self._send(Packet(player, True, SwordUse(False)), now)
+        if intents:
+            self._sync_weapon(player, current.weapon, now)
+            for intent in intents:
+                self._send(Packet(player, True, intent), now)
+        if current.blocking and not prior.blocking:
+            self._sync_weapon(player, current.weapon, now)
+            self._send(Packet(player, True, SwordUse(True)), now)
+        report = self.duel._move_client(player, action.movement)
+        if report.sprint_change is not None:
+            self._send(Packet(player, True, SprintAction(report.sprint_change)), now)
+        self._send(Packet(player, True, self._reporters[player].packet_for(report)), now)
+
+    def _sync_weapon(self, player: int, weapon: Weapon, now: int) -> None:
+        if self._sent_weapons[player] is not weapon:
+            self._send(Packet(player, True, SelectWeapon(weapon)), now)
+            self._sent_weapons[player] = weapon
+
+    def _process_server(self, now: int) -> TickResult:
+        ordered = []
+        while self._server_inbox:
+            sequence, packet = self._server_inbox.popleft()
+            self._events.append(PacketEvent(sequence, now, Stage.PROCESSED, packet))
+            player, payload = packet.player, packet.payload
+            state = self.duel.server[player]
+            if isinstance(payload, AttackIntent):
+                attack = self.duel._resolve_attack(payload)
+                ordered.append(attack)
+                if attack.damage.base_knockback:
+                    self._send(Packet(payload.target, False, HurtUpdate(attack.damage.target.hurt_time)), now)
+                if attack.velocity is not None:
+                    self._send(Packet(payload.target, False, attack.velocity), now)
+            elif not state.damage.dead:
+                if isinstance(payload, SelectWeapon):
+                    self.duel._select_weapon(player, payload.weapon)
+                elif isinstance(payload, SwordUse):
+                    self.duel._set_server_block(player, payload.active and state.weapon is not Weapon.EMPTY_HAND)
+                elif isinstance(payload, SprintAction):
+                    self.duel._server[player] = replace(state, sprinting=payload.active)
+                elif isinstance(payload, PlayerMovementPacket):
+                    feet = state.feet if payload.feet is None else payload.feet
+                    yaw, pitch = (state.yaw, state.pitch) if payload.look is None else payload.look
+                    report = MovementReport(player, feet, payload.on_ground, yaw, pitch, None)
+                    self.duel._accept_movement(report)
+                    ordered.append(report)
+                    health = self.duel.server[player].damage.health
+                    if health != self._sent_health[player]:
+                        self._send(Packet(player, False, HealthUpdate(health)), now)
+                        self._sent_health[player] = health
+
+        result = self.duel._finish_tick(ordered)
+        for player in (0, 1):
+            view = self._server_view(player)
+            if view != self._sent_views[player]:
+                self._send(Packet(player, False, view), now)
+                self._sent_views[player] = view
+        return result
+
+    def _server_view(self, player: int) -> OpponentView:
+        state = self.duel.server[1 - player]
+        return OpponentView(state.feet, state.yaw, state.pitch, state.on_ground, state.sprinting,
+                            state.weapon, state.damage.blocking, state.damage.hurt_time)
+
+    def _apply_inbound(self, player: int, now: int) -> None:
+        inbox = self._client_inboxes[player]
+        while inbox:
+            sequence, packet = inbox.popleft()
+            self._events.append(PacketEvent(sequence, now, Stage.APPLIED, packet))
+            payload = packet.payload
+            if isinstance(payload, VelocityUpdate):
+                self.duel._apply_client_velocity(payload)
+            elif isinstance(payload, HurtUpdate):
+                self.duel._apply_client_hurt(player, payload.ticks)
+            elif isinstance(payload, HealthUpdate):
+                self.duel._apply_client_health(player, payload.health)
+            elif isinstance(payload, OpponentView):
+                self._views[player] = payload

@@ -27,7 +27,12 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.network.Packet;
 import net.minecraft.network.PacketBuffer;
 import net.minecraft.network.play.client.C02PacketUseEntity;
+import net.minecraft.network.play.client.C03PacketPlayer;
+import net.minecraft.network.play.client.C07PacketPlayerDigging;
+import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
+import net.minecraft.network.play.client.C09PacketHeldItemChange;
 import net.minecraft.network.play.client.C0BPacketEntityAction;
+import net.minecraft.network.play.server.S06PacketUpdateHealth;
 import net.minecraft.network.play.server.S12PacketEntityVelocity;
 import net.minecraft.network.play.server.S19PacketEntityStatus;
 import net.minecraft.network.play.server.S27PacketExplosion;
@@ -40,6 +45,7 @@ import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.InputEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import org.lwjgl.input.Keyboard;
+import org.lwjgl.input.Mouse;
 
 /** Read-only: writes what the client sees to a file. It never presses keys or sends packets. */
 @Mod(modid = "combatrecorder", version = "0.2", clientSideOnly = true)
@@ -54,6 +60,7 @@ public class Recorder {
     private WorldClient world;
     private int playerId;
     private int tick;
+    private boolean timing;
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
@@ -63,16 +70,43 @@ public class Recorder {
 
     @SubscribeEvent
     public void onKey(InputEvent.KeyInputEvent event) {
-        if (!key.isPressed()) return;
-        if (out == null) start(); else stop("manual", "Recording saved");
+        if (key.isPressed()) {
+            if (out == null) start(); else stop("manual", "Recording saved");
+        } else {
+            recordInput(Keyboard.getEventKey(), Keyboard.getEventKeyState(), "keyboard");
+        }
+    }
+
+    @SubscribeEvent
+    public void onMouse(InputEvent.MouseInputEvent event) {
+        int button = Mouse.getEventButton();
+        if (button >= 0) recordInput(button - 100, Mouse.getEventButtonState(), "mouse");
+    }
+
+    private void recordInput(int code, boolean down, String device) {
+        if (!timing || events == null || code == 0) return;
+        GameSettings keys = mc.gameSettings;
+        if (code == keys.keyBindAttack.getKeyCode()) recordInputEdge("attack", down, device);
+        if (code == keys.keyBindUseItem.getKeyCode()) recordInputEdge("use", down, device);
+    }
+
+    private void recordInputEdge(String binding, boolean down, String device) {
+        events.add("input", ",\"tick\":" + tick + ",\"binding\":\"" + binding + "\""
+                + ",\"down\":" + down + ",\"device\":\"" + device + "\"");
     }
 
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent event) {
-        if (event.phase != TickEvent.Phase.END || out == null) return;
+        if (out == null || (event.phase == TickEvent.Phase.START && !timing)) return;
         if (mc.thePlayer == null || mc.thePlayer.getEntityId() != playerId
                 || mc.theWorld != world || mc.getNetHandler() == null || !channel.isOpen()) {
             stop("player_or_connection_changed", null);
+            return;
+        }
+        if (event.phase == TickEvent.Phase.START) {
+            events.add("tick_start", ",\"tick\":" + tick
+                    + ",\"use\":" + mc.gameSettings.keyBindUseItem.isKeyDown()
+                    + ",\"blocking\":" + mc.thePlayer.isBlocking());
             return;
         }
         try {
@@ -97,8 +131,10 @@ public class Recorder {
             playerId = mc.thePlayer.getEntityId();
             tick = 0;
             String server = mc.getCurrentServerData() == null ? "singleplayer" : mc.getCurrentServerData().serverIP;
-            events.add("start", ",\"schema\":2,\"me\":" + playerId + ",\"server\":" + new JsonPrimitive(server));
-            channel.pipeline().addBefore("packet_handler", HANDLER, new Tap(events));
+            timing = server.matches("(?i)(localhost|127[.]0[.]0[.]1)(:[0-9]+)?");
+            events.add("start", ",\"schema\":2,\"me\":" + playerId + ",\"server\":" + new JsonPrimitive(server)
+                    + (timing ? ",\"timing\":true" : ""));
+            channel.pipeline().addBefore("packet_handler", HANDLER, new Tap(events, timing));
             say("Recording to " + file.getName());
         } catch (Exception e) {
             stop("start_error", "Could not start: " + e);
@@ -140,14 +176,19 @@ public class Recorder {
     private static final class Tap extends ChannelDuplexHandler {
         private final RecordingEvents events;
 
-        Tap(RecordingEvents events) {
+        private final boolean timing;
+
+        Tap(RecordingEvents events, boolean timing) {
             this.events = events;
+            this.timing = timing;
         }
 
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
             try {
-                if (msg instanceof S12PacketEntityVelocity) {
+                if (timing && msg instanceof S06PacketUpdateHealth) {
+                    events.add("health_receive", ",\"health\":" + ((S06PacketUpdateHealth) msg).getHealth());
+                } else if (msg instanceof S12PacketEntityVelocity) {
                     S12PacketEntityVelocity p = (S12PacketEntityVelocity) msg;
                     int x = p.getMotionX(), y = p.getMotionY(), z = p.getMotionZ();
                     events.add("velocity", ",\"id\":" + p.getEntityID()
@@ -179,12 +220,32 @@ public class Recorder {
                     }
                 } else if (msg instanceof C0BPacketEntityAction) {
                     events.add("action", ",\"action\":\"" + ((C0BPacketEntityAction) msg).getAction() + "\"");
+                } else if (timing) {
+                    recordTimingPacket(msg);
                 }
             } catch (Exception e) {
                 events.add("capture_error", ",\"direction\":\"outbound\"");
             }
             super.write(ctx, msg, promise);
         }
+        private void recordTimingPacket(Object msg) {
+            if (msg instanceof C03PacketPlayer) {
+                C03PacketPlayer p = (C03PacketPlayer) msg;
+                String fields = ",\"ground\":" + p.isOnGround();
+                if (p.isMoving()) fields += ",\"reported_pos\":[" + p.getPositionX() + ","
+                        + p.getPositionY() + "," + p.getPositionZ() + "]";
+                if (p.getRotating()) fields += ",\"yaw\":" + p.getYaw() + ",\"pitch\":" + p.getPitch();
+                events.add("move_send", fields);
+            } else if (msg instanceof C09PacketHeldItemChange) {
+                events.add("slot_send", ",\"slot\":" + ((C09PacketHeldItemChange) msg).getSlotId());
+            } else if (msg instanceof C08PacketPlayerBlockPlacement) {
+                events.add("use_send", "");
+            } else if (msg instanceof C07PacketPlayerDigging
+                    && ((C07PacketPlayerDigging) msg).getStatus() == C07PacketPlayerDigging.Action.RELEASE_USE_ITEM) {
+                events.add("release_send", "");
+            }
+        }
+
         // These packets expose entity IDs only through world lookups or their wire format.
         private static int packetEntityId(Packet<?> packet) throws IOException {
             PacketBuffer buffer = new PacketBuffer(Unpooled.buffer());

@@ -23,7 +23,8 @@ Step by step, wants to understand why before building, short plain answers, uses
 | Hit detection and attack admission | Deterministic Survival targeting, click timing, and server admission checked against mapped Java. See [physics/README.md](physics/README.md#client-targeting-and-server-attack-admission). |
 | Player collision | Server push scans validated against 2,799 mapped Java cases. The normal-punch reanalysis finds plausible collision contributions, with exact hit-time motion still unobserved. See [physics/README.md](physics/README.md#player-to-player-collision). |
 | Integrated duel | Deterministic zero-latency flat-ground duel with separate client and server state. Integrated interactions have regression coverage. Live-confirmed corrections separate effective attack damage, sprint-only server motion and ordered movement handlers. The default free-running schedule remains idealized. See [physics/README.md](physics/README.md#deterministic-flat-ground-duel). |
-| Localhost duel validation | Paired client recording and opt-in authoritative capture are ready. The corrective rerun matches all 15 damage handlers and 1,062 movement handlers in same-input probes. Free-running ordering errors remain. Seven manual trial windows are documented in [DUEL-VALIDATION-RESULTS.md](DUEL-VALIDATION-RESULTS.md). Opposed simultaneous attacks remain pending. |
+| Causal scheduling | Independent client and server clocks, packet stage logging, per-connection FIFO and delay hooks have deterministic coverage. The nominal free-running rerun improves several trajectories and leaves 410 of 528 movement/attack order mismatches. |
+| Localhost duel validation | The same-input rerun matches all 15 damage handlers and 1,062 movement handlers. The two existing client profiles have different tick burst patterns. The [results](DUEL-VALIDATION-RESULTS.md#causal-scheduler-rerun) and [targeted timing runbook](DUEL-VALIDATION.md#targeted-timing-follow-up) describe the pending input, blocking, and packet-phase capture. Opposed simultaneous attacks remain pending. |
 | Training | Pending. |
 
 Use the private [ChrisBernitsas/SwordBot](https://github.com/ChrisBernitsas/SwordBot) repository as `origin`. Preserve its independent history and check the branch and worktree before editing. Use focused phase or feature branches and pull requests for changes that need review, as in Bedwars Bot. Keep `main` as the validated baseline.
@@ -48,7 +49,7 @@ Run `bash test.sh` and the relevant targeted checks before committing. At meanin
 - `src/SwordBot.java`: Forge glue (reads state, presses keys, turns)
 - `src/Recorder.java`: passive per-tick and packet logger (JSON lines)
 - `knockback.py`: knockback/explosion summary from recordings
-- `physics/`: independent damage, knockback, movement, targeting, attack input, and player collision components, plus the integrated duel and replay validators and [technical notes](physics/README.md)
+- `physics/`: independent damage, knockback, movement, targeting, attack input, and player collision components, plus the integrated duel, causal scheduler and replay validators and [technical notes](physics/README.md)
 - `RESEARCH.md`: source registry and experimental verification status
 - `diagnostics/` and [DUEL-VALIDATION.md](DUEL-VALIDATION.md): localhost capture and replay workflow
 - `build.sh`, `server.sh`, `test.sh`, `tests/`, `SETUP.md`
@@ -86,7 +87,7 @@ the void); click rule ignores ping; reaction delay applies only to opponent posi
 ### Simulator (most important)
 1. Complete controlled localhost validation of the damage boundaries and active movement cases as needed. Pause for the user before collecting live recordings.
 2. Replay controlled exchanges through the integrated duel and compare event order and motion against localhost server diagnostics. Include close passes, block/release timing, and hits before and after movement reports.
-3. Validate local latency and observation timing before using them in the simulator. Extend the environment interface to a block grid and add equipment and terrain cases when the curriculum reaches them.
+3. Collect the targeted loopback timing capture and verify input edges, movement/slot ordering, health propagation, and block/release timing before testing injected delay. Extend to a block grid and add equipment and terrain cases when the curriculum reaches them.
 4. Begin policies or training after the relevant simulator behavior has been validated and the work is authorized.
 
 ### Ping
@@ -147,7 +148,7 @@ Recorder 0.2 uses a per-session ordered queue with sequence numbers and monotoni
 packet fields on the network thread, and the client tick path snapshots world state. The attacker sprint grouping
 in `knockback.py` uses the nearest player's last observed flag. Treat it as an inference. Keep controlled run
 labels separate from inferred attacker inputs. Velocity can have other causes, and the recorder omits exact server
-hit-time state, potions and enchantments. Recent captures include held item IDs and armor points.
+hit-time state, potions and enchantments. Recent captures include held item IDs and armor points. The updated loopback recorder adds tick starts, attack/use input callbacks, movement and slot sends, use/release and S06 receipts. Its event queue and base capture schema are shared with existing recordings.
 
 ## 12. Prior art
 - github.com/robbiebusinessacc/rl-mc-pvp-bot: 1.8 sword bot, NumPy sim (2.44M env-steps/s, position RMSE 0.007

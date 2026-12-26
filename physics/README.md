@@ -203,10 +203,33 @@ Actions supply movement keys, optional absolute aim, queued attack presses, held
 
 ### Verification and limits
 
-`bash test.sh` passes 64 physics and replay tests, including equipment refresh, retained sprint-override motion, multiple reports around an attack, and collision before report application. The measured before/after comparison is in [DUEL-VALIDATION-RESULTS.md](../DUEL-VALIDATION-RESULTS.md#rerun-after-the-three-simulator-corrections).
+`bash test.sh` covers equipment refresh, retained sprint-override motion, multiple reports around an attack, and collision before report application. The measured before/after comparison is in [DUEL-VALIDATION-RESULTS.md](../DUEL-VALIDATION-RESULTS.md#rerun-after-the-three-simulator-corrections).
 
-The default order is a deterministic zero-latency schedule. It has no source for observed server packet timing or batching. Explicit event sequences let experiments vary that order independently. This model accepts trusted flat-ground reports and leaves vanilla correction packets, client UI phases and full item-use synchronization outside scope. Replay timing, blocking inputs, and simultaneous-opponent cases have the documented limits.
+The direct Duel interface uses a fixed order and immediate delivery. The causal scheduler below models clock and packet stages. The direct interface also accepts explicit event sequences. This model accepts trusted flat-ground reports and leaves vanilla correction packets, client UI phases and full item-use synchronization outside scope. Replay timing, blocking inputs, and simultaneous-opponent cases have the documented limits.
 
 ### Localhost validation framework
 
 [DUEL-VALIDATION.md](../DUEL-VALIDATION.md) describes paired client recordings, read-only vanilla server hooks, and the replay commands. The replay seeds one duel from a settled baseline, compares its free-running state to the three streams, and reports same-input damage and shadow motion separately. Diagnostic samples do not feed back into the running prediction.
+
+### Causal client and server scheduler
+
+`physics.scheduler.DuelScheduler` advances a fresh `Duel` on independent integer nanosecond clocks. Each `TickClock` defines the first deadline, the default period and optional successive intervals for controlled bursts or stalls. Inputs are requested by client ID and zero-based client tick. A clock can complete zero or several client ticks in one server step.
+
+```python
+from physics.scheduler import DuelScheduler, TickClock
+
+scheduled = DuelScheduler(
+    Duel(first, second, seed=7),
+    client_clocks=(TickClock(), TickClock(phase_ns=15_000_000)),
+)
+frame = scheduled.step(lambda player, tick: DuelAction(attack_presses=int(player == 0 and tick == 0)))
+view = scheduled.observe(1)
+```
+
+At a shared timestamp, deliver previously due packets, run due clients in ID order, deliver their zero-delay sends, then run the due server tick. A client applies its inbox before sampling input and generating packets. The server drains its inbox in delivery order before decrementing resistance. Server packets generated at that boundary can enter an inbox immediately and are applied at the recipient's next client boundary. Every generated packet has a sequence ID, and the frame reports its generation, delivery and server processing or client application stages when those occur. Per-connection FIFO is separate for each direction. A caller can provide a deterministic `delay_ns(packet, sent_at_ns)` function for future delay or jitter experiments. A separate seeded random generator gives reproducible jitter if needed.
+
+Mapped sources are `Minecraft.runTick` and `PlayerControllerMP` for control and item synchronization, `EntityPlayerSP.onUpdateWalkingPlayer` for sprint action and C03 emission, `PacketThreadUtil` and the dedicated server tick for main-thread handling, and `EntityPlayerMP.onUpdateEntity` for S06 health refresh. C03 payloads carry ground every tick, position when squared displacement exceeds 0.0009 or 20 reports have omitted it, and look when yaw or pitch changes. The last reported pose and counter start at the settled setup with counter zero. An omitted field uses the server pose when processed. C09 changes selection and leaves the effective attack attribute to the movement-driven living update. S19 hurt and S12 velocity are generated at the attack. Fresh S12s use the same wire encoding as the direct duel. Client health is carried separately on a subsequent movement-driven refresh. A player's local use state and authoritative C08/C07-style sword state can consequently diverge while packets are pending.
+
+Opponent targeting uses the last applied view from the server. The scheduler approximates tracking with a changed snapshot at each server boundary. It currently omits relative tracker packet quantization, interpolation, client frame-task drains, detailed right-click/item-use behavior, and server pose corrections. The snapshot also uses the server hurt animation as a visible-state approximation. A zero-delay transport setting still has discrete processing boundaries. A result is decided on the server and further ticking stops at the outcome, so terminal in-flight client updates can remain unapplied. `Duel.step` and `Duel.step_events` retain the immediate-delivery interface for mechanics tests and the historical baseline.
+
+The validation CLI defaults to this causal mode with nominal 50 ms clocks and fixed ties. Client inputs come from each recording's aligned action proxies. Positions, motions, actual handler order and inbound packets stay outside the prediction after initialization. The measured blocking flag is available as a separately labeled sensitivity input. Live timing, replay changes and the remaining capture needs are recorded in [DUEL-VALIDATION-RESULTS.md](../DUEL-VALIDATION-RESULTS.md#causal-scheduler-rerun).
