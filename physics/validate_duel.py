@@ -220,11 +220,11 @@ def client_input_edges(rows):
     return attacks, use_releases
 
 
-def action(row, presses, opponent, block_source, *, attack_edges=None, use_released=None):
+def action(row, presses, opponent, block_source, *, attack_edges=None, use_released=None, mapped_client=False):
     keys = row["keys"]
     return DuelAction(
         movement=MovementInput(keys["w"], keys["s"], keys["a"], keys["d"], keys["jump"], keys["sprint"]),
-        yaw=row["me"]["headYaw"], pitch=row["me"]["pitch"], attack_presses=presses.count(opponent) if attack_edges is None else attack_edges,
+        yaw=row["me"]["yaw" if mapped_client else "headYaw"], pitch=row["me"]["pitch"], attack_presses=presses.count(opponent) if attack_edges is None else attack_edges,
         attack_held=keys["attack"], block=row["me"]["blocking"] if block_source == "observed" else keys["use"],
         use_released=use_released,
         weapon=weapon(row["item"]),
@@ -232,7 +232,7 @@ def action(row, presses, opponent, block_source, *, attack_edges=None, use_relea
 
 
 def replay(server, clients, after, count, floor_height, seed, block_source="key", schedule="causal",
-           attack_source="wire"):
+           attack_source="wire", mapped_client=True):
     ids = tuple(rows[0]["me"] for rows in clients)
     if ids[0] == ids[1]:
         raise ValueError("the two client captures must represent distinct players")
@@ -273,7 +273,7 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
             tuple(s["motion"]),
         ))
     duel = Duel(*setups, seed=seed, config=DuelConfig(floor_height=floor_height, max_ticks=count))
-    scheduler = DuelScheduler(duel) if schedule == "causal" else None
+    scheduler = DuelScheduler(duel, mapped_client=mapped_client) if schedule == "causal" else None
     metrics = Metrics()
     ordering = []
     actual_health_packets = defaultdict(list)
@@ -311,7 +311,8 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
             attack_edges, use_releases = edges[player]
             return action(row, presses, ids[1 - player], block_source,
                           attack_edges=attack_edges[index] if attack_source == "edge" else None,
-                          use_released=index in use_releases if block_source == "edge" else None)
+                          use_released=index in use_releases if block_source == "edge" else None,
+                          mapped_client=mapped_client and scheduler is not None)
 
         if scheduler is None:
             result = duel.step(*(input_at(i, offset - 1) for i in range(2)))
@@ -319,7 +320,7 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
         else:
             frame = scheduler.step(input_at)
             result = frame.server
-            predicted_clients = tuple(tick.state for tick in frame.clients)
+            predicted_clients = tuple(tick.state for tick in sorted(frame.clients, key=lambda tick: tick.player))
         compared += 1
         predicted_ids = [(ids[e.intent.attacker], ids[e.intent.target]) for e in result.attacks]
         predicted_wire = [(ids[e.velocity.target], e.velocity.wire) for e in result.attacks if e.velocity is not None]
@@ -358,6 +359,13 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
             metrics.difference(f"{label} server motion (blocks/tick)", s["motion"], state.velocity)
             metrics.difference(f"{label} server health (HP)", s["health"], state.damage.health)
             metrics.compare(f"{label} server resistance", s["resistance"], state.damage.hurt_resistant_time)
+            if scheduler is not None:
+                remote = next((other for other in local.get("others", ()) if other["id"] == ids[1 - i]), None)
+                if remote is not None:
+                    view = scheduler.observe(i).opponent
+                    metrics.difference(f"{label} observed opponent position (blocks)", remote["pos"], view.feet)
+                    metrics.difference(f"{label} observed opponent yaw (degrees)", 0,
+                                       (view.yaw - remote["yaw"] + 180) % 360 - 180)
             for flag in ("sprinting", "blocking", "ground"):
                 client_flag = {"sprinting": client.movement.sprinting, "blocking": client.blocking,
                                "ground": client.movement.on_ground}[flag]
@@ -442,6 +450,7 @@ def main():
     parser.add_argument("--floor-height", type=int, default=4)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--block-source", choices=("key", "edge", "observed"), default="key")
+    parser.add_argument("--client-model", choices=("mapped", "legacy"), default="mapped")
     parser.add_argument("--attack-source", choices=("wire", "edge"), default="wire")
     parser.add_argument("--packet-trajectories", action="store_true", help="replay passive client motion after each actual S12")
     parser.add_argument("--schedule", choices=("causal", "legacy"), default="causal")
@@ -477,10 +486,10 @@ def main():
             return
         if args.ticks < 1:
             raise ValueError("--ticks must be positive")
-        metrics, ordering, compared = replay(server, clients, args.after, args.ticks, args.floor_height, args.seed, args.block_source, args.schedule, args.attack_source)
+        metrics, ordering, compared = replay(server, clients, args.after, args.ticks, args.floor_height, args.seed, args.block_source, args.schedule, args.attack_source, args.client_model == "mapped")
     except (KeyError, ValueError, OSError) as error:
         parser.error(str(error))
-    print(f"Anchors server/A/B {tuple(args.after)}  |  seed {args.seed}  |  schedule {args.schedule}  |  block source {args.block_source}  |  attack source {args.attack_source}  |  open-loop ticks {compared}/{args.ticks}")
+    print(f"Anchors server/A/B {tuple(args.after)}  |  seed {args.seed}  |  schedule {args.schedule}  |  client model {args.client_model}  |  block source {args.block_source}  |  attack source {args.attack_source}  |  open-loop ticks {compared}/{args.ticks}")
     for line in metrics.report():
         print(line)
     if args.events:

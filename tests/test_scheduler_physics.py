@@ -6,7 +6,7 @@ from physics.damage import HitKind, Weapon
 from physics.duel import AttackEvent, AttackIntent, Duel, DuelAction, MovementReport
 from physics.movement import MovementInput
 from physics.scheduler import (
-    DuelScheduler, HealthUpdate, HurtUpdate, PlayerMovementPacket, SelectWeapon,
+    ArmSwing, DuelScheduler, HealthUpdate, HurtUpdate, PlayerMovementPacket, SelectWeapon,
     Stage, SwordUse, TickClock, VelocityUpdate, WalkingReports,
 )
 from test_duel_physics import PUNCH, player
@@ -70,7 +70,7 @@ class SchedulerTests(unittest.TestCase):
 
     def test_targeting_uses_applied_opponent_snapshot(self):
         duel = Duel(player(0), player(3.5, yaw=180))
-        scheduler = DuelScheduler(duel, delay_ns=lambda packet, now: 0 if packet.to_server else 75_000_000)
+        scheduler = DuelScheduler(duel, mapped_client=False, delay_ns=lambda packet, now: 0 if packet.to_server else 75_000_000)
         approach = DuelAction(movement=MovementInput(forward=True, sprint=True))
         scheduler.step(lambda p, t: approach if p else idle(p, t))
         self.assertLess(duel.server[1].feet[2], 3.4)
@@ -86,7 +86,7 @@ class SchedulerTests(unittest.TestCase):
         scheduler.step(lambda p, t: PUNCH if p == 0 else idle(p, t))
         quick = scheduler.step(lambda p, t: replace(PUNCH, weapon=Weapon.IRON_SWORD) if p == 0 else idle(p, t))
         processed = [type(e.packet.payload) for e in quick.packets if e.stage is Stage.PROCESSED]
-        self.assertEqual(processed[:3], [SelectWeapon, AttackIntent, PlayerMovementPacket])
+        self.assertEqual(processed[:4], [ArmSwing, SelectWeapon, AttackIntent, PlayerMovementPacket])
         self.assertIs(quick.server.attacks[0].damage.kind, HitKind.REJECTED)
         self.assertEqual(quick.server.attacks[0].damage.incoming_damage, 1)
         self.assertEqual(duel.server[0].attack_attribute, 7)

@@ -18,6 +18,7 @@ class ClientMovement:
     jump_ticks: int = 0
     sprint_ticks: int = 0
     horizontal_collision: bool = False
+    air_sprinting: Optional[bool] = None
 
     @property
     def sprinting(self) -> bool:
@@ -145,7 +146,8 @@ def step_movement(
     else:
         # EntityPlayer sets jumpMovementFactor at the end of the previous tick.
         air = float32(tuning.air_acceleration)
-        speed = float32(air + air * 0.3) if state.sprinting else air
+        air_sprinting = state.sprinting if state.air_sprinting is None else state.air_sprinting
+        speed = float32(air + air * 0.3) if air_sprinting else air
 
     input_scale = float32(0.2) if using_item else 1.0
     ax, az = _travel_acceleration(float32(strafe * input_scale * float32(0.98)),

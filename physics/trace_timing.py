@@ -65,6 +65,10 @@ def timing_details(label, client, server):
            f"{len(starts.keys() - ends.keys())} START-only, {bad} complete pairs out of order")
     inputs = Counter((row["binding"], row["down"]) for row in client if row["type"] == "input")
     yield f"{label} input edges (binding, down): {dict(sorted(inputs.items()))}"
+    optional = Counter(row["type"] for row in client if row["type"] in
+                       ("swing_send", "track_relative", "track_absolute", "track_head"))
+    if optional:
+        yield f"{label} loopback tracker and swing rows: {dict(sorted(optional.items()))}"
     for outbound in (True, False):
         pairs = packet_pairs(client, server, outbound=outbound)
         direction = "tap→handler" if outbound else "send→tap"

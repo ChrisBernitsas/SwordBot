@@ -3,11 +3,10 @@
 The original planning and build session is preserved in [swordbot-handoff.md](swordbot-handoff.md).
 
 ## 1. Goal
-- Build the strongest possible 1.8.9 **sword duel** bot: flat ground, no blocks, one opponent.
-- "Legit but superhuman": no hacks (no reach, velocity, hitbox or packet changes; only key/mouse style input and
-  only information a player's client has), but reactions and timing may exceed a human's.
-- SwordBot is the combat research workstream for Bedwars AI. Keep it in a separate repository from Bedwars Bot and transfer validated combat components when their interfaces are ready.
-- Start with flat-ground sword combat, then add varied equipment and health, terrain and void awareness, block interactions, utilities, and tactical decisions. Keep observation and skill interfaces open to those stages.
+- SwordBot is the general combat intelligence research component of Bedwars AI. Flat-ground 1.8.9 sword duels are the first curriculum stage.
+- Later combat covers varied equipment, enchantments, health, terrain, bridges, void awareness, block interactions, bows, knockback sticks, fireballs, pearls, TNT, potions, mobs, consumables, and combinations of these mechanics.
+- Design for interruptible and composable skills, partial observability, temporal memory, and context-dependent tactical objectives. Use key/mouse-style controls and information available to the player.
+- Keep SwordBot and Bedwars Bot in separate repositories. Bedwars Bot owns general telemetry, world belief, and strategic decision-making. See the [combat roadmap](COMBAT-ROADMAP.md).
 
 ## 2. How the user likes to work
 Step by step, wants to understand why before building, short plain answers, uses the tools they already have.
@@ -27,6 +26,7 @@ Step by step, wants to understand why before building, short plain answers, uses
 | Simulated latency | Per-player directional delays and FIFO jitter, independent phases, frame task draining and client catch-up are implemented. Deterministic timing and combat cases pass. Aggregate comparison against both localhost captures and remaining timing differences are in [DUEL-LATENCY-RESULTS.md](DUEL-LATENCY-RESULTS.md). Live injected delay remains pending. |
 | Localhost duel validation | The [timing follow-up](DUEL-TIMING-RESULTS.md) confirms both clients’ markers, all 24 damage handlers, and 11,264 movement-handler motion comparisons. Lunar retained block across two false held-use spans. Observed packet ordering is checked separately from prediction. Opposed simultaneous attacks remain pending. |
 | Benchmark and reference opponents | Four observation-only simulator opponents match the Java decision and mouse-turn fixture. [DUEL-BENCHMARK.md](DUEL-BENCHMARK.md) records worker scaling, profiling, outcome metrics and the compiled-batch recommendation. |
+| Client fidelity | Scoped sprint prediction, cached head-yaw targeting, packet-quantized opponent tracking and mirrored evaluation have mapped Java and regression coverage. Live replay and remaining gaps are in [DUEL-FIDELITY-RESULTS.md](DUEL-FIDELITY-RESULTS.md). |
 | Training | Pending. |
 
 Use the private [ChrisBernitsas/SwordBot](https://github.com/ChrisBernitsas/SwordBot) repository as `origin`. Preserve its independent history and check the branch and worktree before editing. Use focused phase or feature branches and pull requests for changes that need review, as in Bedwars Bot. Keep `main` as the validated baseline.
@@ -67,7 +67,7 @@ Run `bash test.sh` and the relevant targeted checks before committing. At meanin
 - Aims at body centre (height clamped to own eye level), turns in mouse-sensitivity steps.
 - Clicks only if the ray hits the hitbox (+0.1 border) within 3.0, target hurtTime <= 1, at least 2 ticks apart.
   One tap per click (`KeyBinding.onTick`), button never held.
-- Hit test uses `rotationYawHead` (vanilla 1.8 hit detection lags yaw by one tick) and current pitch.
+- The tick pick uses `rotationYawHead` and current pitch before draining clicks. A body turn can precede the next head-yaw update.
 - W-tap: releases W for the tick of the hit. Jump reset: jumps when own hurtTime == maxHurtTime and on ground.
 - Strafe: random direction every 6-17 ticks within 5 blocks.
 - Sets `pauseOnLostFocus=false` while on; auto-respawns; runs only on singleplayer/localhost/127.0.0.1.
@@ -80,7 +80,7 @@ the void); click rule ignores ping; reaction delay applies only to opponent posi
 - Miss penalty: a miss sets a 10-tick counter, but it **resets on any tick where attack isn't held**
   (`sendClickBlockToController(false)`). The user noticed this in game; an earlier claim of a flat 10-tick lockout
   was wrong.
-- Holding sprint through a hit desyncs sprint with the server (MC-69459), so W-tap/S-tap/block-hit is needed.
+- Local sprint attack prediction and the authoritative damage handler clear sprint independently. An immediate local restart can leave the last reported sprint bit unchanged (see [fidelity audit](DUEL-FIDELITY-RESULTS.md)).
 - Jump reset reduces knockback taken. Crits work while sprinting. Sword block reduces damage.
 - Knockback is applied by the server; movement is client-side; hits are aimed using the delayed view of the opponent.
 - KB redirection should emerge if knockback and air movement are simulated correctly.
@@ -90,7 +90,7 @@ the void); click rule ignores ping; reaction delay applies only to opponent posi
 1. Complete controlled localhost validation of the damage boundaries and active movement cases as needed. Pause for the user before collecting live recordings.
 2. Replay controlled exchanges through the integrated duel and compare event order and motion against localhost server diagnostics. Include close passes, block/release timing, and hits before and after movement reports.
 3. Compare the packet and application phases under controlled injected delay after agreeing on a live experiment with the user. Resolve focus attribution and capture receive-to-handler timing as needed. Extend to a block grid and add equipment and terrain cases when the curriculum reaches them.
-4. Begin policies or training after the relevant simulator behavior has been validated and the work is authorized.
+4. Follow the [roadmap](COMBAT-ROADMAP.md) for the small Python proof of learning, installed-game reference environment, acceleration and population curriculum, each after authorization.
 
 ### Ping
 The simulator supports per-player outbound and inbound delays with a nominal transport RTT of 0–150 ms and independently seeded jitter. The current observation API exposes the applied local state and opponent view. Estimated ping and recent-action features belong to later policy work.
@@ -148,7 +148,7 @@ Recorder 0.2 uses a per-session ordered queue with sequence numbers and monotoni
 packet fields on the network thread, and the client tick path snapshots world state. The attacker sprint grouping
 in `knockback.py` uses the nearest player's last observed flag. Treat it as an inference. Keep controlled run
 labels separate from inferred attacker inputs. Velocity can have other causes, and the recorder omits exact server
-hit-time state, potions and enchantments. Recent captures include held item IDs and armor points. The updated loopback recorder adds tick starts, attack/use input callbacks, movement and slot sends, use/release and S06 receipts. Its event queue and base capture schema are shared with existing recordings.
+hit-time state, potions and enchantments. Recent captures include held item IDs and armor points. The loopback recorder adds tick starts, attack/use input callbacks, movement and slot sends, use/release and S06 receipts. The fidelity build also adds C0A sends and S14, S18 and S19 head tracking receipts. Its event queue and base capture schema are shared with existing recordings.
 
 ## 12. Prior art
 - github.com/robbiebusinessacc/rl-mc-pvp-bot: 1.8 sword bot, NumPy sim (2.44M env-steps/s, position RMSE 0.007

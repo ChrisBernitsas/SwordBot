@@ -1,5 +1,7 @@
 # Local duel timing and latency
 
+The later [client fidelity audit](DUEL-FIDELITY-RESULTS.md) compares the mapped default against this historical client. Use `--client-model legacy` in the scheduled reproduction commands below for this report's original behavior.
+
 The scheduler supports independent client phases, frame polling and catch-up, a configurable server tick clock, and separate one-way link settings per player. The original direct-tick clocks and zero-delay defaults remain available for deterministic mechanics tests and the historical replay windows. No live traffic was delayed during this work.
 
 ## Timing model

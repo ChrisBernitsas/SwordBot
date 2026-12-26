@@ -7,7 +7,7 @@ from enum import Enum
 from typing import Optional, Tuple, Union
 
 from physics._math import Vec3, float32
-from physics.attack import ServerPlayer, admits_player_attack, step_attack_input
+from physics.attack import AttackTick, ServerPlayer, admits_player_attack, step_attack_input
 from physics.collision import CollisionBody, resolve_player_push
 from physics.damage import (
     MeleeAttacker, MeleeResult, PlayerDamageState, Weapon, attack_damage, resolve_melee_attempt,
@@ -68,6 +68,7 @@ class ClientState:
     hurt_time: int = 0
     miss_counter: int = 0
     reported_sprinting: bool = False
+    head_yaw: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -82,6 +83,10 @@ class ServerState:
     weapon: Weapon
     damage: PlayerDamageState
     attack_attribute: float
+    head_yaw: Optional[float] = None
+    airborne_dirty: bool = False
+    active_use_weapon: Optional[Weapon] = None
+    visible_weapon: Optional[Weapon] = None
 
 
 @dataclass(frozen=True)
@@ -94,6 +99,7 @@ class OpponentView:
     weapon: Weapon
     blocking: bool
     hurt_time: int
+    head_yaw: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -189,14 +195,15 @@ class Duel:
         self._outcome: Optional[Outcome] = None
         self._clients = [
             ClientState(p.movement, p.damage.health, p.weapon, p.yaw, p.pitch,
-                        p.damage.blocking, p.damage.hurt_time, reported_sprinting=p.movement.sprinting)
+                        p.damage.blocking, p.damage.hurt_time, reported_sprinting=p.movement.sprinting, head_yaw=p.yaw)
             for p in setups
         ]
         self._server = [
             ServerState(p.movement.position,
                         p.movement.velocity if p.server_velocity is None else p.server_velocity,
                         p.movement.on_ground, p.yaw, p.pitch, p.movement.sprinting,
-                        p.fall_distance, p.weapon, p.damage, attack_damage(p.weapon))
+                        p.fall_distance, p.weapon, p.damage, attack_damage(p.weapon), head_yaw=p.yaw,
+                        active_use_weapon=p.weapon if p.damage.blocking else None, visible_weapon=p.weapon)
             for p in setups
         ]
 
@@ -248,12 +255,12 @@ class Duel:
             player = event.player
             if isinstance(event, ClientInput):
                 previous = self._clients[player]
-                intents = self._prepare_input(player, event.action, self.observe(player).opponent)
+                click = self._prepare_input(player, event.action, self.observe(player).opponent)
                 current = self._clients[player]
-                self._select_weapon(player, current.weapon if intents else previous.weapon)
+                self._select_weapon(player, current.weapon if click.attempts else previous.weapon)
                 self._set_server_block(player, current.blocking)
-                for intent in intents:
-                    hit = self._resolve_attack(intent)
+                for target in click.attempts:
+                    hit = self._resolve_attack(AttackIntent(player, target))
                     ordered.append(hit)
                     self._deliver_attack(hit)
             elif not self._server[player].damage.dead:
@@ -279,29 +286,44 @@ class Duel:
         )
 
     def _prepare_input(
-        self, player: int, action: DuelAction, opponent: OpponentView,
-    ) -> Tuple[AttackIntent, ...]:
+        self, player: int, action: DuelAction, opponent: OpponentView, *, mapped_client: bool = False,
+    ) -> AttackTick:
         client = self._clients[player]
         yaw = client.yaw if action.yaw is None else action.yaw
         pitch = client.pitch if action.pitch is None else action.pitch
         weapon = client.weapon if action.weapon is None else action.weapon
-        released = not action.block if action.use_released is None else action.use_released
+        released = releases_use(action)
         continuing_use = client.blocking and weapon is client.weapon
         blocking = weapon is not Weapon.EMPTY_HAND and (
             not released if continuing_use else action.block
         )
+        if mapped_client and client.blocking:
+            # The use-input branch drains clicks even when polling changed the slot.
+            blocking = continuing_use and not released
+        head = client.head_yaw if mapped_client and client.head_yaw is not None else yaw
         pick = pick_player(
-            ClientView(client.movement.position, yaw, pitch),
+            ClientView(client.movement.position, head, pitch),
             ClientTarget(1 - player, player_bounds(opponent.feet)),
             floor_height=self._config.floor_height,
         )
         click = step_attack_input(
             client.miss_counter, pick, queued_presses=action.attack_presses, held=action.attack_held,
-            using_item=continuing_use,
+            using_item=client.blocking if mapped_client else continuing_use,
         )
         self._clients[player] = replace(client, yaw=yaw, pitch=pitch, weapon=weapon, blocking=blocking,
                                         hurt_time=max(0, client.hurt_time - 1), miss_counter=click.miss_counter)
-        return tuple(AttackIntent(player, target) for target in click.attempts)
+        return click
+
+    def _predict_client_attack(self, player: int) -> None:
+        # EntityOtherPlayerMP.attackEntityFrom returns true regardless of server admission.
+        state = self._clients[player]
+        move = state.movement
+        if move.sprinting:
+            x, y, z = move.velocity
+            self._clients[player] = replace(
+                state, movement=replace(move, velocity=(x * .6, y, z * .6), sprint_ticks=0,
+                                        air_sprinting=move.air_sprinting if move.air_sprinting is not None else True),
+            )
 
     def _resolve_attack(self, intent: AttackIntent) -> AttackEvent:
         source = self._server[intent.attacker]
@@ -315,7 +337,7 @@ class Duel:
                           on_ground=source.on_ground, attack_attribute=source.attack_attribute),
             target.damage, valid_target=admitted,
         )
-        self._server[intent.target] = replace(target, damage=hit.target)
+        self._server[intent.target] = replace(target, damage=hit.target, airborne_dirty=target.airborne_dirty or hit.applies_knockback)
         velocity = None
         if hit.applies_knockback:
             if hit.base_knockback:
@@ -339,9 +361,10 @@ class Duel:
     def _select_weapon(self, player: int, weapon: Weapon) -> None:
         self._server[player] = replace(self._server[player], weapon=weapon)
 
-    def _set_server_block(self, player: int, blocking: bool) -> None:
+    def _set_server_block(self, player: int, blocking: bool, *, mapped_client: bool = False) -> None:
         state = self._server[player]
-        self._server[player] = replace(state, damage=replace(state.damage, blocking=blocking))
+        self._server[player] = replace(state, damage=replace(state.damage, blocking=blocking),
+                                       active_use_weapon=state.weapon if blocking and mapped_client else None)
 
     def _deliver_attack(self, event: AttackEvent) -> None:
         if not event.damage.accepted:
@@ -369,7 +392,7 @@ class Duel:
                                  yaw=state.yaw, using_item=state.blocking)
         sprint = movement.sprinting
         sprint_change = sprint if sprint != state.reported_sprinting else None
-        self._clients[player] = replace(state, movement=movement, reported_sprinting=sprint)
+        self._clients[player] = replace(state, movement=movement, reported_sprinting=sprint, head_yaw=state.yaw)
         return MovementReport(player, movement.position, movement.on_ground, state.yaw, state.pitch, sprint_change)
 
     def _accept_movement(self, report: MovementReport) -> None:
@@ -379,6 +402,10 @@ class Duel:
         self._server[player], self._server[1 - player] = apply_server_movement(
             state, neighbor, report, self._world,
         )
+
+
+def releases_use(action: DuelAction) -> bool:
+    return not action.block if action.use_released is None else action.use_released
 
 
 def validate_action(action: DuelAction) -> None:
@@ -410,16 +437,26 @@ def apply_server_movement(
 
     # The handler rewinds transient travel position before using the packet.
     delta = tuple(b - a for a, b in zip(state.feet, report.feet))
-    if travel.on_ground and not report.on_ground and delta[1] > 0.0:
+    jumped = travel.on_ground and not report.on_ground and delta[1] > 0.0
+    pushed = velocity != travel.velocity
+    if jumped:
         velocity = jump_motion(velocity, yaw=report.yaw, sprinting=sprint)
     if world.move(state.feet, delta).clipped_y:
         velocity = (velocity[0], 0.0, velocity[2])
     fall_distance = 0.0 if report.on_ground else state.fall_distance
     if not report.on_ground and delta[1] < 0.0:
         fall_distance = float32(fall_distance + float32(-delta[1]))
+    damage = tick_hurt_animation(state.damage)
+    active_use = state.active_use_weapon
+    if active_use is not None and active_use is not state.weapon:
+        damage = replace(damage, blocking=False)
+        active_use = None
     state = replace(
         state, feet=report.feet, on_ground=report.on_ground, velocity=velocity,
         yaw=report.yaw, pitch=report.pitch, sprinting=sprint, fall_distance=fall_distance,
-        damage=tick_hurt_animation(state.damage), attack_attribute=attack_damage(state.weapon),
+        damage=damage, attack_attribute=attack_damage(state.weapon), head_yaw=state.yaw,
+        airborne_dirty=state.airborne_dirty or jumped or pushed,
+        active_use_weapon=active_use, visible_weapon=state.weapon,
     )
-    return state, replace(neighbor, velocity=other_velocity)
+    return state, replace(neighbor, velocity=other_velocity,
+                          airborne_dirty=neighbor.airborne_dirty or other_velocity != neighbor.velocity)

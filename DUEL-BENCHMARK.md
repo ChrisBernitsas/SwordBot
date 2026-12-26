@@ -1,5 +1,7 @@
 # SwordBot reference rollout benchmark
 
+The later [client fidelity audit](DUEL-FIDELITY-RESULTS.md) compares the mapped default against this historical client. Use `--client-model legacy` in the scheduled reproduction commands below for this report's original behavior.
+
 The unchanged physics baseline is `c462596`. It was fast-forwarded into `main` after all 84 tests passed and the two recorded replay suites reproduced 410/528 and 569/814 combined movement/attack handler mismatches. This is a tested reference with documented timing limits. It is the parity target for any accelerated implementation.
 
 ## Workload and measurement

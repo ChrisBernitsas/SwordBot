@@ -21,7 +21,7 @@ from physics.duel import Duel, DuelConfig, PlayerSetup
 from physics.movement import ClientMovement
 from physics.scheduler import DuelScheduler
 from physics.scripted import LEVELS, ScriptedOpponent
-from physics.timing import ClientFrameClock, LinkTiming, MS_NS, TickClock
+from physics.timing import ClientFrameClock, LinkTiming, MS_NS, TICK_NS, TickClock
 
 
 _MATCHUPS = tuple(combinations_with_replacement(LEVELS, 2))
@@ -42,7 +42,8 @@ class MatchResult:
     velocity_packets: int
 
 
-def run_match(index: int, seed: int, max_ticks: int, mode: str) -> MatchResult:
+def run_match(index: int, seed: int, max_ticks: int, mode: str, *,
+              mapped_client: bool = True, mirrored_phases: bool = False) -> MatchResult:
     pair = index // 2
     flip = bool(index % 2)
     levels = _MATCHUPS[pair % len(_MATCHUPS)]
@@ -72,17 +73,27 @@ def run_match(index: int, seed: int, max_ticks: int, mode: str) -> MatchResult:
         presses += action.attack_presses
         return action
 
+    phases = tuple(rng.sample(range(TICK_NS), 2)) if mirrored_phases else (0, 0)
+    order = (1, 0) if mirrored_phases and flip else (0, 1)
     if mode == "latency":
-        clocks = (ClientFrameClock(TickClock(3 * MS_NS, 16 * MS_NS, jitter_ns=2 * MS_NS)),
-                  ClientFrameClock(TickClock(17 * MS_NS, 33 * MS_NS, jitter_ns=3 * MS_NS), 80 * MS_NS, .01))
+        if not mirrored_phases:
+            phases = (3 * MS_NS, 17 * MS_NS)
+        clocks = (ClientFrameClock(TickClock(phases[0], 16 * MS_NS, jitter_ns=2 * MS_NS)),
+                  ClientFrameClock(TickClock(phases[1], 33 * MS_NS, jitter_ns=3 * MS_NS), 80 * MS_NS, .01))
         links = (LinkTiming(15 * MS_NS, 5 * MS_NS, 4 * MS_NS, 2 * MS_NS),
                  LinkTiming(45 * MS_NS, 30 * MS_NS, 8 * MS_NS, 5 * MS_NS))
         if flip:
             clocks, links = clocks[::-1], links[::-1]
         scheduler = DuelScheduler(duel, client_clocks=clocks, links=links,
-                                  server_clock=TickClock(jitter_ns=2 * MS_NS), timing_seed=seed + pair)
+                                  server_clock=TickClock(jitter_ns=2 * MS_NS), timing_seed=seed + pair,
+                                  mapped_client=mapped_client, client_order=order)
+    elif mode == "causal":
+        if mirrored_phases and flip:
+            phases = phases[::-1]
+        scheduler = DuelScheduler(duel, client_clocks=tuple(TickClock(phase) for phase in phases),
+                                  timing_seed=seed + pair, mapped_client=mapped_client, client_order=order)
     else:
-        scheduler = DuelScheduler(duel) if mode == "causal" else None
+        scheduler = None
 
     def scheduled_act(player, _, observation):
         return act(player, observation)
@@ -115,8 +126,9 @@ def _initialize(start_gate):
     _start_gate = start_gate
 
 
-def _worker(indices, seed, max_ticks, mode, profile=None):
-    run_match(0, seed, min(max_ticks, 80), mode)
+def _worker(indices, seed, max_ticks, mode, profile, mapped_client, mirrored_phases):
+    variant = dict(mapped_client=mapped_client, mirrored_phases=mirrored_phases)
+    run_match(0, seed, min(max_ticks, 80), mode, **variant)
     if _start_gate is not None:
         _start_gate.wait(timeout=90)
     profiler = cProfile.Profile() if profile else None
@@ -124,7 +136,7 @@ def _worker(indices, seed, max_ticks, mode, profile=None):
     cpu_started = time.process_time()
     if profiler:
         profiler.enable()
-    matches = [run_match(index, seed, max_ticks, mode) for index in indices]
+    matches = [run_match(index, seed, max_ticks, mode, **variant) for index in indices]
     if profiler:
         profiler.disable()
     cpu = time.process_time() - cpu_started
@@ -135,12 +147,13 @@ def _worker(indices, seed, max_ticks, mode, profile=None):
     return WorkerResult(matches, started, finished, cpu, peak if sys.platform == "darwin" else peak * 1024)
 
 
-def benchmark(mode, episodes, workers, seed, max_ticks, profile=None):
+def benchmark(mode, episodes, workers, seed, max_ticks, profile=None, *, mapped_client=True, mirrored_phases=False):
     if workers == 1:
-        return [_worker(range(episodes), seed, max_ticks, mode, profile)]
+        return [_worker(range(episodes), seed, max_ticks, mode, profile, mapped_client, mirrored_phases)]
     context = multiprocessing.get_context("spawn")
     with context.Pool(workers, initializer=_initialize, initargs=(context.Barrier(workers),)) as pool:
-        return pool.starmap(_worker, ((range(i, episodes, workers), seed, max_ticks, mode) for i in range(workers)))
+        return pool.starmap(_worker, ((range(i, episodes, workers), seed, max_ticks, mode, None,
+                                       mapped_client, mirrored_phases) for i in range(workers)))
 
 
 def report(results, *, detailed):
@@ -163,6 +176,11 @@ def report(results, *, detailed):
         health = statistics.mean(sum(match.health) / 2 for match in matches)
         print(f"episodes={len(matches)} wins A/B={winners[0]}/{winners[1]} timeouts={winners[None]} "
               f"mean ticks={ticks:.2f} mean final HP/player={health:.2f}")
+        equal = Counter(m.winner for m in matches if m.levels[0] == m.levels[1])
+        disagreement = sum(a.winner != (None if b.winner is None else 1 - b.winner)
+                           for a, b in zip(matches[::2], matches[1::2]))
+        print(f"same-level slot A/B/draw={equal[0]}/{equal[1]}/{equal[None]} "
+              f"swapped-pair outcome disagreements={disagreement}/{len(matches) // 2}")
         print(" ".join(f"{name}={sum(getattr(match, name) for match in matches)}"
                        for name in ("presses", "attempts", "accepted", "velocity_packets")))
         for first, second in _MATCHUPS:
@@ -182,6 +200,9 @@ def main():
     parser.add_argument("--workers", type=int, nargs="+", default=[1])
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--seed", type=int, default=19)
+    parser.add_argument("--client-model", choices=("legacy", "mapped"), default="mapped")
+    parser.add_argument("--mirrored-phases", action="store_true",
+                        help="assign independent seeded phases and mirror timing streams with each setup")
     parser.add_argument("--profile", type=Path)
     args = parser.parse_args()
     if (min(args.episodes, args.max_ticks, args.repeat, *args.workers) < 1
@@ -189,10 +210,13 @@ def main():
         parser.error("positive counts required and workers must not exceed episodes")
     if args.profile and (args.workers != [1] or args.repeat != 1):
         parser.error("--profile requires a single 1-worker run")
-    print(f"mode={args.mode} episodes={args.episodes} max_ticks={args.max_ticks} seed={args.seed}", flush=True)
+    if args.mode == "direct" and args.mirrored_phases:
+        parser.error("mirrored phases require a scheduler")
+    print(f"mode={args.mode} client_model={args.client_model} mirrored_phases={args.mirrored_phases} episodes={args.episodes} max_ticks={args.max_ticks} seed={args.seed}", flush=True)
     for workers in args.workers:
         for repeat in range(args.repeat):
-            results = benchmark(args.mode, args.episodes, workers, args.seed, args.max_ticks, args.profile)
+            results = benchmark(args.mode, args.episodes, workers, args.seed, args.max_ticks, args.profile,
+                                mapped_client=args.client_model == "mapped", mirrored_phases=args.mirrored_phases)
             report(results, detailed=repeat == 0 and workers == args.workers[0])
 
 

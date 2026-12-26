@@ -4,6 +4,7 @@ import unittest
 from physics.duel import AttackIntent, Duel, DuelAction, OpponentView, VelocityUpdate
 from physics.damage import Weapon
 from physics.scheduler import DuelScheduler, HurtUpdate, PlayerMovementPacket, Stage
+from physics.tracking import RemoteFlags
 from physics.timing import ClientFrameClock, LinkTiming, MS_NS, TickClock, client_frames
 from test_duel_physics import PUNCH, player
 
@@ -68,11 +69,11 @@ class TimingTests(unittest.TestCase):
                 seen.append(view.opponent.blocking)
             return DuelAction(block=p == 1)
 
-        frames = [scheduler.step_observed(action) for _ in range(3)]
+        frames = [scheduler.step_observed(action) for _ in range(4)]
         self.assertTrue(duel.server[1].damage.blocking)
-        self.assertEqual(seen, [False, False, True])
+        self.assertEqual(seen, [False, False, False, True])
         self.assertEqual([(e.stage, e.time_ns // MS_NS) for frame in frames for e in frame.packets
-                          if isinstance(e.packet.payload, OpponentView) and e.packet.player == 0],
+                          if isinstance(e.packet.payload, RemoteFlags) and e.packet.player == 0],
                          [(Stage.GENERATED, 0), (Stage.DELIVERED, 90), (Stage.APPLIED, 100)])
 
     def test_jitter_reproducible_and_fifo_by_direction(self):

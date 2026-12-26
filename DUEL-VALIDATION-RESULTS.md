@@ -1,5 +1,7 @@
 # First localhost duel validation
 
+The later [client fidelity audit](DUEL-FIDELITY-RESULTS.md) compares the mapped default against this historical client. Use `--client-model legacy` in the scheduled reproduction commands below for this report's original behavior.
+
 The later paired packet and input capture is documented in [DUEL-TIMING-RESULTS.md](DUEL-TIMING-RESULTS.md).
 
 The authoritative damage trace covers 15 attacks, with 13 accepted and 2 rejected. Ten fresh hits sent ten S12 velocity packets, and all ten wire payloads matched both the same-input knockback calculation and the receiving client. The live run also exposed two simulator errors. One newly selected iron sword still dealt empty-hand damage, and a sprint damage override applied server motion without an immediate S12. Simultaneous opposing attacks were outside this session.

@@ -1,0 +1,19 @@
+# SwordBot combat research roadmap
+
+SwordBot owns combat intelligence research for Bedwars AI. Its first reference environment is a flat-ground 1.8.9 sword duel. Keep SwordBot and Bedwars Bot in separate repositories. Bedwars Bot owns general telemetry, world belief, and strategic decision-making. Transfer validated mechanics and skills through explicit interfaces as those components mature.
+
+## Combat scope and interfaces
+
+The curriculum expands from flat-ground melee to varied equipment, enchantments and health. Terrain adds bridges, void clearance, and block placement and breaking. Later scenarios include bows, knockback sticks, fireballs, pearls, TNT, potions, mobs, consumables, and interactions between those mechanics.
+
+Treat client-visible observations as partial and time-dependent. Skills should handle missing or stale evidence, retain temporal memory, and accept context-dependent objectives such as surviving, disengaging, crossing a bridge, or creating space. Skills should be interruptible and composable so a tactical objective can change while an action sequence is under way. The simulator can expose authoritative state for diagnostics and evaluation while policies receive observations available to the client. These requirements guide interface design as capabilities are added.
+
+## Sequencing
+
+1. Maintain the Python reference and validate local input, damage, movement, tracking and timing against mapped 1.8.9 and controlled localhost recordings. Keep packet and observation discrepancies visible in the reports.
+2. When separately authorized, evaluate a small Python proof-of-learning experiment and benchmark a controlled environment that uses the installed game as the reference engine.
+3. Evaluate compiled CPU acceleration using measured bottlenecks and differential tests against the Python reference.
+4. Develop curriculum and population-based self-play with historical policies and specialists. Randomize latency independently for each side and retain controlled mirrored evaluations.
+5. Transfer validated combat components to Bedwars Bot at stable interfaces. Expand the mechanic and tactical curriculum in stages.
+
+The existing scripted control path remains singleplayer and localhost only. Automated experiments run on controlled infrastructure.

@@ -1,5 +1,7 @@
 # Localhost timing follow-up
 
+The later [client fidelity audit](DUEL-FIDELITY-RESULTS.md) compares the mapped default against this historical client. Use `--client-model legacy` in the scheduled reproduction commands below for this report's original behavior.
+
 The recorder emitted the new timing fields on both profiles. All 24 outgoing attacks paired with authoritative server handlers. The server accepted 23, comprising 14 fresh hits and nine damage overrides. One second empty-hand hit was rejected. Two other Lunar combat clicks produced no attack packet. Both blocked hits dealt 4 HP even though Lunar's sampled use bit was false at the time.
 
 ## Capture and correspondence

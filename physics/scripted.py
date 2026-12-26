@@ -130,9 +130,9 @@ class ScriptedOpponent:
         yaw_error = (float32(want_yaw - own.yaw) + 180) % 360 - 180
         yaw_delta = _clamp(yaw_error, -level.max_yaw, level.max_yaw)
         pitch_delta = _clamp(float32(want_pitch - own.pitch), -level.max_pitch, level.max_pitch)
-        # ClientState has one yaw. Its pre-turn yaw proxies the live head yaw at the click gate.
+        head = own.yaw if own.head_yaw is None else own.head_yaw
         attack = opponent.hurt_time <= 1 and self._since_click >= 2 and _bot_ray_hits(
-            eyes, own.yaw, float32(own.pitch + pitch_delta), opponent.feet,
+            eyes, head, float32(own.pitch + pitch_delta), opponent.feet,
         )
         if attack:
             self._since_click = 0

@@ -31,9 +31,13 @@ import net.minecraft.network.play.client.C03PacketPlayer;
 import net.minecraft.network.play.client.C07PacketPlayerDigging;
 import net.minecraft.network.play.client.C08PacketPlayerBlockPlacement;
 import net.minecraft.network.play.client.C09PacketHeldItemChange;
+import net.minecraft.network.play.client.C0APacketAnimation;
 import net.minecraft.network.play.client.C0BPacketEntityAction;
 import net.minecraft.network.play.server.S06PacketUpdateHealth;
 import net.minecraft.network.play.server.S12PacketEntityVelocity;
+import net.minecraft.network.play.server.S14PacketEntity;
+import net.minecraft.network.play.server.S18PacketEntityTeleport;
+import net.minecraft.network.play.server.S19PacketEntityHeadLook;
 import net.minecraft.network.play.server.S19PacketEntityStatus;
 import net.minecraft.network.play.server.S27PacketExplosion;
 import net.minecraft.util.ChatComponentText;
@@ -203,6 +207,8 @@ public class Recorder {
                     if (p.getOpCode() == 2) {
                         events.add("hurt", ",\"id\":" + packetEntityId(p));
                     }
+                } else if (timing) {
+                    recordTrackingPacket(msg);
                 }
             } catch (Exception e) {
                 events.add("capture_error", ",\"direction\":\"inbound\"");
@@ -228,6 +234,24 @@ public class Recorder {
             }
             super.write(ctx, msg, promise);
         }
+        private void recordTrackingPacket(Object msg) throws IOException {
+            if (msg instanceof S14PacketEntity) {
+                S14PacketEntity p = (S14PacketEntity) msg;
+                String look = p.func_149060_h() ? ",\"look\":[" + p.func_149066_f() + "," + p.func_149063_g() + "]" : "";
+                events.add("track_relative", ",\"id\":" + packetEntityId(p)
+                        + ",\"delta\":[" + p.func_149062_c() + "," + p.func_149061_d() + "," + p.func_149064_e() + "]"
+                        + ",\"ground\":" + p.getOnGround() + look);
+            } else if (msg instanceof S18PacketEntityTeleport) {
+                S18PacketEntityTeleport p = (S18PacketEntityTeleport) msg;
+                events.add("track_absolute", ",\"id\":" + p.getEntityId()
+                        + ",\"position\":[" + p.getX() + "," + p.getY() + "," + p.getZ() + "]"
+                        + ",\"look\":[" + p.getYaw() + "," + p.getPitch() + "],\"ground\":" + p.getOnGround());
+            } else if (msg instanceof S19PacketEntityHeadLook) {
+                S19PacketEntityHeadLook p = (S19PacketEntityHeadLook) msg;
+                events.add("track_head", ",\"id\":" + packetEntityId(p) + ",\"yaw\":" + p.getYaw());
+            }
+        }
+
         private void recordTimingPacket(Object msg) {
             if (msg instanceof C03PacketPlayer) {
                 C03PacketPlayer p = (C03PacketPlayer) msg;
@@ -236,6 +260,8 @@ public class Recorder {
                         + p.getPositionY() + "," + p.getPositionZ() + "]";
                 if (p.getRotating()) fields += ",\"yaw\":" + p.getYaw() + ",\"pitch\":" + p.getPitch();
                 events.add("move_send", fields);
+            } else if (msg instanceof C0APacketAnimation) {
+                events.add("swing_send", "");
             } else if (msg instanceof C09PacketHeldItemChange) {
                 events.add("slot_send", ",\"slot\":" + ((C09PacketHeldItemChange) msg).getSlotId());
             } else if (msg instanceof C08PacketPlayerBlockPlacement) {

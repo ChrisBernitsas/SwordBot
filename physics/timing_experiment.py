@@ -11,6 +11,7 @@ from physics.duel import AttackIntent, Duel, DuelAction, DuelConfig, OpponentVie
 from physics.movement import ClientMovement
 from physics.scheduler import DuelScheduler, PlayerMovementPacket, Stage
 from physics.timing import ClientFrameClock, LinkTiming, MS_NS, TickClock
+from physics.tracking import RemotePose
 from physics.trace_timing import packet_pairs, signature
 from physics.validate_duel import read_trace
 
@@ -77,13 +78,13 @@ def analyze_capture(server, clients):
                 yield f"{label} velocity tap→next END ms " + distribution(gaps)
 
 
-def experiment(client_clocks, server_clock, links, ticks, seed):
+def experiment(client_clocks, server_clock, links, ticks, seed, *, mapped_client=True):
     def setup(z, yaw):
         return PlayerSetup(ClientMovement((0, 4, z), (0, -0.0784, 0), True), yaw=yaw)
 
     duel = Duel(setup(0, 0), setup(2, 180), seed=seed, config=DuelConfig(max_ticks=ticks))
     scheduler = DuelScheduler(duel, client_clocks=client_clocks, server_clock=server_clock,
-                              links=links, timing_seed=seed)
+                              links=links, timing_seed=seed, mapped_client=mapped_client)
 
     def action(player, tick):
         return DuelAction(attack_presses=int(player == 0 and tick == 2))
@@ -93,7 +94,7 @@ def experiment(client_clocks, server_clock, links, ticks, seed):
 
 def analyze_simulation(frames):
     groups = {PlayerMovementPacket: "move", AttackIntent: "attack",
-              VelocityUpdate: "velocity", OpponentView: "opponent view"}
+              VelocityUpdate: "velocity", OpponentView: "opponent view", RemotePose: "opponent view"}
     yield "server interval ms " + interval_summary([frame.time_ns for frame in frames])
     completed = defaultdict(dict)
     waits = defaultdict(list)
@@ -133,6 +134,7 @@ def analyze_simulation(frames):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", action="append", type=Path, metavar="DIRECTORY", default=[])
+    parser.add_argument("--client-model", choices=("legacy", "mapped"), default="mapped")
     parser.add_argument("--ticks", type=int, default=4000)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--server-phase-ms", type=int, default=0)
@@ -162,7 +164,9 @@ def main():
             print(path)
             print("\n".join(analyze_capture(server, clients)))
         print(f"Simulation seed={args.seed} ticks={args.ticks} nominal RTT ms={[link.rtt_ns / MS_NS for link in links]}")
-        print("\n".join(analyze_simulation(experiment(client_clocks, server_clock, links, args.ticks, args.seed))))
+        frames = experiment(client_clocks, server_clock, links, args.ticks, args.seed,
+                            mapped_client=args.client_model == "mapped")
+        print("\n".join(analyze_simulation(frames)))
     except (KeyError, OSError, ValueError) as error:
         parser.error(str(error))
 

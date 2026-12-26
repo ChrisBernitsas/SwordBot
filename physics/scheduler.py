@@ -11,9 +11,10 @@ from physics._math import Vec3, float32
 from physics.damage import Weapon
 from physics.duel import (
     AttackIntent, ClientState, Duel, DuelAction, MovementReport, Observation, OpponentView,
-    TickResult, VelocityUpdate, validate_action,
+    TickResult, VelocityUpdate, releases_use, validate_action,
 )
 from physics.timing import ClientClock, LinkTiming, TICK_NS, TickClock, client_frames
+from physics.tracking import PlayerTracker, RemoteFlags, RemoteHead, RemotePlayer, RemotePose
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,11 @@ class SwordUse:
 @dataclass(frozen=True)
 class SprintAction:
     active: bool
+
+
+@dataclass(frozen=True)
+class ArmSwing:
+    """The C0A sent by the local swing call, including clicks on air."""
 
 
 @dataclass(frozen=True)
@@ -63,13 +69,18 @@ class HurtUpdate:
 
 
 @dataclass(frozen=True)
+class RemoteHurt:
+    ticks: int
+
+
+@dataclass(frozen=True)
 class HealthUpdate:
     health: float
 
 
 Payload = Union[
-    SelectWeapon, SwordUse, SprintAction, AttackIntent, PlayerMovementPacket,
-    HurtUpdate, HealthUpdate, VelocityUpdate, OpponentView,
+    SelectWeapon, SwordUse, SprintAction, ArmSwing, AttackIntent, PlayerMovementPacket,
+    HurtUpdate, HealthUpdate, VelocityUpdate, OpponentView, RemotePose, RemoteFlags, RemoteHead, RemoteHurt,
 ]
 
 
@@ -125,6 +136,8 @@ class DuelScheduler:
         delay_ns: Optional[Callable[[Packet, int], int]] = None,
         links: Optional[Tuple[LinkTiming, LinkTiming]] = None,
         timing_seed: int = 0,
+        mapped_client: bool = True,
+        client_order: Tuple[int, int] = (0, 1),
     ):
         if len(client_clocks) != 2 or (links is not None and len(links) != 2):
             raise ValueError("expected a clock and link settings for each of the two clients")
@@ -132,13 +145,18 @@ class DuelScheduler:
             raise ValueError("choose link settings or a delay callback")
         if type(timing_seed) is not int:
             raise ValueError("timing seed must be an integer")
+        if tuple(sorted(client_order)) != (0, 1):
+            raise ValueError("expected a client ordering of (0, 1) or (1, 0)")
         self.duel = duel
+        self._client_order = client_order
+        self._mapped_client = mapped_client
         seed_rng = Random(timing_seed)
-        self._client_frames = [client_frames(clock, Random(seed_rng.getrandbits(64))) for clock in client_clocks]
+        frame_rngs = {p: Random(seed_rng.getrandbits(64)) for p in client_order}
+        self._client_frames = [client_frames(clock, frame_rngs[p]) for p, clock in enumerate(client_clocks)]
         self._next_frame = [next(frames) for frames in self._client_frames]
         self._server_rng = Random(seed_rng.getrandbits(64))
         self._link_rngs = {(player, to_server): Random(seed_rng.getrandbits(64))
-                           for player in (0, 1) for to_server in (True, False)}
+                           for player in client_order for to_server in (True, False)}
         self._links = links
         self._client_ticks = [0, 0]
         self._next_server = server_clock.phase_ns
@@ -151,6 +169,8 @@ class DuelScheduler:
         self._client_inboxes = [deque(), deque()]
         self._views = [self._server_view(player) for player in (0, 1)]
         self._sent_views = self._views.copy()
+        self._remotes = [RemotePlayer(duel.server[1 - player]) for player in (0, 1)] if mapped_client else None
+        self._trackers = [PlayerTracker(state) for state in duel.server] if mapped_client else None
         self._sent_health = [state.damage.health for state in duel.server]
         self._sent_weapons = [state.weapon for state in duel.clients]
         self._reporters = [WalkingReports(state.movement.position, (float32(state.yaw), float32(state.pitch)))
@@ -159,7 +179,8 @@ class DuelScheduler:
     def observe(self, player: int) -> Observation:
         if player not in (0, 1):
             raise ValueError("player ID must be 0 or 1")
-        return Observation(self.duel.clients[player], self._views[player])
+        other = self._views[player] if self._remotes is None else self._remotes[player].view
+        return Observation(self.duel.clients[player], other)
 
     def step_observed(self, action_for: Callable[[int, int, Observation], DuelAction]) -> ScheduledTick:
         """Give the controller only the client state and last applied opponent view."""
@@ -176,13 +197,16 @@ class DuelScheduler:
             if self._transit:
                 now = min(now, self._transit[0][0])
             self._deliver(now)
-            for player, (deadline, count) in enumerate(self._next_frame):
+            for player in self._client_order:
+                deadline, count = self._next_frame[player]
                 if now != deadline:
                     continue
                 self._apply_inbound(player, now)
                 for _ in range(count):
                     tick = self._client_ticks[player]
                     self._generate_client(player, action_for(player, tick), now)
+                    if self._remotes is not None:
+                        self._remotes[player].tick()
                     completed.append(ClientTick(player, tick, now, self.duel.clients[player]))
                     self._client_ticks[player] += 1
                 self._next_frame[player] = next(self._client_frames[player])
@@ -221,15 +245,21 @@ class DuelScheduler:
         if prior.health <= 0:
             return
         self._sync_weapon(player, prior.weapon, now)
-        intents = self.duel._prepare_input(player, action, self._views[player])
+        click = self.duel._prepare_input(player, action, self.observe(player).opponent,
+                                         mapped_client=self._mapped_client)
         current = self.duel.clients[player]
-        if prior.blocking and not current.blocking:
+        released = releases_use(action) if self._mapped_client else not current.blocking
+        if prior.blocking and released:
             self._sync_weapon(player, current.weapon, now)
             self._send(Packet(player, True, SwordUse(False)), now)
-        if intents:
-            self._sync_weapon(player, current.weapon, now)
-            for intent in intents:
-                self._send(Packet(player, True, intent), now)
+        for index in range(click.swing_calls if self._mapped_client else len(click.attempts)):
+            if self._mapped_client:
+                self._send(Packet(player, True, ArmSwing()), now)
+            if index < len(click.attempts):
+                self._sync_weapon(player, current.weapon, now)
+                self._send(Packet(player, True, AttackIntent(player, click.attempts[index])), now)
+                if self._mapped_client:
+                    self.duel._predict_client_attack(player)
         if current.blocking and not prior.blocking:
             self._sync_weapon(player, current.weapon, now)
             self._send(Packet(player, True, SwordUse(True)), now)
@@ -255,6 +285,8 @@ class DuelScheduler:
                 ordered.append(attack)
                 if attack.damage.base_knockback:
                     self._send(Packet(payload.target, False, HurtUpdate(attack.damage.target.hurt_time)), now)
+                    if self._mapped_client:
+                        self._send(Packet(payload.attacker, False, RemoteHurt(attack.damage.target.hurt_time)), now)
                 if attack.velocity is not None:
                     self._send(Packet(payload.target, False, attack.velocity), now)
             elif isinstance(payload, PlayerMovementPacket):
@@ -274,16 +306,24 @@ class DuelScheduler:
                 if isinstance(payload, SelectWeapon):
                     self.duel._select_weapon(player, payload.weapon)
                 elif isinstance(payload, SwordUse):
-                    self.duel._set_server_block(player, payload.active and state.weapon is not Weapon.EMPTY_HAND)
+                    self.duel._set_server_block(player, payload.active and state.weapon is not Weapon.EMPTY_HAND,
+                                                mapped_client=self._mapped_client)
                 elif isinstance(payload, SprintAction):
                     self.duel._server[player] = replace(state, sprinting=payload.active)
 
         result = self.duel._finish_tick(ordered)
-        for player in (0, 1):
-            view = self._server_view(player)
-            if view != self._sent_views[player]:
-                self._send(Packet(player, False, view), now)
-                self._sent_views[player] = view
+        for player in self._client_order:
+            if self._trackers is not None:
+                state = self.duel.server[player]
+                for update in self._trackers[player].tick(state):
+                    self._send(Packet(1 - player, False, update), now)
+                if state.airborne_dirty:
+                    self.duel._server[player] = replace(state, airborne_dirty=False)
+            else:
+                view = self._server_view(player)
+                if view != self._sent_views[player]:
+                    self._send(Packet(player, False, view), now)
+                    self._sent_views[player] = view
         return result
 
     def _server_view(self, player: int) -> OpponentView:
@@ -305,3 +345,11 @@ class DuelScheduler:
                 self.duel._apply_client_health(player, payload.health)
             elif isinstance(payload, OpponentView):
                 self._views[player] = payload
+            elif isinstance(payload, RemotePose):
+                self._remotes[player].apply_pose(payload)
+            elif isinstance(payload, RemoteFlags):
+                self._remotes[player].apply_flags(payload)
+            elif isinstance(payload, RemoteHead):
+                self._remotes[player].apply_head(payload)
+            elif isinstance(payload, RemoteHurt):
+                self._remotes[player].hurt(payload.ticks)

@@ -1,6 +1,6 @@
 # SwordBot research registry
 
-SwordBot is the combat research workstream of Bedwars AI. Validated components can later feed the separate Bedwars Bot repository. The curriculum starts with flat-ground sword combat and progresses through varied equipment and health, terrain and void awareness, block interactions, utilities, and tactics. Observation and skill interfaces should accommodate those later stages.
+SwordBot is the combat research workstream of Bedwars AI. Validated components can later feed the separate Bedwars Bot repository. The curriculum starts with flat-ground sword combat and progresses through varied equipment and health, terrain and void awareness, block interactions, utilities, and tactics. Observation and skill interfaces should accommodate those later stages. See the [combat roadmap](COMBAT-ROADMAP.md) for the Bedwars boundary, staged mechanics, and evaluation sequence.
 
 The original [handoff](swordbot-handoff.md) and [project notes](AGENTS.md) retain the Claude session material available in this workspace. Add new entries and local verification evidence here as we encounter them.
 
