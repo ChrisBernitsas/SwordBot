@@ -251,6 +251,19 @@ class DuelScheduler:
                     self._send(Packet(payload.target, False, HurtUpdate(attack.damage.target.hurt_time)), now)
                 if attack.velocity is not None:
                     self._send(Packet(payload.target, False, attack.velocity), now)
+            elif isinstance(payload, PlayerMovementPacket):
+                feet = state.feet if payload.feet is None else payload.feet
+                yaw, pitch = (state.yaw, state.pitch) if payload.look is None else payload.look
+                report = MovementReport(player, feet, payload.on_ground, yaw, pitch, None)
+                if not state.damage.dead:
+                    self.duel._accept_movement(report)
+                ordered.append(report)
+                # A queued report can reach onUpdateEntity after lethal damage.
+                # The final health send does not require another live travel step.
+                health = self.duel.server[player].damage.health
+                if health != self._sent_health[player]:
+                    self._send(Packet(player, False, HealthUpdate(health)), now)
+                    self._sent_health[player] = health
             elif not state.damage.dead:
                 if isinstance(payload, SelectWeapon):
                     self.duel._select_weapon(player, payload.weapon)
@@ -258,16 +271,6 @@ class DuelScheduler:
                     self.duel._set_server_block(player, payload.active and state.weapon is not Weapon.EMPTY_HAND)
                 elif isinstance(payload, SprintAction):
                     self.duel._server[player] = replace(state, sprinting=payload.active)
-                elif isinstance(payload, PlayerMovementPacket):
-                    feet = state.feet if payload.feet is None else payload.feet
-                    yaw, pitch = (state.yaw, state.pitch) if payload.look is None else payload.look
-                    report = MovementReport(player, feet, payload.on_ground, yaw, pitch, None)
-                    self.duel._accept_movement(report)
-                    ordered.append(report)
-                    health = self.duel.server[player].damage.health
-                    if health != self._sent_health[player]:
-                        self._send(Packet(player, False, HealthUpdate(health)), now)
-                        self._sent_health[player] = health
 
         result = self.duel._finish_tick(ordered)
         for player in (0, 1):

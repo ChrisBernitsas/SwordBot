@@ -16,7 +16,8 @@ from physics.duel import (
 from physics.knockback import add_sprint_knockback, encode_velocity_packet, melee_knockback
 from physics.movement import ClientMovement, FlatGround, MovementInput, apply_velocity_packet, step_movement
 
-from physics.scheduler import DuelScheduler, Stage
+from physics.scheduler import DuelScheduler, HealthUpdate, Stage
+from physics.trace_timing import timing_details
 
 
 ITEMS = {
@@ -207,21 +208,41 @@ def inspect_moves(rows, metrics, floor_height):
         raise ValueError("unterminated server movement handler in comparison window")
 
 
-def action(row, presses, opponent, block_source):
+def client_input_edges(rows):
+    """Count raw attack presses and release callbacks by their client tick."""
+    attacks = Counter()
+    use_releases = set()
+    for row in rows:
+        if row["type"] == "input" and row["binding"] == "attack" and row["down"]:
+            attacks[row["tick"]] += 1
+        elif row["type"] == "input" and row["binding"] == "use" and not row["down"]:
+            use_releases.add(row["tick"])
+    return attacks, use_releases
+
+
+def action(row, presses, opponent, block_source, *, attack_edges=None, use_released=None):
     keys = row["keys"]
     return DuelAction(
         movement=MovementInput(keys["w"], keys["s"], keys["a"], keys["d"], keys["jump"], keys["sprint"]),
-        yaw=row["me"]["headYaw"], pitch=row["me"]["pitch"], attack_presses=presses.count(opponent),
-        attack_held=keys["attack"], block=keys["use"] if block_source == "key" else row["me"]["blocking"],
+        yaw=row["me"]["headYaw"], pitch=row["me"]["pitch"], attack_presses=presses.count(opponent) if attack_edges is None else attack_edges,
+        attack_held=keys["attack"], block=row["me"]["blocking"] if block_source == "observed" else keys["use"],
+        use_released=use_released,
         weapon=weapon(row["item"]),
     )
 
 
-def replay(server, clients, after, count, floor_height, seed, block_source="key", schedule="causal"):
+def replay(server, clients, after, count, floor_height, seed, block_source="key", schedule="causal",
+           attack_source="wire"):
     ids = tuple(rows[0]["me"] for rows in clients)
     if ids[0] == ids[1]:
         raise ValueError("the two client captures must represent distinct players")
     client_ticks = tuple(index_client(rows) for rows in clients)
+    edges = tuple(client_input_edges(rows) for rows in clients)
+    if (block_source == "edge" or attack_source == "edge") and not all(r[0].get("timing") for r in clients):
+        raise ValueError("input-edge replay requires timing captures from both clients")
+    compare_health_packets = all(r[0].get("timing") for r in clients) and any(
+        row["type"] == "health_send" for row in server
+    )
     server_ticks = {}
     events = defaultdict(list)
     for row in server[1:-1]:
@@ -255,6 +276,8 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
     scheduler = DuelScheduler(duel) if schedule == "causal" else None
     metrics = Metrics()
     ordering = []
+    actual_health_packets = defaultdict(list)
+    modeled_health_packets = defaultdict(list)
     compared = 0
     attributes = {player: attack_damage(weapon(state["item"])) for player, state in baseline.items()}
     for offset in range(1, count + 1):
@@ -262,6 +285,12 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
         rows = events[tick]
         inspect_attacks(rows, metrics, attributes)
         inspect_moves(rows, metrics, floor_height)
+        health_by_player = defaultdict(list)
+        if compare_health_packets:
+            for row in rows:
+                if row["type"] == "health_send":
+                    health_by_player[row["player"]].append(row["health"])
+                    actual_health_packets[row["player"]].append(row["health"])
         actual_server = by_id(server_ticks[tick])
         attack_ids = [(r["player"], r["target"]) for r in rows if r["type"] == "attack_begin"]
         wire = [(r["target"], tuple(r["raw"])) for r in rows
@@ -277,8 +306,12 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
         observed = [ticks[anchor + offset] for anchor, ticks in zip(client_anchors, client_ticks)]
 
         def input_at(player, client_tick):
-            row, presses, _ = client_ticks[player][client_anchors[player] + client_tick + 1]
-            return action(row, presses, ids[1 - player], block_source)
+            index = client_anchors[player] + client_tick + 1
+            row, presses, _ = client_ticks[player][index]
+            attack_edges, use_releases = edges[player]
+            return action(row, presses, ids[1 - player], block_source,
+                          attack_edges=attack_edges[index] if attack_source == "edge" else None,
+                          use_released=index in use_releases if block_source == "edge" else None)
 
         if scheduler is None:
             result = duel.step(*(input_at(i, offset - 1) for i in range(2)))
@@ -310,6 +343,12 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
                                 if e.stage is Stage.APPLIED and e.packet.player == i
                                 and isinstance(e.packet.payload, VelocityUpdate))
                 metrics.compare(f"{label} client S12 receive vs modeled application per tick", received, applied)
+                if compare_health_packets:
+                    health = tuple(health_by_player[ids[i]])
+                    sent = tuple(e.packet.payload.health for e in frame.packets if e.stage is Stage.GENERATED
+                                 and e.packet.player == i and isinstance(e.packet.payload, HealthUpdate))
+                    modeled_health_packets[ids[i]].extend(sent)
+                    metrics.compare(f"{label} server S06 sends per tick", health, sent)
             metrics.compare(f"{label} capture S12 send/receive per aligned tick",
                             tuple(raw for target, raw in wire if target == ids[i]), received)
             metrics.difference(f"{label} client position (blocks)", local["me"]["pos"], client.movement.position)
@@ -327,6 +366,12 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
                 metrics.compare(f"{label} client {flag}", local["me"][flag], client_flag)
                 metrics.compare(f"{label} server {flag}", s[flag], server_flag)
                 metrics.compare(f"{label} capture client/server {flag}", local["me"][flag], s[flag])
+    if scheduler is not None and compare_health_packets:
+        for label, player in zip("AB", ids):
+            actual, predicted = actual_health_packets[player], modeled_health_packets[player]
+            metrics.compare(f"{label} ordered server S06 stream across full window", actual, predicted)
+            metrics.difference(f"{label} server S06 zero-HP send count across full window",
+                               actual.count(0.0), predicted.count(0.0))
     return metrics, ordering, compared
 
 
@@ -379,6 +424,8 @@ def timing_report(server, clients):
             yield (f"{label} timing rows (whole capture): "
                    + ", ".join(f"{kind}={counts[kind]}" for kind in
                                ("tick_start", "input", "move_send", "slot_send", "use_send", "release_send", "health_receive")))
+            yield from timing_details(label, rows, server)
+            continue
         sends = [row for row in rows if row["type"] == "attack"]
         handlers = [row for row in server if row["type"] == "attack_begin" and row["player"] == player]
         if sends and [row["target"] for row in sends] == [row["target"] for row in handlers]:
@@ -394,7 +441,8 @@ def main():
     parser.add_argument("--ticks", type=int, default=40)
     parser.add_argument("--floor-height", type=int, default=4)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--block-source", choices=("key", "observed"), default="key")
+    parser.add_argument("--block-source", choices=("key", "edge", "observed"), default="key")
+    parser.add_argument("--attack-source", choices=("wire", "edge"), default="wire")
     parser.add_argument("--packet-trajectories", action="store_true", help="replay passive client motion after each actual S12")
     parser.add_argument("--schedule", choices=("causal", "legacy"), default="causal")
     parser.add_argument("--timing", action="store_true", help="summarize capture timing without running the simulator")
@@ -429,10 +477,10 @@ def main():
             return
         if args.ticks < 1:
             raise ValueError("--ticks must be positive")
-        metrics, ordering, compared = replay(server, clients, args.after, args.ticks, args.floor_height, args.seed, args.block_source, args.schedule)
+        metrics, ordering, compared = replay(server, clients, args.after, args.ticks, args.floor_height, args.seed, args.block_source, args.schedule, args.attack_source)
     except (KeyError, ValueError, OSError) as error:
         parser.error(str(error))
-    print(f"Anchors server/A/B {tuple(args.after)}  |  seed {args.seed}  |  schedule {args.schedule}  |  block source {args.block_source}  |  open-loop ticks {compared}/{args.ticks}")
+    print(f"Anchors server/A/B {tuple(args.after)}  |  seed {args.seed}  |  schedule {args.schedule}  |  block source {args.block_source}  |  attack source {args.attack_source}  |  open-loop ticks {compared}/{args.ticks}")
     for line in metrics.report():
         print(line)
     if args.events:

@@ -28,6 +28,7 @@ class DuelAction:
     attack_held: bool = False
     block: bool = False
     weapon: Optional[Weapon] = None
+    use_released: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -284,7 +285,11 @@ class Duel:
         yaw = client.yaw if action.yaw is None else action.yaw
         pitch = client.pitch if action.pitch is None else action.pitch
         weapon = client.weapon if action.weapon is None else action.weapon
-        blocking = action.block and weapon is not Weapon.EMPTY_HAND
+        released = not action.block if action.use_released is None else action.use_released
+        continuing_use = client.blocking and weapon is client.weapon
+        blocking = weapon is not Weapon.EMPTY_HAND and (
+            not released if continuing_use else action.block
+        )
         pick = pick_player(
             ClientView(client.movement.position, yaw, pitch),
             ClientTarget(1 - player, player_bounds(opponent.feet)),
@@ -292,7 +297,7 @@ class Duel:
         )
         click = step_attack_input(
             client.miss_counter, pick, queued_presses=action.attack_presses, held=action.attack_held,
-            using_item=client.blocking and weapon is client.weapon,
+            using_item=continuing_use,
         )
         self._clients[player] = replace(client, yaw=yaw, pitch=pitch, weapon=weapon, blocking=blocking,
                                         hurt_time=max(0, client.hurt_time - 1), miss_counter=click.miss_counter)

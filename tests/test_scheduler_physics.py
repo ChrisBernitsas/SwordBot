@@ -119,6 +119,33 @@ class SchedulerTests(unittest.TestCase):
         scheduler.step(idle)
         self.assertFalse(duel.server[0].damage.blocking)
 
+    def test_held_use_sample_can_clear_before_explicit_release(self):
+        duel = Duel(player(0, weapon=Weapon.IRON_SWORD), player(2, yaw=180, weapon=Weapon.IRON_SWORD))
+        scheduler = DuelScheduler(duel)
+        scheduler.step(lambda p, t: idle(p, t) if p else DuelAction(block=True))
+        held = scheduler.step(lambda p, t: PUNCH if p else DuelAction(use_released=False))
+        self.assertEqual(held.server.attacks[0].damage.applied_damage, 4)
+        self.assertTrue(duel.clients[0].blocking)
+        self.assertFalse(any(isinstance(e.packet.payload, SwordUse) for e in held.packets))
+        released = scheduler.step(lambda p, t: idle(p, t) if p else DuelAction(use_released=True))
+        self.assertFalse(duel.server[0].damage.blocking)
+        self.assertEqual([e.packet.payload.active for e in released.packets
+                          if e.stage is Stage.PROCESSED and isinstance(e.packet.payload, SwordUse)], [False])
+
+    def test_queued_report_can_send_zero_health_after_lethal_override(self):
+        duel = Duel(player(0), player(1.5, yaw=180, health=5))
+        scheduler = DuelScheduler(duel)
+        scheduler.step(lambda p, t: idle(p, t) if p else PUNCH)
+        scheduler.step(lambda p, t: idle(p, t) if p else DuelAction(weapon=Weapon.IRON_SWORD))
+        scheduler.step(idle)
+        lethal = scheduler.step(lambda p, t: idle(p, t) if p else PUNCH)
+        self.assertIs(lethal.server.attacks[0].damage.kind, HitKind.ADDITIONAL)
+        self.assertEqual(lethal.server.outcome.winner, 0)
+        self.assertEqual([r.player for r in lethal.server.reports], [0, 1])
+        self.assertEqual([e.packet.payload.health for e in lethal.packets
+                          if e.stage is Stage.GENERATED and isinstance(e.packet.payload, HealthUpdate)], [0])
+        self.assertFalse(any(isinstance(e.packet.payload, VelocityUpdate) for e in lethal.packets))
+
     def test_c03_partial_fields_and_periodic_position(self):
         reporter = WalkingReports((0, 4, 0), (0, 0))
         small = MovementReport(0, (0.029, 4, 0), True, 0, 0, None)

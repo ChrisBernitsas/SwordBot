@@ -2,7 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from physics.validate_duel import Metrics, action, inspect_attacks, inspect_moves, packet_trajectories, read_trace, replay
+from physics.trace_timing import packet_alignment, packet_pairs
+from physics.validate_duel import Metrics, action, client_input_edges, inspect_attacks, inspect_moves, packet_trajectories, read_trace, replay
 
 
 KEYS = dict(w=False, s=False, a=False, d=False, jump=False, sprint=False, attack=False, use=False)
@@ -69,6 +70,27 @@ class DuelReplayTests(unittest.TestCase):
         row = dict(keys=KEYS, item=267, me=dict(headYaw=0, pitch=0, blocking=True))
         self.assertFalse(action(row, (), 17, "key").block)
         self.assertTrue(action(row, (), 17, "observed").block)
+
+    def test_exact_packet_segment_uses_distinct_fields_to_anchor_repeated_reports(self):
+        self.assertIsNone(packet_alignment(["move"], ["move", "move"]))
+        self.assertIsNone(packet_alignment(["move", "slot"], ["slot", "move"]))
+        local = [{"type": "start", "me": 11}, {"type": "move_send", "ground": True, "reported_pos": [0, 4, 2]},
+                 {"type": "slot_send", "slot": 3}]
+        actual = [{"type": "move_begin", "player": 11, "ground": True},
+                  {"type": "move_begin", "player": 11, "ground": True, "reported_pos": [0, 4, 2]},
+                  {"type": "slot_begin", "player": 11, "slot": 3}]
+        self.assertEqual(packet_pairs(local, actual, outbound=True),
+                         (("move", local[1], actual[1]), ("slot", local[2], actual[2])))
+
+    def test_raw_press_proxy_counts_a_press_without_an_outgoing_attack(self):
+        rows = [{"type": "input", "tick": 7, "binding": "attack", "down": True},
+                {"type": "input", "tick": 8, "binding": "attack", "down": False},
+                {"type": "input", "tick": 8, "binding": "use", "down": False}]
+        attacks, releases = client_input_edges(rows)
+        row = dict(keys=KEYS, item=267, me=dict(headYaw=0, pitch=0, blocking=True))
+        self.assertEqual(action(row, (), 17, "key", attack_edges=attacks[7]).attack_presses, 1)
+        self.assertEqual(attacks[8], 0)
+        self.assertEqual(releases, {8})
 
     def test_packet_probe_stops_when_movement_input_begins(self):
         rows = client(11, 0)

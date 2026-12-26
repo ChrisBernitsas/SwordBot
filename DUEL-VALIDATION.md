@@ -34,7 +34,7 @@ python3 -B -m physics.validate_duel recordings/duel.XXXXXXXX/server.jsonl path/t
   --after SERVER_TICK A_TICK B_TICK --ticks 40 --floor-height 4 --seed 0 --events
 ```
 
-Replace the three tick arguments with the settled end-of-tick snapshots immediately preceding the trial. Start outside resistance with both players grounded and neither sprinting. Prefer a nonblocking baseline. An active block is supported when both streams agree at the anchor. Keep the paths, anchors, duration, seed and any plausible one-tick alignment alternatives with the results. Local keys and aim come from client tick snapshots. Attack press counts come from outgoing player attacks, so missed and suppressed clicks are absent from the input reconstruction. Input sampling and uncertain cross-stream alignment can contribute to errors.
+Replace the three tick arguments with the settled end-of-tick snapshots immediately preceding the trial. Start outside resistance with both players grounded and neither sprinting. Prefer a nonblocking baseline. An active block is supported when both streams agree at the anchor. Keep the paths, anchors, duration, seed and any plausible one-tick alignment alternatives with the results. Local keys and aim come from client tick snapshots. By default, attack press counts come from outgoing player attacks. For timing captures, `--attack-source edge --block-source edge` tests raw attack presses and explicit use-up callbacks. Unreported use-up callbacks can leave predicted block active. Input sampling and uncertain cross-stream alignment can contribute to errors.
 
 The free-running replay initializes once. It reports RMS, maximum and final position, motion and health errors, state mismatches, and differences in ordered attack IDs and S12 vectors. It does not reset predictions to later observations. Early model termination reduces the number of ticks compared. Server order comes from the trace. Packet send and receive can fall on different sides of an aligned tick boundary.
 
@@ -56,6 +56,8 @@ Snapshots include server position, motion, orientation, sprint, blocking, fall d
 The pinned server booted and shut down cleanly with the agent in a disposable loopback world. JVM verification and disassembly checked the injected hook sites. Both recorder JARs built. Regression tests exercise capture integrity, ordered damage and velocity, motion comparisons, and prediction across an intentionally perturbed observation. See [DUEL-VALIDATION-RESULTS.md](DUEL-VALIDATION-RESULTS.md) for the first live two-player measurements and reproduction commands.
 
 ## Targeted timing follow-up
+
+The completed run and before/after results are in [DUEL-TIMING-RESULTS.md](DUEL-TIMING-RESULTS.md).
 
 Use the rebuilt `out/recorder-only.jar` in Lunar and OneClient. Start the existing server with `bash server.sh --duel-trace`, join using the literal address `localhost`, use the two-block setup above, and start both recordings with **J**. The extra timing rows are enabled on `localhost` or `127.0.0.1`, with an optional port.
 
