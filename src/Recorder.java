@@ -21,6 +21,7 @@ import net.minecraft.client.network.NetworkPlayerInfo;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.settings.GameSettings;
 import net.minecraft.client.settings.KeyBinding;
+import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -40,7 +41,10 @@ import net.minecraft.network.play.server.S18PacketEntityTeleport;
 import net.minecraft.network.play.server.S19PacketEntityHeadLook;
 import net.minecraft.network.play.server.S19PacketEntityStatus;
 import net.minecraft.network.play.server.S27PacketExplosion;
+import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.ChatComponentText;
+import net.minecraft.util.MovingObjectPosition;
+import net.minecraft.util.Vec3;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.client.registry.ClientRegistry;
 import net.minecraftforge.fml.common.Mod;
@@ -96,7 +100,53 @@ public class Recorder {
 
     private void recordInputEdge(String binding, boolean down, String device) {
         events.add("input", ",\"tick\":" + tick + ",\"binding\":\"" + binding + "\""
-                + ",\"down\":" + down + ",\"device\":\"" + device + "\"");
+                + ",\"down\":" + down + ",\"device\":\"" + device + "\""
+                + (down && "attack".equals(binding) ? targetingSnapshot(true) : ""));
+    }
+
+    /** Samples the cached result at the input callback without refreshing the pick. */
+    private String targetingSnapshot(boolean includePick) {
+        Entity viewer = mc.getRenderViewEntity();
+        if (viewer == null || mc.theWorld == null) return "";
+        Vec3 eye = viewer.getPositionEyes(1.0F);
+        StringBuilder fields = new StringBuilder(",\"aim\":{\"viewer\":").append(viewer.getEntityId())
+                .append(",\"eye\":").append(exactVector(eye))
+                .append(",\"yaw\":").append(viewer.rotationYaw)
+                .append(",\"headYaw\":").append(viewer.getRotationYawHead())
+                .append(",\"pitch\":").append(viewer.rotationPitch)
+                .append(",\"focus\":").append(mc.inGameHasFocus)
+                .append(",\"gui\":").append(mc.currentScreen != null)
+                .append(",\"players\":[");
+        boolean first = true;
+        for (EntityPlayer player : mc.theWorld.playerEntities) {
+            if (player == viewer || viewer.getDistanceSqToEntity(player) > 64.0) continue;
+            AxisAlignedBB bounds = player.getEntityBoundingBox();
+            if (!first) fields.append(',');
+            first = false;
+            fields.append("{\"id\":").append(player.getEntityId())
+                    .append(",\"box\":[[").append(bounds.minX).append(',').append(bounds.minY).append(',')
+                    .append(bounds.minZ).append("],[").append(bounds.maxX).append(',').append(bounds.maxY)
+                    .append(',').append(bounds.maxZ).append("]],\"pickable\":")
+                    .append(player.canBeCollidedWith() && !player.isSpectator()).append('}');
+        }
+        fields.append(']');
+        if (includePick) {
+            MovingObjectPosition pick = mc.objectMouseOver;
+            fields.append(",\"cached\":");
+            if (pick == null) {
+                fields.append("null");
+            } else {
+                fields.append("{\"kind\":\"").append(pick.typeOfHit).append('\"');
+                if (pick.entityHit != null) fields.append(",\"id\":").append(pick.entityHit.getEntityId());
+                if (pick.hitVec != null) fields.append(",\"point\":").append(exactVector(pick.hitVec));
+                fields.append('}');
+            }
+        }
+        return fields.append('}').toString();
+    }
+
+    private static String exactVector(Vec3 vector) {
+        return "[" + vector.xCoord + "," + vector.yCoord + "," + vector.zCoord + "]";
     }
 
     @SubscribeEvent
@@ -110,7 +160,7 @@ public class Recorder {
         if (event.phase == TickEvent.Phase.START) {
             events.add("tick_start", ",\"tick\":" + tick
                     + ",\"use\":" + mc.gameSettings.keyBindUseItem.isKeyDown()
-                    + ",\"blocking\":" + mc.thePlayer.isBlocking());
+                    + ",\"blocking\":" + mc.thePlayer.isBlocking() + targetingSnapshot(false));
             return;
         }
         try {
@@ -137,7 +187,7 @@ public class Recorder {
             String server = mc.getCurrentServerData() == null ? "singleplayer" : mc.getCurrentServerData().serverIP;
             timing = server.matches("(?i)(localhost|127[.]0[.]0[.]1)(:[0-9]+)?");
             events.add("start", ",\"schema\":2,\"me\":" + playerId + ",\"server\":" + new JsonPrimitive(server)
-                    + (timing ? ",\"timing\":true" : ""));
+                    + (timing ? ",\"timing\":true,\"aim_samples\":true" : ""));
             channel.pipeline().addBefore("packet_handler", HANDLER, new Tap(events, timing));
             say("Recording to " + file.getName());
         } catch (Exception e) {

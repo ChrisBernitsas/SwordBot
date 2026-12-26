@@ -175,3 +175,50 @@ Use only the rebuilt passive `out/recorder-only.jar` in the two clients. Start `
 1. **Sprint clear versus restart.** At a safe distance, start sprinting straight toward the stationary partner and land one bare-hand hit with forward and sprint held through the click. Reset after health and resistance settle. Repeat but release forward at the click and leave sprint held. Compare attacker C0A, C02, C0B, displacement, and server pre/post sprint. This distinguishes immediate restart from a stop visible on the wire.
 2. **Rejected sprint attack.** Use a stationary lit target and a close start. Land an initial walking punch, follow the target, then sprint and attempt a second bare-hand click before ten server ticks have elapsed. Repeat a few short attempts and wait at least two seconds between trials. Retain a trial only as the claimed rejection case if the server logged C02 with sprint true and rejected equal damage above resistance 10. Preserve misses and other trials as separate evidence. This tests whether the locally predicted slowdown persists when the server explicitly rejects the C02.
 3. **Pose, head yaw and arrival.** Keep the observer stationary facing the partner. The partner walks straight, stops, makes one small turn and then one clear quarter-turn, jumps once and lands. Leave two seconds of idle time between actions. Repeat with the views swapped. Compare the observer's signed `track_relative`, `track_absolute` and `track_head` rows with client START/END pose and the server trace. This tests on-ground transitions, threshold and head/body timing, and whether pose interpolation was restarted by packets arriving before a client tick. Recorder hooks have build coverage. Their behavior on both live profiles is pending.
+
+## Live turn-and-click validation, trial 1
+
+The full session is preserved under `recordings/duel.YhZNAdBO/`. Both schema 2 client traces ended manually and the schema 1 server trace ended with shutdown. All three parse with contiguous sequences, monotonic elapsed time and no capture errors. The SHA-256 hashes in Lunar, OneClient and server order are `8b0f8777e03af9264f14a8baa87f20c6a41016f56a730e0b3deb1ad4d48453b3`, `19f79e234c8197637e433c3f9755bf660839ac139be2f394442a1df3114ed910` and `648d07d578fd803cdcacab8ef5220f2a2be6ea8a78abfbe1ee66268604755357`. Lunar was ID 1 and clicked OneClient, ID 0. Both clients captured aim at START. Only Lunar attacked, so the OneClient attack-down cache path was unexercised.
+
+All 21 attack presses were in distinct client ticks and each preceded one C0A within the same START/END pair. The 19 cached ENTITY picks also produced C02s, each after the swing. Both cached MISSes swung without C02. Target IDs and the enclosing FIFO movement/attack stream match the server. All 19 handlers applied one point of damage and emitted one S12. Resistance was zero before each. OneClient received all 19 velocity vectors verbatim and the health sequence 19 through 1. C02 tap to handler wall time was 19–28 ms (median 23), including queueing. Seventeen attack handlers preceded both movement handlers in their server tick and two fell between them. The mapped damage/knockback diagnostic reproduced all 19 outcomes and wire vectors exactly.
+
+The aim age is the time from the first START sample showing the latest body-yaw or pitch change above 0.01° to the attack-down callback. It measures sampling age, not physical mouse-to-click latency. The first 13 attempts used the same two-block marks. For attempts 14–21, Lunar translated 1.93–2.19 blocks between clicks to follow the target, although both poses were settled for the five preceding client ticks and at the click. Keep them as repositioned controls, outside the fixed-position comparison.
+
+| # | Lunar tick | Aim age (ms) | Body / head yaw (°) | Pitch (°) | Classification | Cached pick / server tick |
+| ---: | ---: | ---: | ---: | ---: | --- | --- |
+| 1 | 582 | 3900 | −1.04 / −1.04 | 14.44 | Settled baseline | Hit / 789 |
+| 2 | 807 | 1448 | −22.79 / −22.79 | 1.74 | Settled off target | Miss |
+| 3 | 2474 | <1 | −4.18 / −6.26 | 2.78 | Turn and click, same sampled tick | Hit / 2681 |
+| 4 | 2952 | <1 | 7.83 / 18.10 | 0.35 | Same tick, head ray misses | Hit / 3159 |
+| 5 | 3158 | <1 | −0.17 / −5.74 | 8.70 | Same tick | Hit / 3365 |
+| 6 | 3315 | <1 | −4.70 / 20.53 | 10.27 | Same tick, head ray misses | Hit / 3522 |
+| 7 | 3424 | <1 | −6.96 / −17.92 | 9.05 | Same tick, head ray misses | Hit / 3631 |
+| 8 | 3509 | 47 | 26.45 / 26.45 | 11.31 | Turn on prior tick, still off target | Miss |
+| 9 | 3540 | <1 | 9.05 / 15.49 | 10.61 | Same tick, head ray misses | Hit / 3747 |
+| 10 | 3623 | <1 | 1.04 / 0.52 | 10.27 | Same tick, small finishing turn | Hit / 3830 |
+| 11 | 3688 | <1 | −12.70 / −11.66 | 8.18 | Same tick, 0.038 block from lateral edge | Hit / 3895 |
+| 12 | 4756 | 1051 | −0.17 / −0.17 | 11.48 | Settled delayed control | Hit / 4963 |
+| 13 | 4950 | <1 | −9.05 / 10.79 | 12.18 | Same tick | Hit / 5157 |
+| 14 | 5042 | 952 | 0.52 / 0.52 | 9.22 | Repositioned | Hit / 5249 |
+| 15 | 5161 | 898 | −2.09 / −2.09 | 9.92 | Repositioned | Hit / 5368 |
+| 16 | 5228 | 699 | −6.79 / −6.79 | 13.40 | Repositioned | Hit / 5435 |
+| 17 | 5294 | 50 | 1.91 / 1.91 | 14.27 | Repositioned, turn on prior tick | Hit / 5501 |
+| 18 | 5356 | 800 | 4.70 / 4.70 | 12.01 | Repositioned | Hit / 5563 |
+| 19 | 5409 | 500 | −0.52 / −0.52 | 15.66 | Repositioned | Hit / 5616 |
+| 20 | 5465 | 451 | 8.53 / 8.53 | 13.05 | Repositioned | Hit / 5672 |
+| 21 | 5520 | 297 | −6.26 / −6.26 | 20.18 | Repositioned | Hit / 5727 |
+
+### What the targeting comparison establishes
+
+- At every press, START and callback eye, angles and target box agreed. With these same inputs, the mapped head-yaw ray agrees with 17/21 cached pick kinds. Using current body yaw agrees with 21/21 with the same geometry and pitch. The four disagreements (4, 6, 7, 9) all occurred at fixed positions during a turn, with the server still holding the previous body yaw. The capture shows that Lunar used a body-aligned ray in these attempts. The standalone mapped `EntityPlayerSP.getLook(1.0f)` check with distinct yaws confirms head yaw in the authorized reference.
+- For ENTITY picks, substituting body yaw into the mapped 65,536-entry direction table leaves up to .003049 block of intercept error. A diagnostic alternative using a 4,096-entry sine table reduces all 19 intercept errors below 4e−8 blocks. This is evidence for a fast-math-style ray in this Lunar configuration. It does not identify the responsible client code or setting. Reproduce it with the sampled eye and recorded AABB expanded by Java float 0.1, the same float32 yaw and pitch arguments as `physics.targeting.look_vector`, and sine/cosine lookup indices truncated toward zero after float32 scaling by `4096/(2π)`, adding 1024 before truncation for cosine. Intersect the resulting 4.5-block segment with the box. The 4,096-entry model is a same-input diagnostic, not a simulator setting or an input to prediction.
+- The cached hit distances were 1.137–1.657 blocks. Attempt 11 gives one lateral-edge hit, with the cached intercept .038 block inside the expanded X face. There is no reach-boundary bracket. The newest server END before each click gave the same 21 pick kinds as the corresponding visible box when using the same body ray. At the 19 handler landmarks the visible target center and authoritative center differed by at most .02925 block. This stationary-at-click dataset does not exercise a delayed view changing a decision.
+- This capture shows a Lunar-to-mapped targeting difference. It leaves exact internal cache refresh timing, reproducibility on OneClient, a centered hit after a one-tick turn, multiple attack downs in one tick, and server rejection within this targeting experiment open. Keep the mapped default. Use the fixed-boundary and moved-target follow-ups before deciding whether an explicit client profile is useful and before making the final proof-of-learning readiness assessment.
+
+Reproduce packet alignment and authoritative comparisons locally:
+
+```sh
+p=recordings/duel.YhZNAdBO
+python3 -B -m physics.validate_duel "$p/server.jsonl" "$p/lunar-main.jsonl" "$p/oneclient-alt.jsonl" --timing
+bash tests/reference/run-client-fidelity.sh "$MINECRAFT_189_CLASSPATH"
+```

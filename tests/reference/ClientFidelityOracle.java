@@ -22,6 +22,7 @@ import net.minecraft.profiler.Profiler;
 import net.minecraft.scoreboard.Scoreboard;
 import net.minecraft.stats.StatFileWriter;
 import net.minecraft.util.BlockPos;
+import net.minecraft.util.Vec3;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldProviderSurface;
 import net.minecraft.world.WorldSettings;
@@ -92,6 +93,14 @@ public final class ClientFidelityOracle {
         ClientConnection connection = new ClientConnection(mc);
         EntityPlayerSP client = new EntityPlayerSP(mc, world, connection, new StatFileWriter());
         mc.thePlayer = connection.attacker = client;
+        client.rotationYaw = 90;
+        client.rotationYawHead = 0;
+        client.rotationPitch = 0;
+        Vec3 look = client.getLook(1.0f);
+        if (Math.abs(look.xCoord) > 0.001 || Math.abs(look.zCoord - 1.0) > 0.001) {
+            throw new AssertionError("Mapped local player pick ray did not use head yaw: " + look);
+        }
+        client.rotationYaw = 0;
         PlayerControllerMP controller = new PlayerControllerMP(mc, connection);
         EntityOtherPlayerMP remote = new EntityOtherPlayerMP(world, profile(2));
         remote.setPosition(0, 4, 2);
