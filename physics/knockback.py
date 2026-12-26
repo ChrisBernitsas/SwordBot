@@ -1,10 +1,10 @@
 """Vanilla Java Edition 1.8.9 knockback for a fresh, successful player hit."""
 
 import math
-import struct
 from typing import Optional, Tuple
 
-Vec3 = Tuple[float, float, float]
+from physics._math import Vec3, float32, sin_cos, travel_radians
+
 WireVelocity = Tuple[int, int, int]
 
 _PACKET_SCALE = 8000
@@ -12,23 +12,7 @@ _PACKET_LIMIT = 3.9
 _MIN_SEPARATION_SQUARED = 1e-4
 
 
-def _float32(value: float) -> float:
-    return struct.unpack(">f", struct.pack(">f", value))[0]
-
-
-_BASE_STRENGTH = _float32(0.4)
-
-
-def _yaw_direction(yaw_degrees: float) -> Tuple[float, float]:
-    # MathHelper samples a 65,536-entry sine table with Java float indices.
-    radians = _float32(_float32(_float32(yaw_degrees) * _float32(math.pi)) / 180.0)
-    index = _float32(radians * _float32(10430.378))
-    sine = int(index) & 65535
-    cosine = int(_float32(index + 16384.0)) & 65535
-    return (
-        -_float32(math.sin(sine * math.pi * 2.0 / 65536.0)),
-        _float32(math.sin(cosine * math.pi * 2.0 / 65536.0)),
-    )
+_BASE_STRENGTH = float32(0.4)
 
 
 def melee_knockback(
@@ -57,17 +41,17 @@ def melee_knockback(
         if distance_squared == 0.0:
             raise ValueError("overlap direction must have nonzero length")
 
-    distance = _float32(math.sqrt(distance_squared))
+    distance = float32(math.sqrt(distance_squared))
     vx, vy, vz = target_velocity
     vx = vx / 2.0 + dx / distance * _BASE_STRENGTH
     vy = min(vy / 2.0 + _BASE_STRENGTH, _BASE_STRENGTH)
     vz = vz / 2.0 + dz / distance * _BASE_STRENGTH
 
     if sprinting:
-        facing_x, facing_z = _yaw_direction(attacker_yaw)
-        vx += facing_x * 0.5
+        sine, cosine = sin_cos(travel_radians(attacker_yaw))
+        vx -= sine * 0.5
         vy += 0.1
-        vz += facing_z * 0.5
+        vz += cosine * 0.5
 
     return vx, vy, vz
 
