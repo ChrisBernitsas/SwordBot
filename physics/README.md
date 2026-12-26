@@ -175,3 +175,35 @@ In the [ten-hit normal batch](../KNOCKBACK-EXPERIMENT.md#ten-hit-normal-punch-ba
 Horizontal magnitudes and Euclidean X/Z errors are in blocks/tick. All scenarios preserve the observed packet Y of `0.36075`. With zero horizontal residual motion, the X/Z errors were 0.089605, 0.084972 and 0.182769. Collision is a plausible contributor to the extra speed on hits 5 and 8, with substantial direction residuals. For hit 10, matching the wire vector with the final observed geometry would require about 0.365 blocks/tick of sideways pre-hit motion. The tested schedules leave that directional discrepancy unresolved. At this separation, differences between the interpolated client pose and the server pose can also change the inferred direction sharply.
 
 To verify causation, capture a no-attack close pass and paired normal punches inside and outside the push region, with comparable equipment and no sprinting. On the controlled localhost server, log both positions and motions around each push scan and attack, in processing order, and compare them to the target-client recording. No new live test was started.
+
+## Deterministic flat-ground duel
+
+`physics/duel.py` composes the existing components. Create a `Duel` with two independent `PlayerSetup` values. Each specifies initial feet position, velocity, ground state, orientation, weapon and damage state, including armor, health and any preexisting resistance. You can seed server motion separately from local motion. Provide a seed for reproducible melee directions when the horizontal overlap rule is triggered. The duel uses a uniform unit direction in this case, with one random draw per qualifying fresh hit. Vanilla's overlap sampler has a different distribution.
+
+```python
+from physics.duel import Duel, DuelAction, PlayerSetup
+from physics.movement import ClientMovement
+
+first = PlayerSetup(ClientMovement((0, 4, 0), (0, -0.0784, 0), True))
+second = PlayerSetup(ClientMovement((0, 4, 2), (0, -0.0784, 0), True), yaw=180)
+duel = Duel(first, second, seed=7)
+tick = duel.step(DuelAction(attack_presses=1))
+packet = tick.attacks[0].velocity
+target = duel.observe(1)
+```
+
+Actions supply movement keys, optional absolute aim, queued attack presses, held attack, sword use and optional selection of an unenchanted weapon. Armor is an initial total armor value. Weapon selection models the selected item directly without inventory or durability. `observe(player)` exposes local state and the immediately replicated visible opponent state. `duel.server` provides diagnostic server snapshots, including fall distance, residual motion and exact hurt resistance. A velocity update records the signed S12 wire components. The local client consumes those components before travel.
+
+### Processing order
+
+1. Prepare both clients' input from the current positions and supplied aim. Client picking uses the previous reported opponent position and one cached pick for the tick. Decrement each server resistance counter once and each client's animation timer once. Prepare both players' weapon and block changes before attack delivery. An already active block consumes this tick's queued attacks even on release, unless the player changed weapons. Active sword use scales movement input by `0.2F`, stops local sprint, and still allows jumping.
+2. Deliver attack intents in player-ID order, with each player's queued attempts in their original order. Server admission uses the feet positions already reported, and sprint, yaw and fall state already processed by the server. The arena has unobstructed player-to-player visibility. Resolve each attempt against the latest health and resistance. An accepted sprint hit consumes server sprint and scales the attacker's horizontal server motion. Base and sprint-only knockback are calculated from the target's saved pre-hit server motion. A lethal hit prevents a later attempt by that player during the same tick. This is the duel's tie-breaking rule.
+3. Deliver accepted health changes, hurt animation refreshes on fresh hits, and velocity assignments to clients in attack order. Server motion stays at its saved target value after the velocity send. Both clients then travel from their own state and generate movement reports. Sprint changes are sent when the client flag transitions, so an accepted sprint attack may clear the server flag while the client is still sprinting.
+4. Handle movement reports in ID order. The server advances its own motion through a neutral-input shadow step, using the reported lift from the ground as a jump cue and never copying the client's velocity. It accepts the reported position, orientation and ground state, updates fall distance, then runs a server push scan against the neighbor's latest server state. Collision motion remains server-side. The next attack can consume that residual motion.
+5. Return ordered attack resolutions and movement reports. Death reports the surviving player as winner. Reaching `DuelConfig.max_ticks` without a death is a timeout draw regardless of remaining health. Death takes precedence on the final tick. Further steps on a finished duel raise an error.
+
+### Verification and limits
+
+The 12 integrated regression tests cover simultaneous attacks, lethal ordering, repeated presses within a tick and across the resistance boundary, stronger follow-ups, sprint-only and fresh sprint knockback, quantized packet application, jumps and falling criticals, sword blocking and armor, collision, misses and reproducible outcomes. `bash test.sh` passes all 55 physics tests and the existing bot and recorder checks. The 21 existing trajectory replays still agree on all 377 grounded flags. Those recordings exercise passive movement after a real velocity packet. They do not validate the integrated scheduling or the shadow server motion.
+
+This zero-latency schedule is explicit and deterministic. Vanilla processes actual packets as they arrive and can run a living update during movement handling before final acceptance of the packet's position. The duel accepts its trusted reports directly and uses the shadow step as an approximation of server motion. Client picks use supplied aim, and the schedule groups equipment and block changes before attacks. Exact server scheduling, render interpolation, synchronized item-use timing and active movement still need controlled localhost observations. The typed attack intents, movement reports and velocity updates mark the boundaries where delayed delivery can be added later.

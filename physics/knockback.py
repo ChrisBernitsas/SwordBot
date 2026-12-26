@@ -1,7 +1,7 @@
 """Vanilla Java Edition 1.8.9 player melee knockback."""
 
 import math
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple, Union
 
 from physics._math import Vec3, float32, sin_cos, travel_radians
 
@@ -22,13 +22,13 @@ def melee_knockback(
     *,
     attacker_yaw: float = 0.0,
     sprinting: bool = False,
-    overlap_direction: Optional[Tuple[float, float]] = None,
+    overlap_direction: Optional[Union[Tuple[float, float], Callable[[], Tuple[float, float]]]] = None,
 ) -> Vec3:
     """Return target velocity at the server's packet-send point, before encoding.
 
     Inputs are server state at hit time, in blocks, blocks/tick and degrees.
     The hit must qualify for base knockback. The caller supplies the resolved
-    outward X/Z direction when vanilla would sample a near-overlap direction.
+    outward X/Z direction or a lazy sampler for near-overlapping players.
     """
     dx = target_position[0] - attacker_position[0]
     dz = target_position[2] - attacker_position[2]
@@ -36,7 +36,7 @@ def melee_knockback(
     if distance_squared < _MIN_SEPARATION_SQUARED:
         if overlap_direction is None:
             raise ValueError("near-overlapping players require an outward X/Z direction")
-        dx, dz = overlap_direction
+        dx, dz = overlap_direction() if callable(overlap_direction) else overlap_direction
         distance_squared = dx * dx + dz * dz
         if distance_squared == 0.0:
             raise ValueError("overlap direction must have nonzero length")

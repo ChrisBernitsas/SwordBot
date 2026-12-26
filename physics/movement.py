@@ -2,7 +2,7 @@
 
 import math
 from dataclasses import dataclass, replace
-from typing import Protocol, Tuple
+from typing import Optional, Protocol, Tuple
 
 from physics._math import Vec3, float32, sin_cos, travel_radians
 from physics.knockback import WireVelocity, decode_velocity_packet
@@ -99,12 +99,20 @@ def step_movement(
     *,
     yaw: float,
     tuning: MovementTuning = MovementTuning(),
+    using_item: bool = False,
+    sprint_override: Optional[bool] = None,
 ) -> ClientMovement:
-    """Advance through input, jump, acceleration, collision, then gravity and drag."""
+    """Advance through input, jump, acceleration, collision, then gravity and drag.
+
+    Active item use slows the client axes and prevents local sprint. An explicit
+    sprint override lets the server shadow step use its authoritative sprint flag.
+    """
     forward = int(controls.forward) - int(controls.back)
     strafe = int(controls.left) - int(controls.right)
     sprint_ticks = max(0, state.sprint_ticks - 1)
-    if forward < 1 or state.horizontal_collision:
+    if sprint_override is not None:
+        sprint_ticks = 1 if sprint_override else 0
+    elif forward < 1 or state.horizontal_collision or using_item:
         sprint_ticks = 0
     elif controls.sprint and sprint_ticks == 0:
         sprint_ticks = 600
@@ -134,8 +142,9 @@ def step_movement(
         air = float32(tuning.air_acceleration)
         speed = float32(air + air * 0.3) if state.sprinting else air
 
-    ax, az = _travel_acceleration(float32(strafe * float32(0.98)),
-                                  float32(forward * float32(0.98)), speed, yaw)
+    input_scale = float32(0.2) if using_item else 1.0
+    ax, az = _travel_acceleration(float32(strafe * input_scale * float32(0.98)),
+                                  float32(forward * input_scale * float32(0.98)), speed, yaw)
     vx += ax
     vz += az
     moved = world.move(state.position, (vx, vy, vz))
