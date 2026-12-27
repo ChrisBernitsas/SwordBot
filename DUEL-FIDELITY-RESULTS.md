@@ -304,3 +304,11 @@ SHA-256, Lunar / OneClient / server: `a614ee23b0ed39af23a3f715bf3229627b717c5c74
 p=recordings/duel.eTnbP8fR
 python3 -B -m physics.validate_duel "$p/server.jsonl" "$p/lunar-main.jsonl" "$p/oneclient-alt.jsonl" --timing
 ```
+
+## Automated click-burst validation setup
+
+The [macOS runner](DUEL-VALIDATION.md#trial-4-click-bursts) automates the server console, positioning, healing, J recorder control and timed Quartz button presses. The attack payload comes from the client after normal input handling. The analyzer reports requested and posted intervals, the observed LWJGL callback gap and tick assignment, cache and focus, C0A/C02 order, and authoritative disposition. The harness is separate from the game mod and gates on its own `127.0.0.1:25565` server, two local client connections and one selected foreground process.
+
+Verified locally: the Quartz helper builds, the diagnostic server binds to loopback and shuts down cleanly, and the mapped renderer and click-dispatch fixture pass. The analyzer cross-checks the manual stationary-boundary capture (four accepted attacks, five MISS swings including staging, one focus-change ENTITY callback with no swing) and the OneClient flick capture (30 accepted attacks and three MISS swings). Every press in those two manual captures was in a distinct client tick. Synthetic regressions verify tick classification, socket checks and same-tick accepted/rejected packet accounting.
+
+Live Quartz click-burst data are pending. The posting preflight reported missing macOS permission in the agent process, and neither client was connected to localhost at the time of the check. The pending session requires Terminal posting permission and both local account connections. The mapped fixture and manual controls support the bounded single-tap offline proof of learning, after separate authorization. They leave native same-tick burst behavior and synthetic-input delivery on this machine open.
