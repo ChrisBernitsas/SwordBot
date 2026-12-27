@@ -137,3 +137,6 @@ The run manifest, checkpoint weights, progress log and five held-out
 result files are preserved locally under `out/rl-pilot/`. The held-out
 Medium replay of one mirrored pair matched after loading each saved
 checkpoint.
+
+The [follow-up diagnostics](RL-PILOT-DIAGNOSTICS.md) explain the unchanged
+greedy outcomes and report the sampled policies and staged learning tests.

@@ -118,7 +118,7 @@ def scenario(seed, flipped, max_rtt_ms, targeting):
 
 
 def play(seed, flipped, opponent_level, learner_factory, *, max_rtt_ms=75, targeting=TargetingYaw.BODY,
-         on_reward=None, shaping=0.0, check_budget=lambda: None):
+         on_reward=None, shaping=0.0, check_budget=lambda: None, reward_components=None):
     scheduler, aim_seeds, rtt_ms = scenario(seed, flipped, max_rtt_ms, targeting)
     learner = int(flipped)
     controller = learner_factory(aim_seeds[0])
@@ -157,6 +157,10 @@ def play(seed, flipped, opponent_level, learner_factory, *, max_rtt_ms=75, targe
         score = .5 if not outcome or outcome.winner is None else float(outcome.winner == learner)
         if on_reward is not None:
             terminal = 0.0 if not outcome else (-.1 if outcome.winner is None else 2 * score - 1)
+            positive = shaping * (dealt - previous_dealt) / 20
+            negative = -shaping * (received - previous_received) / 20
+            if reward_components is not None:
+                reward_components(terminal, positive, negative)
             on_reward(terminal + shaping * ((dealt - previous_dealt) - (received - previous_received)) / 20)
         if outcome:
             return Match(frame.server.tick, score, outcome.winner is None, dealt, received,

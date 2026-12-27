@@ -31,15 +31,17 @@ SHAPING = .30
 
 
 class Policy(nn.Module):
-    def __init__(self):
+    def __init__(self, features=FEATURES, heads=HEADS, *, scripted_prior=True):
         super().__init__()
-        self.encoder = nn.Sequential(nn.Linear(FEATURES, WIDTH), nn.Tanh())
+        self.heads = heads
+        self.encoder = nn.Sequential(nn.Linear(features, WIDTH), nn.Tanh())
         self.memory = nn.GRU(WIDTH, WIDTH, batch_first=True)
-        self.logits = nn.Linear(WIDTH, sum(HEADS))
+        self.logits = nn.Linear(WIDTH, sum(heads))
         self.value = nn.Linear(WIDTH, 1)
-        with torch.no_grad():
-            self.logits.weight.zero_()
-            self.logits.bias.copy_(torch.tensor([1.4, 0., 0., 1.4, 0., 0., 0., 1.4, 0., 0.]))
+        if scripted_prior:
+            with torch.no_grad():
+                self.logits.weight.zero_()
+                self.logits.bias.copy_(torch.tensor([1.4, 0., 0., 1.4, 0., 0., 0., 1.4, 0., 0.]))
 
     def forward(self, features, hidden):
         states, next_hidden = self.memory(self.encoder(features), hidden)
@@ -59,34 +61,45 @@ class Decision:
 class Controller:
     """Consumes a client observation and features derived from its own controls."""
 
-    def __init__(self, policy, seed, trajectory=None, exploration=None):
+    def __init__(self, policy, seed, trajectory=None, exploration=None, *, audit=None, profile=None):
         self.policy = policy
         self.reference = ScriptedOpponent("Medium", seed=seed)
         self.features = Features()
         self.hidden = torch.zeros(1, 1, WIDTH)
         self.trajectory = trajectory
         self.exploration = exploration
+        self.audit = audit
+        self.profile = profile
 
     @torch.no_grad()
     def act(self, observation):
+        start = time.perf_counter() if self.profile is not None else 0
         reference = self.reference.act(observation)
         features = self.features.encode(observation, reference)
+        if self.profile is not None:
+            self.profile["features"] += time.perf_counter() - start
+            start = time.perf_counter()
         hidden = self.hidden
         logits, value, self.hidden = self.policy(torch.tensor([[features]], dtype=torch.float32), hidden)
         heads = logits.reshape(-1).split(HEADS)
-        if self.trajectory is None:
+        if self.trajectory is None and self.exploration is None:
             choices = tuple(int(head.argmax()) for head in heads)
         else:
             logs = [head.log_softmax(-1) for head in heads]
             choices = tuple(int(torch.multinomial(head.exp(), 1, generator=self.exploration)) for head in logs)
             log_prob = sum(float(head[index]) for head, index in zip(logs, choices))
-            self.trajectory.append(Decision(features, hidden.reshape(-1), choices, log_prob, float(value.item())))
+            if self.trajectory is not None:
+                self.trajectory.append(Decision(features, hidden.reshape(-1), choices, log_prob, float(value.item())))
         action = tactics(observation, reference, choices)
         self.features.record(action)
+        if self.profile is not None:
+            self.profile["inference_and_action"] += time.perf_counter() - start
+        if self.audit:
+            self.audit(heads, choices, action)
         return action
 
 
-def optimize(policy, optimizer, episodes):
+def optimize(policy, optimizer, episodes, *, audit=None):
     # Trajectories terminate at true duel endpoints. A chunk carries the hidden
     # state that preceded it and never crosses a reset.
     samples = []
@@ -102,8 +115,8 @@ def optimize(policy, optimizer, episodes):
             path = episode[offset:offset + CHUNK]
             samples.append((path, advantages[offset:offset + CHUNK]))
     shape = (len(samples), CHUNK)
-    features = torch.zeros((*shape, FEATURES))
-    choices = torch.zeros((*shape, len(HEADS)), dtype=torch.long)
+    features = torch.zeros((*shape, policy.encoder[0].in_features))
+    choices = torch.zeros((*shape, len(policy.heads)), dtype=torch.long)
     hidden = torch.stack([path[0].hidden for path, _ in samples])
     old_log_probs, advantages, returns = (torch.zeros(shape) for _ in range(3))
     mask = torch.zeros(shape, dtype=torch.bool)
@@ -116,21 +129,33 @@ def optimize(policy, optimizer, episodes):
         advantages[i, :n] = torch.tensor(gae)
         returns[i, :n] = torch.tensor([a + step.value for a, step in zip(gae, path)])
     valid = advantages[mask]
+    if audit is not None:
+        audit["raw_advantage_mean"].append(valid.mean().item())
+        audit["raw_advantage_sd"].append(valid.std(unbiased=False).item())
     advantages = (advantages - valid.mean()) / valid.std(unbiased=False).clamp_min(1e-6)
     for _ in range(EPOCHS):
         for ids in torch.randperm(len(samples)).split(32):
             logits, values, _ = policy(features[ids], hidden[ids].unsqueeze(0))
-            heads = [torch.distributions.Categorical(logits=head) for head in logits.split(HEADS, dim=-1)]
+            heads = [torch.distributions.Categorical(logits=head) for head in logits.split(policy.heads, dim=-1)]
             log_prob = sum(head.log_prob(choices[ids, :, i]) for i, head in enumerate(heads))
             entropy = sum(head.entropy() for head in heads)
             ratio = (log_prob - old_log_probs[ids]).exp()
             adv = advantages[ids]
-            surrogate = torch.minimum(ratio * adv, ratio.clamp(1 - CLIP, 1 + CLIP) * adv)
+            clipped = ratio.clamp(1 - CLIP, 1 + CLIP) * adv
+            surrogate = torch.minimum(ratio * adv, clipped)
             valid = mask[ids]
             loss = (-surrogate + .5 * (values - returns[ids]).square() - ENTROPY * entropy)[valid].mean()
             optimizer.zero_grad()
             loss.backward()
-            nn.utils.clip_grad_norm_(policy.parameters(), .5)
+            norm = nn.utils.clip_grad_norm_(policy.parameters(), .5)
+            if audit is not None:
+                audit["grad_norm"].append(norm.item())
+                audit["actor_grad_norm"].append(policy.logits.weight.grad.norm().item())
+                audit["ratio_outside_clip"].append(((ratio - 1).abs() > CLIP)[valid].float().mean().item())
+                audit["surrogate_clipped"].append((ratio * adv > clipped)[valid].float().mean().item())
+                audit["approx_kl"].append(((ratio - 1) - (log_prob - old_log_probs[ids]))[valid].mean().item())
+                audit["entropy"].append(entropy[valid].mean().item())
+                audit["value_loss"].append((values - returns[ids]).square()[valid].mean().item())
             optimizer.step()
 
 
