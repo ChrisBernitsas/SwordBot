@@ -1,0 +1,164 @@
+"""Observation-only controls and seeded flat-ground matches for the offline pilot."""
+
+from dataclasses import dataclass, replace
+from math import atan2, cos, degrees, hypot, radians, sin
+from random import Random
+
+from physics.damage import PlayerDamageState, Weapon
+from physics.duel import AttackIntent, Duel, DuelConfig, Observation, PlayerSetup, TargetingYaw
+from physics.movement import ClientMovement
+from physics.scheduler import ArmSwing, DuelScheduler, Stage
+from physics.scripted import ScriptedOpponent
+from physics.timing import ClientFrameClock, LinkTiming, MS_NS, TICK_NS, TickClock
+
+SCHEMA = 1
+FEATURES = 30
+HEADS = (3, 4, 3)
+MAX_TICKS = 360
+
+
+class Features:
+    """No access to the duel, scheduler, reward, or episode seed."""
+
+    def __init__(self):
+        self.previous = None
+        self.controls = (0.0,) * 3
+
+    def encode(self, observation: Observation, reference):
+        own, remote = observation.own, observation.opponent
+        dx, dy, dz = (b - a for a, b in zip(own.movement.position, remote.feet))
+        vx, vy, vz = own.movement.velocity
+        yaw = radians(own.yaw)
+        sine, cosine = sin(yaw), cos(yaw)
+        relative = (dx, dy, dz)
+        if self.previous is None:
+            ddx, ddy, ddz = 0.0, 0.0, 0.0
+        else:
+            ddx, ddy, ddz = (a - b for a, b in zip(relative, self.previous))
+        valid = self.previous is not None
+        self.previous = relative
+        head = remote.yaw if remote.head_yaw is None else remote.head_yaw
+        facing, remote_head = radians(remote.yaw - own.yaw), radians(head - own.yaw)
+        lateral, ahead = dx * cosine + dz * sine, dz * cosine - dx * sine
+        aim = radians(reference.yaw - own.yaw)
+        bearing_after_turn = atan2(-lateral, ahead) - aim
+        values = (
+            lateral / 4, dy / 2, ahead / 4, hypot(dx, dz) / 4,
+            vx * cosine + vz * sine, vy, vz * cosine - vx * sine,
+            ddx * cosine + ddz * sine, ddy, ddz * cosine - ddx * sine, valid,
+            own.health / 20, own.hurt_time / 10, own.movement.on_ground, own.movement.sprinting,
+            own.pitch / 90, sin(facing), cos(facing), sin(remote_head), cos(remote_head),
+            remote.pitch / 90, remote.hurt_time / 10, remote.on_ground, remote.sprinting,
+            reference.attack_presses, sin(bearing_after_turn), cos(bearing_after_turn), *self.controls,
+        )
+        return tuple(max(-2.0, min(2.0, float(value))) for value in values)
+
+    def record(self, action):
+        move = action.movement
+        self.controls = (float(move.forward) - move.back, float(move.jump), float(action.attack_presses))
+
+
+def tactics(observation, reference, choices):
+    """Default choices exactly retain Medium. All choices emit a complete tap or none."""
+    attack, travel, jump = choices
+    press = (reference.attack_presses, 1, 0)[attack]
+    forward = (reference.movement.forward, True, False, False)[travel]
+    jumping = (reference.movement.jump,
+               observation.own.movement.on_ground and observation.own.hurt_time >= 8, True)[jump]
+    return replace(reference, attack_presses=press, attack_held=False,
+                   movement=replace(reference.movement, forward=forward, back=travel == 3, jump=jumping))
+
+
+@dataclass(frozen=True)
+class Match:
+    ticks: int
+    score: float
+    timeout: bool
+    dealt: float
+    received: float
+    taps: int
+    swings: int
+    requests: int
+    admitted: int
+    hits: int
+    first_hit: int
+    rtt_ms: tuple[float, float]
+
+
+def scenario(seed, flipped, max_rtt_ms, targeting):
+    seeds = Random(seed)
+    geometry, transport, clocks = (Random(seeds.getrandbits(64)) for _ in range(3))
+    aim_seeds = tuple(seeds.getrandbits(48) for _ in range(2))
+    timing_seed = seeds.getrandbits(64)
+    angle = geometry.uniform(-3.141592653589793, 3.141592653589793)
+    stride = geometry.uniform(1.6, 2.4)
+    x, z = stride * cos(angle), stride * sin(angle)
+    yaw = degrees(atan2(-x, z))
+    armor = PlayerDamageState(armor_points=20)
+    setups = (
+        PlayerSetup(ClientMovement((-x, 4, -z), (0, -.0784, 0), True),
+                    armor, Weapon.DIAMOND_SWORD, yaw + geometry.uniform(-15, 15)),
+        PlayerSetup(ClientMovement((x, 4, z), (0, -.0784, 0), True),
+                    armor, Weapon.DIAMOND_SWORD, yaw + 180 + geometry.uniform(-15, 15)),
+    )
+    links = []
+    for _ in range(2):
+        rtt = transport.randrange(max_rtt_ms * MS_NS + 1)
+        outgoing = int(rtt * transport.uniform(.3, .7))
+        incoming = rtt - outgoing
+        links.append(LinkTiming(outgoing, incoming, min(3 * MS_NS, outgoing), min(3 * MS_NS, incoming)))
+    frames = tuple(ClientFrameClock(TickClock(clocks.randrange(TICK_NS), 16 * MS_NS, jitter_ns=2 * MS_NS))
+                   for _ in range(2))
+    order = (1, 0) if flipped else (0, 1)
+    duel = Duel(*(setups[i] for i in order), seed=seed,
+                config=DuelConfig(max_ticks=MAX_TICKS, targeting_yaw=targeting))
+    scheduler = DuelScheduler(duel, client_clocks=tuple(frames[i] for i in order),
+                              links=tuple(links[i] for i in order), timing_seed=timing_seed, client_order=order)
+    return scheduler, aim_seeds, tuple(link.rtt_ns / MS_NS for link in links)
+
+
+def play(seed, flipped, opponent_level, learner_factory, *, max_rtt_ms=75, targeting=TargetingYaw.BODY,
+         on_reward=None, shaping=0.0, check_budget=lambda: None):
+    scheduler, aim_seeds, rtt_ms = scenario(seed, flipped, max_rtt_ms, targeting)
+    learner = int(flipped)
+    controller = learner_factory(aim_seeds[0])
+    opponent = ScriptedOpponent(opponent_level, seed=aim_seeds[1])
+    taps = swings = requests = admitted = hits = first_hit = 0
+    previous_dealt = previous_received = 0.0
+
+    def act(player, _, observation):
+        nonlocal taps
+        if player != learner:
+            return opponent.act(observation)
+        action = controller.act(observation)
+        if action.attack_presses not in (0, 1) or action.attack_held or action.block or action.weapon is not None:
+            raise ValueError("expected a scoped single-tap pilot action")
+        taps += action.attack_presses
+        return action
+
+    while True:
+        check_budget()
+        frame = scheduler.step_observed(act)
+        for event in frame.packets:
+            if event.stage is Stage.GENERATED and event.packet.player == learner and event.packet.to_server:
+                swings += isinstance(event.packet.payload, ArmSwing)
+                requests += isinstance(event.packet.payload, AttackIntent)
+        for event in frame.server.attacks:
+            is_learner = event.intent.attacker == learner
+            if event.damage.accepted and first_hit == 0:
+                first_hit = 1 if is_learner else -1
+            if is_learner:
+                admitted += event.admitted
+                hits += event.damage.accepted
+
+        own, rival = (scheduler.duel.server[i].damage.health for i in (learner, 1 - learner))
+        dealt, received = 20 - rival, 20 - own
+        outcome = frame.server.outcome
+        score = .5 if not outcome or outcome.winner is None else float(outcome.winner == learner)
+        if on_reward is not None:
+            terminal = 0.0 if not outcome else (-.1 if outcome.winner is None else 2 * score - 1)
+            on_reward(terminal + shaping * ((dealt - previous_dealt) - (received - previous_received)) / 20)
+        if outcome:
+            return Match(frame.server.tick, score, outcome.winner is None, dealt, received,
+                         taps, swings, requests, admitted, hits, first_hit, rtt_ms)
+        previous_dealt, previous_received = dealt, received

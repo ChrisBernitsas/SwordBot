@@ -28,3 +28,55 @@ Keep the feature encoder and action adapter outside mechanics. Version the obser
 One duel step is one authoritative server tick. Learner decisions can differ in count under catch-up. Four scripted rollout workers yield about 20,000 duel steps/s in the current mirrored latency workload. At that rate, 100,000 steps take about 5 seconds, one million about 50 seconds, and three 5-million-step runs about 12–13 minutes of simulator time. PPO inference, updates, feature packing, checkpointing and evaluation add to that time. Reserve a one-hour local pilot for the smoke run and one full seed, then budget the remaining runs using measured end-to-end steps/s. Keep the Python reference and its validation configurations fixed across seeds.
 
 The scoped simulator is suitable for a small offline learning test using single taps and a fixed flat arena. The remaining live boundary and burst captures close client-input validation for the existing profiles. Current limitations include tracker/handler timing residuals, frame sampling and Lunar's trig and interpolation differences. They limit interpretation of near-edge and high-latency transfer. Live deployment and claims about client advantage require separate evidence. See [fidelity results](DUEL-FIDELITY-RESULTS.md).
+
+## Bounded first pilot
+
+The first experiment isolates tactical input learning. A 32-unit encoder and GRU
+choose attack timing (reference timing, tap, or skip), longitudinal movement
+(reference, forward, neutral, or backward), and jump timing (reference, jump
+on a recent visible hurt animation, or hold jump). Medium supplies the
+observation-only mouse counts, strafe, and sprint controls. The all-default
+action reproduces Medium. The learner therefore starts from an existing
+controller and tests whether PPO can improve it. Learning aim, independent
+strafe and sprint, and broader training remain outside this pilot.
+
+The feature vector uses relative observed pose and changes per local logical
+tick, own applied motion and HP, visible hurt and movement flags, and the
+learner's last forward/jump/tap controls. The network sees no server positions,
+opponent HP, effective delay, or packet/handler state. Accepted HP changes and
+terminal outcomes enter only the trainer and evaluator. Each policy action
+emits at most one tap with the held flag released. The simulator decides what
+is targeted, sent, admitted, and accepted.
+
+Use one CPU thread, three fixed seeds, at most 120,000 server ticks per seed,
+and a ten-minute wall budget for the entire run. PPO uses complete episodes,
+32-decision recurrent chunks, a 2,048-decision rollout target and three
+optimizer epochs. The initial damage shaping coefficient is 0.30 and decays
+over the pilot budget. Validation uses 12 fixed mirrored scenario pairs every
+30,000 ticks. Final checkpoints are evaluated on disjoint held-out pairs
+against Medium, Hard and Max, with additional stock-head-yaw and 150 ms RTT
+cap tests against Medium. Neither held-out set selects checkpoints. A
+timeout is reported separately from a win, and as half a point in scores.
+Targeting accuracy is the fraction of taps that produce an entity attack
+request. Acceptance per tap is reported separately.
+
+The proposed proof threshold remains a held-out Medium win-rate improvement
+of at least 15 percentage points, a paired 95% interval excluding zero, and
+greater than 50% wins in at least two of three seeds. The paired bootstrap
+resamples complete scenario pairs. Deterministically initialized greedy
+policies must reproduce the independent scripted baseline before updates.
+Weights are saved for deterministic evaluation, and each run starts from seed
+rather than resuming midway through training.
+
+From the repository root with Python 3.12:
+
+```sh
+python3.12 -m venv out/rl-venv
+out/rl-venv/bin/python -m pip install torch==2.9.1
+out/rl-venv/bin/python -B -m learning.pilot out/rl-pilot-smoke --smoke
+out/rl-venv/bin/python -B -m learning.pilot out/rl-pilot
+```
+
+Choose new output paths for reruns. The manifest stores the source revision
+and file hashes, all run settings, seed splits, and versions. The local
+directory holds model weights, checkpoint metrics, and raw mirrored results.

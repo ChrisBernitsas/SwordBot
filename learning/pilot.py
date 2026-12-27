@@ -1,0 +1,285 @@
+"""Bounded, reproducible recurrent PPO pilot against the local reference simulator."""
+
+import argparse
+from dataclasses import asdict, dataclass
+import hashlib
+import json
+from pathlib import Path
+import platform
+from random import Random
+import statistics
+import subprocess
+import time
+
+import torch
+from torch import nn
+
+from learning.pilot_env import FEATURES, HEADS, MAX_TICKS, SCHEMA, Features, play, tactics
+from physics.duel import TargetingYaw
+from physics.scripted import ScriptedOpponent
+
+WIDTH = 32
+CHUNK = 32
+ROLLOUT = 2048
+EPOCHS = 3
+GAMMA, GAE, CLIP, ENTROPY, LR = .995, .95, .2, .01, 3e-4
+TRAIN_SEEDS = (204, 519, 871)
+VALIDATION = 17_300_000
+HELD_OUT = 27_800_000
+CHECKPOINT_INTERVAL = 30_000
+SHAPING = .30
+
+
+class Policy(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.encoder = nn.Sequential(nn.Linear(FEATURES, WIDTH), nn.Tanh())
+        self.memory = nn.GRU(WIDTH, WIDTH, batch_first=True)
+        self.logits = nn.Linear(WIDTH, sum(HEADS))
+        self.value = nn.Linear(WIDTH, 1)
+        with torch.no_grad():
+            self.logits.weight.zero_()
+            self.logits.bias.copy_(torch.tensor([1.4, 0., 0., 1.4, 0., 0., 0., 1.4, 0., 0.]))
+
+    def forward(self, features, hidden):
+        states, next_hidden = self.memory(self.encoder(features), hidden)
+        return self.logits(states), self.value(states).squeeze(-1), next_hidden
+
+
+@dataclass
+class Decision:
+    features: tuple
+    hidden: torch.Tensor
+    choices: tuple
+    log_prob: float
+    value: float
+    reward: float = 0.0
+
+
+class Controller:
+    """Consumes a client observation and features derived from its own controls."""
+
+    def __init__(self, policy, seed, trajectory=None, exploration=None):
+        self.policy = policy
+        self.reference = ScriptedOpponent("Medium", seed=seed)
+        self.features = Features()
+        self.hidden = torch.zeros(1, 1, WIDTH)
+        self.trajectory = trajectory
+        self.exploration = exploration
+
+    @torch.no_grad()
+    def act(self, observation):
+        reference = self.reference.act(observation)
+        features = self.features.encode(observation, reference)
+        hidden = self.hidden
+        logits, value, self.hidden = self.policy(torch.tensor([[features]], dtype=torch.float32), hidden)
+        heads = logits.reshape(-1).split(HEADS)
+        if self.trajectory is None:
+            choices = tuple(int(head.argmax()) for head in heads)
+        else:
+            logs = [head.log_softmax(-1) for head in heads]
+            choices = tuple(int(torch.multinomial(head.exp(), 1, generator=self.exploration)) for head in logs)
+            log_prob = sum(float(head[index]) for head, index in zip(logs, choices))
+            self.trajectory.append(Decision(features, hidden.reshape(-1), choices, log_prob, float(value.item())))
+        action = tactics(observation, reference, choices)
+        self.features.record(action)
+        return action
+
+
+def optimize(policy, optimizer, episodes):
+    # Trajectories terminate at true duel endpoints. A chunk carries the hidden
+    # state that preceded it and never crosses a reset.
+    samples = []
+    for episode in episodes:
+        advantage, next_value = 0.0, 0.0
+        advantages = []
+        for step in reversed(episode):
+            advantage = step.reward + GAMMA * next_value - step.value + GAMMA * GAE * advantage
+            advantages.append(advantage)
+            next_value = step.value
+        advantages.reverse()
+        for offset in range(0, len(episode), CHUNK):
+            path = episode[offset:offset + CHUNK]
+            samples.append((path, advantages[offset:offset + CHUNK]))
+    shape = (len(samples), CHUNK)
+    features = torch.zeros((*shape, FEATURES))
+    choices = torch.zeros((*shape, len(HEADS)), dtype=torch.long)
+    hidden = torch.stack([path[0].hidden for path, _ in samples])
+    old_log_probs, advantages, returns = (torch.zeros(shape) for _ in range(3))
+    mask = torch.zeros(shape, dtype=torch.bool)
+    for i, (path, gae) in enumerate(samples):
+        n = len(path)
+        mask[i, :n] = True
+        features[i, :n] = torch.tensor([step.features for step in path])
+        choices[i, :n] = torch.tensor([step.choices for step in path])
+        old_log_probs[i, :n] = torch.tensor([step.log_prob for step in path])
+        advantages[i, :n] = torch.tensor(gae)
+        returns[i, :n] = torch.tensor([a + step.value for a, step in zip(gae, path)])
+    valid = advantages[mask]
+    advantages = (advantages - valid.mean()) / valid.std(unbiased=False).clamp_min(1e-6)
+    for _ in range(EPOCHS):
+        for ids in torch.randperm(len(samples)).split(32):
+            logits, values, _ = policy(features[ids], hidden[ids].unsqueeze(0))
+            heads = [torch.distributions.Categorical(logits=head) for head in logits.split(HEADS, dim=-1)]
+            log_prob = sum(head.log_prob(choices[ids, :, i]) for i, head in enumerate(heads))
+            entropy = sum(head.entropy() for head in heads)
+            ratio = (log_prob - old_log_probs[ids]).exp()
+            adv = advantages[ids]
+            surrogate = torch.minimum(ratio * adv, ratio.clamp(1 - CLIP, 1 + CLIP) * adv)
+            valid = mask[ids]
+            loss = (-surrogate + .5 * (values - returns[ids]).square() - ENTROPY * entropy)[valid].mean()
+            optimizer.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(policy.parameters(), .5)
+            optimizer.step()
+
+
+def evaluate(factory, opponent, seed_start, pairs, check_budget, *, high_latency=False, stock=False):
+    options = dict(max_rtt_ms=150 if high_latency else 75,
+                   targeting=TargetingYaw.HEAD if stock else TargetingYaw.BODY)
+    return [[play(seed, flipped, opponent, factory, check_budget=check_budget, **options)
+             for flipped in (False, True)] for seed in range(seed_start, seed_start + pairs)]
+
+
+def summarize(matches, baseline=None):
+    rows = [m for pair in matches for m in pair]
+    mean = lambda key: statistics.mean(getattr(row, key) for row in rows)
+    taps = sum(row.taps for row in rows)
+    data = dict(matches=len(rows), wins=sum(row.score == 1 for row in rows),
+                losses=sum(row.score == 0 for row in rows), timeouts=sum(row.timeout for row in rows),
+                win_rate=sum(row.score == 1 for row in rows) / len(rows), score=mean("score"),
+                dealt=mean("dealt"), received=mean("received"), ticks=mean("ticks"),
+                targeting=sum(row.requests for row in rows) / taps if taps else None,
+                accepted_per_tap=sum(row.hits for row in rows) / taps if taps else None,
+                taps=taps, swings=sum(row.swings for row in rows), requests=sum(row.requests for row in rows),
+                admitted=sum(row.admitted for row in rows), hits=sum(row.hits for row in rows),
+                first_hit=sum(row.first_hit == 1 for row in rows) / len(rows),
+                seat_scores=[statistics.mean(pair[seat].score for pair in matches) for seat in (0, 1)])
+    if baseline is not None:
+        deltas = [statistics.mean(a.score - b.score for a, b in zip(pair, ref)) for pair, ref in zip(matches, baseline)]
+        wins = [statistics.mean(int(a.score == 1) - int(b.score == 1) for a, b in zip(pair, ref))
+                for pair, ref in zip(matches, baseline)]
+        rng = Random(1259)
+        samples = sorted(statistics.mean(rng.choices(wins, k=len(wins))) for _ in range(2500))
+        data.update(score_delta=statistics.mean(deltas), win_delta=statistics.mean(wins),
+                    win_delta_ci=[samples[62], samples[2437]])
+    return data
+
+
+def train(seed, limit, validation_pairs, output, check_budget, log):
+    torch.manual_seed(seed)
+    policy = Policy()
+    optimizer = torch.optim.Adam(policy.parameters(), lr=LR, eps=1e-5)
+    torch.save(policy.state_dict(), output / f"{seed}-untrained.pt")
+    factory = lambda s: Controller(policy, s)
+    rng = Random(seed)
+    exploration = torch.Generator().manual_seed(seed + 1_000_000)
+    steps = decisions = 0
+    start = time.monotonic()
+    next_validation = min(CHECKPOINT_INTERVAL, limit - MAX_TICKS)
+    validation = evaluate(factory, "Medium", VALIDATION, validation_pairs, check_budget)
+    log(dict(stage="validation", seed=seed, steps=0, **summarize(validation)))
+    episodes = []
+    collected = 0
+    while steps + MAX_TICKS <= limit:
+        trajectory = []
+
+        def reward(value):
+            if trajectory:
+                trajectory[-1].reward += value
+
+        match = play(rng.randrange(1 << 52) + 100_000_000, bool(rng.getrandbits(1)), "Medium",
+                     lambda s: Controller(policy, s, trajectory, exploration), on_reward=reward,
+                     shaping=SHAPING * (1 - steps / limit), check_budget=check_budget)
+        episodes.append(trajectory)
+        steps += match.ticks
+        decisions += len(trajectory)
+        collected += len(trajectory)
+        end = steps + MAX_TICKS > limit
+        if collected >= ROLLOUT or end or steps >= next_validation:
+            optimize(policy, optimizer, episodes)
+            episodes.clear()
+            collected = 0
+        if steps >= next_validation or end:
+            torch.save(policy.state_dict(), output / f"{seed}-{steps}.pt")
+            validation = evaluate(factory, "Medium", VALIDATION, validation_pairs, check_budget)
+            log(dict(stage="validation", seed=seed, steps=steps, decisions=decisions,
+                     elapsed_seconds=round(time.monotonic() - start, 2), **summarize(validation)))
+            next_validation += CHECKPOINT_INTERVAL
+    return steps
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="fresh directory under ignored out/ or checkpoints/")
+    parser.add_argument("--smoke", action="store_true", help="only one 4,000-tick pipeline and replay check")
+    args = parser.parse_args()
+    if not args.output.resolve().is_relative_to(Path("out").resolve()) and not args.output.resolve().is_relative_to(
+            Path("checkpoints").resolve()):
+        parser.error("output must be inside out/ or checkpoints/")
+    output = args.output
+    output.mkdir(parents=False)
+    torch.set_num_threads(1)
+    torch.use_deterministic_algorithms(True)
+    suite = (("Medium", 2, False, False),) if args.smoke else (
+        ("Medium", 40, False, False), ("Hard", 24, False, False), ("Max", 24, False, False),
+        ("Medium", 16, True, False), ("Medium", 16, False, True),
+    )
+    seeds, limit, validation_pairs = ((TRAIN_SEEDS[0],), 4_000, 2) if args.smoke else (TRAIN_SEEDS, 120_000, 12)
+    timeout = 90 if args.smoke else 600
+    manifest = dict(commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                    python=platform.python_version(), torch=str(torch.__version__), platform=platform.platform(),
+                    observation_schema=SCHEMA, features=FEATURES, width=WIDTH, heads=HEADS,
+                    training_seeds=seeds, per_seed_tick_cap=limit, hard_wall_seconds=timeout,
+                    validation_start=VALIDATION, validation_pairs=validation_pairs,
+                    held_out_start=HELD_OUT, held_out_suite=suite, training_rtt_cap_ms=75, targeting="body",
+                    rollout=ROLLOUT, epochs=EPOCHS, chunk=CHUNK, gamma=GAMMA, gae=GAE, clip=CLIP,
+                    entropy=ENTROPY, learning_rate=LR, max_ticks=MAX_TICKS, initial_shaping=SHAPING,
+                    source_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                                   for p in (Path(__file__), Path(__file__).with_name("pilot_env.py"))})
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    start = time.monotonic()
+
+    def check_budget():
+        if time.monotonic() - start > timeout:
+            raise SystemExit("Pilot wall-clock cap reached. Completed checkpoints and logs were preserved.")
+
+    def log(row):
+        line = json.dumps(row, sort_keys=True)
+        print(line, flush=True)
+        with (output / "progress.jsonl").open("a") as stream:
+            stream.write(line + "\n")
+
+    endpoints = [(seed, train(seed, limit, validation_pairs, output, check_budget, log)) for seed in seeds]
+    policy = Policy()
+    policy.load_state_dict(torch.load(output / f"{seeds[0]}-untrained.pt", weights_only=True))
+    frozen = lambda s: Controller(policy, s)
+    for i, (level, pairs, high_latency, stock) in enumerate(suite):
+        start_seed = HELD_OUT + i * 1000
+        options = dict(high_latency=high_latency, stock=stock)
+        tag = dict(opponent=level, high_latency=high_latency, stock=stock, seed_start=start_seed)
+        reference = evaluate(lambda s: ScriptedOpponent("Medium", seed=s),
+                             level, start_seed, pairs, check_budget, **options)
+        policy.load_state_dict(torch.load(output / f"{seeds[0]}-untrained.pt", weights_only=True))
+        initial = evaluate(frozen, level, start_seed, pairs, check_budget, **options)
+        if reference != initial:
+            raise ValueError("untrained greedy policy departed from its documented scripted prior")
+        raw = {label: [[asdict(m) for m in pair] for pair in matches]
+               for label, matches in (("scripted", reference), ("untrained", initial))}
+        log(dict(stage="scripted", **tag, **summarize(reference)))
+        log(dict(stage="untrained", **tag, **summarize(initial)))
+        for seed, steps in endpoints:
+            policy.load_state_dict(torch.load(output / f"{seed}-{steps}.pt", weights_only=True))
+            matches = evaluate(frozen, level, start_seed, pairs, check_budget, **options)
+            if i == 0:
+                replay = evaluate(frozen, level, start_seed, 1, check_budget, **options)
+                if matches[0] != replay[0]:
+                    raise ValueError("checkpoint replay changed on an identical paired seed")
+            raw[str(seed)] = [[asdict(m) for m in pair] for pair in matches]
+            log(dict(stage="held_out", seed=seed, steps=steps, **tag, **summarize(matches, initial)))
+        (output / f"held-out-{i}.json").write_text(json.dumps(raw) + "\n")
+    log(dict(stage="complete", seconds=round(time.monotonic() - start, 2), training_steps=sum(n for _, n in endpoints)))
+
+
+if __name__ == "__main__":
+    main()
