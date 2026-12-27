@@ -67,3 +67,27 @@ This builds and installs the bot plus recorder in OneClient's **1.8.9 Fabric** p
 4. Stop each recording with **J** while it is active. If a death or respawn already stopped the file, keep it and avoid accidentally starting another. Stop the OneClient bot with **B**, then type `stop` in the server console when done. Save the two displayed client filenames and the `recordings/duel.*/server.jsonl` path printed at startup. Keep all raw captures locally.
 
 Later, close both games and use `python3 -B -m diagnostics.click_burst deploy --launch` to restore the lab JARs for automated experiments.
+
+### Managed rounds from Lunar
+
+After saving the current session, close both games and type `stop` in the old server console. The round-aware command and markers require one reload of the client JARs and diagnostic server. Use the actual Lunar and OneClient Minecraft account names in this order:
+
+```sh
+python3 -B -m diagnostics.fixed_duel --launch --rounds HUMAN_ACCOUNT BOT_ACCOUNT
+```
+
+Join `127.0.0.1:25565` on both accounts. Leave OneClient in gameplay and stay in Lunar. The human account can enter:
+
+| Command | Action |
+|---|---|
+| `/round start` | Start a round using the previous settings. Defaults are 8 blocks and Fixed. |
+| `/round start 6 fixed` | Start at 6 blocks. Opponents are `fixed`, `easy`, `medium`, `hard`, and `max`. Distance accepts 1.5–24 blocks. |
+| `/round reset` | End any current round without scoring it and start again at the same settings. |
+| `/round status` | Show the phase, settings, score and last round's result. |
+| `/round stop` | Disable managed play, close the two recordings and restore the original PvP and gamerule settings. Keeps the server open. |
+
+The manager requires exactly the two configured loopback players in the Overworld. It uses the established flat arena, Survival, slot 1, and fresh unenchanted diamond sword and armor. It heals and resets the players, puts them at the start again when the 100-server-tick countdown ends, and enables the chosen bot at **Fight**. You can move during the countdown. The server repositions both players at **Fight** and enables PvP then. A death records the result and respawns the player automatically. A reset, disconnect, or normal server shutdown ends any unfinished round without scoring it. Score counters last for the server run. The trace preserves measured duration and both players' health at the end.
+
+Both recorders start automatically if needed, keep writing across rounds when the channel and world remain usable, and create a new file with a `round_resume` marker if a managed capture is interrupted. Existing files stay in place. Use the session and round IDs to join `round_ready`, `round_start`, `round_end`, and `round_stop` markers across both clients and the server trace. Pressing **J** during managed play interrupts that file and recording resumes automatically. Use `/round stop` before closing the games to flush the final client markers. If a client has already disconnected, use the server trace for its terminal marker.
+
+Run the optional server integration check with `python3 -B tests/fixed_rounds_local.py`. It uses a disposable vanilla world and a separate loopback port.

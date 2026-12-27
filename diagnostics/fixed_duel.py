@@ -1,6 +1,7 @@
 """Deploy the localhost bot and passive human recorder for a manual Fixed rule duel."""
 
 import argparse
+import re
 import shlex
 import subprocess
 from diagnostics.deploy_lab import OUT, ROOT, call, deploy
@@ -10,7 +11,12 @@ from diagnostics.click_burst import socket_owners, wait_for
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--launch", action="store_true", help="open test clients and a diagnostic server console")
+    parser.add_argument("--rounds", nargs=2, metavar=("HUMAN", "BOT"),
+                        help="enable in-game round management for two Minecraft account names")
     args = parser.parse_args()
+    if args.rounds and (not args.launch or any(not re.fullmatch(r"[A-Za-z0-9_]{1,16}", name) for name in args.rounds)
+                        or args.rounds[0].casefold() == args.rounds[1].casefold()):
+        parser.error("--rounds requires --launch and two distinct Minecraft account names")
     try:
         if args.launch:
             properties = (ROOT / "server/server.properties").read_text().splitlines()
@@ -21,7 +27,9 @@ def main():
         deploy(args.launch, fixed_duel=True)
         if args.launch:
             launcher = OUT / "fixed-duel-server.command"
-            launcher.write_text(f"#!/bin/bash\ncd {shlex.quote(str(ROOT))} || exit 1\nexec bash server.sh --duel-trace\n")
+            flags = ["--fixed-rounds", *args.rounds] if args.rounds else ["--duel-trace"]
+            launcher.write_text(f"#!/bin/bash\ncd {shlex.quote(str(ROOT))} || exit 1\n"
+                                f"exec bash server.sh {shlex.join(flags)}\n")
             launcher.chmod(0o700)
             call("open", "-g", "-a", "Terminal", str(launcher))
             rows = wait_for(socket_owners, 30, "the manual duel server to listen on port 25565")

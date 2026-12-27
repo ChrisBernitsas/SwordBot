@@ -13,7 +13,7 @@ mkdir -p "$SRC" out
 build() { (cd template && ./gradlew clean build); cp template/build/libs/examplemod-1.0.0.jar "out/$1"; }
 
 rm -f "$SRC/SwordBot.java" "$SRC/BotBrain.java" "$SRC/LocalLab.java"
-cp src/Recorder.java src/RecordingEvents.java "$SRC/"
+cp src/Recorder.java src/RecordingEvents.java src/RoundClient.java "$SRC/"
 if [ "${1:-}" = "--lab" ]; then
   cp diagnostics/LocalLab.java "$SRC/"
   trap 'rm -f "$SRC/LocalLab.java"' EXIT

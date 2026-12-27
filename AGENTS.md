@@ -46,6 +46,7 @@ Run `bash test.sh` and the relevant targeted checks before committing. At meanin
   It does not implement all of Forge, so check ForgeCompat before using a new Forge API.
 - With both games closed, `python3 -B -m diagnostics.click_burst deploy --launch` builds and installs the localhost lab recorder to the established 1.8.9 profiles. It keeps backups, verifies both copies, starts OneClient through its official CLI, and requests the Lunar launcher.
 - `python3 -B -m diagnostics.integration` manages the full localhost lifecycle, including Lunar’s loopback play link. Select repeated `--experiment` flags to run movement, targeting, combat and click-burst plans within one session. The native input helper checks OneClient’s foreground PID and loopback socket before posting.
+- For managed human-vs-bot testing, use the [localhost round manager](SETUP.md#managed-rounds-from-lunar) with the two explicit account roles. The standard duel diagnostics remain passive without this opt-in.
 - The official Mojang launcher failed to update and the Forge installer link errored; that route was dropped.
 
 ## 5. Files

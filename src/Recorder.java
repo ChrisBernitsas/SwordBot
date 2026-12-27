@@ -10,6 +10,7 @@ import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.util.Locale;
 
+import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
@@ -71,6 +72,7 @@ public class Recorder {
     private int playerId;
     private int tick;
     private boolean timing;
+    final RoundClient rounds = new RoundClient();
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
@@ -158,6 +160,7 @@ public class Recorder {
 
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent event) {
+        if (event.phase == TickEvent.Phase.START) rounds.tick(mc, this);
         if (out == null || (event.phase == TickEvent.Phase.START && !timing)) return;
         if (mc.thePlayer == null || mc.thePlayer.getEntityId() != playerId
                 || mc.theWorld != world || mc.getNetHandler() == null || !channel.isOpen()) {
@@ -177,6 +180,10 @@ public class Recorder {
         } catch (IOException e) {
             stop("write_error", "Recording failed: " + e.getMessage());
         }
+    }
+
+    void roundMarker(String type, JsonObject state) {
+        if (events != null) events.add(type, ",\"tick\":" + tick + ",\"round\":" + state);
     }
 
     static Recorder instance() { return instance; }

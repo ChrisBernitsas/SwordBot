@@ -1,0 +1,216 @@
+"""Opt-in 1.8.9 round-manager integration test on a disposable loopback server."""
+
+from contextlib import suppress
+from io import BytesIO
+import json
+from pathlib import Path
+from queue import Empty, Queue
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+from threading import Thread
+from time import monotonic, sleep
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = "127.0.0.1"
+HUMAN, BOT = "RoundHuman", "RoundBot"
+
+
+def varint(value):
+    encoded = bytearray()
+    while value >= 128:
+        encoded.append((value & 127) | 128)
+        value >>= 7
+    return bytes(encoded) + bytes((value,))
+
+
+def read_varint(stream):
+    value = 0
+    for shift in range(0, 35, 7):
+        raw = stream.read(1)
+        if not raw:
+            raise EOFError
+        value |= (raw[0] & 127) << shift
+        if not raw[0] & 128:
+            return value
+    raise ValueError("oversized VarInt")
+
+
+def text(value):
+    encoded = value.encode()
+    return varint(len(encoded)) + encoded
+
+
+def read_text(stream):
+    return stream.read(read_varint(stream)).decode()
+
+
+class Player:
+    def __init__(self, port, name):
+        self.sock = socket.create_connection((HOST, port), timeout=5)
+        self.sock.settimeout(None)
+        self.messages = Queue()
+        self.send(0, varint(47) + text(HOST) + struct.pack(">H", port) + varint(2))
+        self.send(0, text(name))
+        self.reader = Thread(target=self.receive, daemon=True)
+        self.reader.start()
+
+    def send(self, kind, payload):
+        data = varint(kind) + payload
+        self.sock.sendall(varint(len(data)) + data)
+
+    def receive(self):
+        try:
+            with self.sock.makefile("rb") as stream:
+                assert read_varint(BytesIO(stream.read(read_varint(stream)))) == 2
+                while True:
+                    packet = BytesIO(stream.read(read_varint(stream)))
+                    kind = read_varint(packet)
+                    if kind == 0:
+                        self.send(0, packet.read())
+                    elif kind == 0x3F and read_text(packet) == "SwordBotRound":
+                        self.messages.put(json.loads(packet.read()))
+                    elif kind == 0x07:
+                        self.messages.put({"event": "respawn"})
+                    elif kind == 0x08:
+                        x, y, z, yaw, pitch, flags = struct.unpack(">dddffB", packet.read())
+                        if flags == 0:
+                            self.send(0x06, struct.pack(">dddff?", x, y, z, yaw, pitch, True))
+        except (OSError, EOFError):
+            return
+
+    def command(self, message):
+        self.send(1, text("/round " + message))
+
+    def wait_for(self, event):
+        deadline = monotonic() + 9
+        while monotonic() < deadline:
+            try:
+                data = self.messages.get(timeout=max(.01, deadline - monotonic()))
+            except Empty:
+                break
+            if data["event"] == event:
+                return data
+        raise AssertionError(f"no {event} packet")
+
+    def close(self):
+        with suppress(OSError):
+            self.sock.shutdown(socket.SHUT_RDWR)
+        self.sock.close()
+
+
+def duel(server, port, trace, log, players):
+    def console(command):
+        server.stdin.write(command + "\n")
+        server.stdin.flush()
+
+    deadline = monotonic() + 35
+    while monotonic() < deadline:
+        contents = log.read_text()
+        if "Done (" in contents and "SwordBot rounds ready" in contents:
+            break
+        if server.poll() is not None:
+            raise AssertionError("disposable server exited on startup")
+        sleep(.1)
+    else:
+        raise AssertionError("disposable server did not become ready")
+    human = Player(port, HUMAN)
+    players.append(human)
+    bot = Player(port, BOT)
+    players.append(bot)
+    deadline = monotonic() + 5
+    while not all(f"{name} joined the game" in log.read_text() for name in (HUMAN, BOT)):
+        assert monotonic() < deadline, "two-player login timed out"
+        sleep(.05)
+
+    bot.command("start")
+    human.command("start NaN fixed")
+    human.command("start 7 hard")
+    ready = human.wait_for("round_ready")
+    assert (ready["round_id"], ready["distance"], ready["opponent"], ready["bot"]) == (1, 7, "hard", False)
+    assert bot.wait_for("round_ready")["bot"] is True
+    start = human.wait_for("round_start")
+    assert start["server_tick"] - ready["server_tick"] == 100
+    assert bot.wait_for("round_start")["round_id"] == 1
+    console(f"kill {BOT}")
+    first = human.wait_for("round_end")
+    assert (first["result"], first["wins"], first["human_health"], first["bot_health"]) == ("win", 1, 20, 0)
+    assert first["duration_ticks"] >= 1 and first["duration_ms"] > 0
+    assert first["session_id"] == start["session_id"]
+    bot.wait_for("respawn")
+
+    human.command("reset")
+    assert human.wait_for("round_ready")["distance"] == 7
+    human.command("start 10 easy")
+    aborted = human.wait_for("round_end")
+    assert (aborted["reason"], aborted["duration_ticks"], aborted["wins"]) == ("reset", 0, 1)
+    assert human.wait_for("round_ready")["opponent"] == "easy"
+    second = human.wait_for("round_start")
+    console(f"kill {HUMAN}")
+    loss = human.wait_for("round_end")
+    assert (loss["round_id"], loss["result"], loss["wins"], loss["losses"]) == (3, "loss", 1, 1)
+    human.wait_for("respawn")
+    human.command("stop")
+    assert human.wait_for("round_stop")["losses"] == 1
+    human.command("start")
+    assert human.wait_for("round_ready")["round_id"] == 4
+    console("stop")
+    assert server.wait(timeout=20) == 0
+
+    rows = list(map(json.loads, trace.read_text().splitlines()))
+    assert rows[-1]["reason"] == "shutdown"
+    assert [row["seq"] for row in rows] == list(range(len(rows)))
+    ends = [row["result"] for row in rows if row["type"] == "round_end"]
+    assert ends == ["win", "aborted", "loss", "aborted"]
+    assert any(row.get("reason") == "server_shutdown" and row["type"] == "round_end" for row in rows)
+    assert sum(row["type"] == "round_stop" for row in rows) == 2
+    for started in (start, second):
+        tick = started["server_tick"]
+        candidates = [row["states"] for row in rows
+                      if row["type"] == "tick_end" and tick <= row["tick"] <= tick + 2]
+        assert any(all(s["armor"] == 20 and s["item"] == 276 for s in states) for states in candidates)
+        assert abs(started["bot_feet"][2] - started["human_feet"][2]) == started["distance"], started
+        assert started["bot_feet"][:2] == started["human_feet"][:2] == [-443.5, 4]
+    print("Fixed rounds verified on vanilla 1.8.9: authorization, countdown, reset, kit, spacing, markers, win/loss and automatic respawn.")
+
+
+def main():
+    subprocess.run(("bash", "diagnostics/build.sh"), cwd=ROOT, check=True, timeout=30)
+    java_home = subprocess.check_output(("/usr/libexec/java_home", "-v", "1.8"), text=True).strip()
+    with socket.socket() as probe:
+        probe.bind((HOST, 0))
+        port = probe.getsockname()[1]
+    with tempfile.TemporaryDirectory(prefix="swordbot-round-test-") as directory:
+        root = Path(directory)
+        shutil.copyfile(ROOT / "server/eula.txt", root / "eula.txt")
+        (root / "server.properties").write_text(
+            f"server-ip={HOST}\nserver-port={port}\nonline-mode=false\nlevel-type=FLAT\n"
+            "view-distance=2\ngenerate-structures=false\nspawn-protection=0\nnetwork-compression-threshold=-1\n"
+        )
+        for filename in ("banned-ips.json", "banned-players.json", "ops.json", "whitelist.json"):
+            (root / filename).write_text("[]")
+        log, trace = root / "console.log", root / "trace.jsonl"
+        players = []
+        with log.open("w") as stream:
+            server = subprocess.Popen(
+                (f"{java_home}/bin/java", "-Xmx768m", f"-Dswordbot.rounds.human={HUMAN}",
+                 f"-Dswordbot.rounds.bot={BOT}", f"-javaagent:{ROOT}/out/duel-trace-agent.jar={trace}",
+                 "-jar", str(ROOT / "server/server.jar"), "nogui"), cwd=root,
+                stdin=subprocess.PIPE, stdout=stream, stderr=subprocess.STDOUT, text=True)
+            try:
+                duel(server, port, trace, log, players)
+            except Exception:
+                print(log.read_text()[-6000:])
+                raise
+            finally:
+                for player in players:
+                    player.close()
+                if server.poll() is None:
+                    server.terminate()
+                    server.wait(timeout=15)
+
+
+if __name__ == "__main__":
+    main()

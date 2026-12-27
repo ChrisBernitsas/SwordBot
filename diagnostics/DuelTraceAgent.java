@@ -32,6 +32,15 @@ public final class DuelTraceAgent implements Opcodes {
                     MethodVisitor method = super.visitMethod(flags, name, desc, signature, exceptions);
                     if (owner.equals("net/minecraft/server/MinecraftServer") && name.equals("A")
                             && desc.equals("()V")) return phase(method, "tick", "L" + owner + ";");
+                    if (owner.equals("net/minecraft/server/MinecraftServer") && name.equals("t")
+                            && desc.equals("()V")) return new MethodVisitor(ASM5, method) {
+                        @Override public void visitCode() {
+                            super.visitCode();
+                            mv.visitVarInsn(ALOAD, 0);
+                            mv.visitMethodInsn(INVOKESTATIC, "DuelTrace", "shutdownRounds",
+                                    "(Lnet/minecraft/server/MinecraftServer;)V", false);
+                        }
+                    };
                     if (owner.equals("lf") && name.equals("l") && desc.equals("()V"))
                         return phase(method, "living", "Llf;");
                     if (owner.equals("lf") && name.equals("a") && desc.equals("(Low;F)Z"))

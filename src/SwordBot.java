@@ -3,6 +3,7 @@ package com.example;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.client.gui.GuiGameOver;
+import net.minecraft.client.gui.GuiIngameMenu;
 import net.minecraft.client.settings.GameSettings;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.entity.player.EntityPlayer;
@@ -27,6 +28,9 @@ public class SwordBot {
     private final KeyBinding levelKey = new KeyBinding("Bot difficulty", Keyboard.KEY_N, "SwordBot");
     private boolean enabled = false;
     private boolean oldPause = true;
+    private boolean roundManaged;
+    private boolean roundPause;
+    private int activeRound = -1;
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
@@ -37,7 +41,9 @@ public class SwordBot {
 
     @SubscribeEvent
     public void onKey(InputEvent.KeyInputEvent event) {
-        if (toggleKey.isPressed()) {
+        boolean toggle = toggleKey.isPressed(), level = levelKey.isPressed();
+        if (roundManaged || (Recorder.instance() != null && Recorder.instance().rounds.managesBot())) return;
+        if (toggle) {
             if (enabled) {
                 disable("Bot off");
             } else if (!isLocal()) {
@@ -51,7 +57,7 @@ public class SwordBot {
                 say("Bot on: " + opponentName());
             }
         }
-        if (levelKey.isPressed()) {
+        if (level) {
             if (fixedRule) {
                 fixedRule = false;
                 brain.setLevel(0);
@@ -67,19 +73,50 @@ public class SwordBot {
 
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent event) {
-        if (event.phase != TickEvent.Phase.START || !enabled) return;
+        if (event.phase != TickEvent.Phase.START) return;
+        Recorder recorder = Recorder.instance();
+        RoundClient rounds = recorder == null ? null : recorder.rounds;
+        boolean managed = rounds != null && rounds.managesBot();
+        if (managed != roundManaged) {
+            roundManaged = managed;
+            activeRound = -1;
+            if (managed) {
+                if (enabled) disable(null);
+                roundPause = mc.gameSettings.pauseOnLostFocus;
+                mc.gameSettings.pauseOnLostFocus = false;
+                if (mc.currentScreen instanceof GuiIngameMenu) mc.displayGuiScreen(null);
+            } else {
+                releaseAll();
+                mc.gameSettings.pauseOnLostFocus = roundPause;
+            }
+        }
+        if (managed) {
+            if (!rounds.fighting()) {
+                if (activeRound >= 0) releaseAll();
+                activeRound = -1;
+                return;
+            }
+            if (activeRound != rounds.roundId()) {
+                selectRoundOpponent(rounds.opponent());
+                activeBrain().reset();
+                activeRound = rounds.roundId();
+            }
+        } else if (!enabled) return;
         EntityPlayerSP me = mc.thePlayer;
         if (me == null || mc.theWorld == null || !isLocal()) {
-            disable(null);
+            if (managed) releaseAll(); else disable(null);
             return;
         }
         if (mc.currentScreen instanceof GuiGameOver) {
-            me.respawnPlayer();
-            mc.displayGuiScreen(null);
-            activeBrain().reset();
+            releaseAll();
+            if (!managed) {
+                me.respawnPlayer();
+                mc.displayGuiScreen(null);
+                activeBrain().reset();
+            }
             return;
         }
-        EntityPlayer target = nearest(me);
+        EntityPlayer target = nearest(me, managed ? rounds.targetId() : null);
         if (mc.currentScreen != null || target == null) {
             releaseAll();
             activeBrain().reset();
@@ -111,6 +148,17 @@ public class SwordBot {
         if (a.attack) KeyBinding.onTick(keys.keyBindAttack.getKeyCode());
     }
 
+    private void selectRoundOpponent(String name) {
+        fixedRule = "fixed".equals(name);
+        if (fixedRule) return;
+        for (int i = 0; i < BotBrain.LEVELS.length; i++) {
+            if (BotBrain.LEVELS[i].name.equalsIgnoreCase(name)) {
+                brain.setLevel(i);
+                return;
+            }
+        }
+    }
+
     private BotBrain activeBrain() {
         return fixedRule ? fixedBrain : brain;
     }
@@ -128,10 +176,11 @@ public class SwordBot {
         me.setAngles(mouseX * scale, mouseY * scale);
     }
 
-    private EntityPlayer nearest(EntityPlayerSP me) {
+    private EntityPlayer nearest(EntityPlayerSP me, Integer roundTarget) {
         EntityPlayer best = null;
         double bestDistance = 40.0;
         for (EntityPlayer p : mc.theWorld.playerEntities) {
+            if (roundTarget != null && p.getEntityId() != roundTarget) continue;
             if (p == me || p.isDead || p.getHealth() <= 0 || p.isInvisible() || p.isSpectator()) continue;
             double d = me.getDistanceToEntity(p);
             if (d < bestDistance) { best = p; bestDistance = d; }

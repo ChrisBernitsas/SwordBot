@@ -12,7 +12,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import net.minecraft.server.MinecraftServer;
 
-/** Narrow main-thread diagnostics. No packets are sent and no game fields are written. */
+/** Main-thread trace capture with an optional round manager at the tick boundary. */
 public final class DuelTrace {
     private static final ThreadLocal<MinecraftServer> ACTIVE = new ThreadLocal<>();
     private static final RecordingEvents EVENTS = new RecordingEvents();
@@ -52,6 +52,7 @@ public final class DuelTrace {
     public static void tickEnd(MinecraftServer server) {
         if (out == null) return;
         capture("tick_end", -1, new JsonObject());
+        DuelRounds.tick(server);
         ACTIVE.remove();
         try {
             EVENTS.drainTo(out);
@@ -138,6 +139,21 @@ public final class DuelTrace {
         } catch (Exception error) {
             disable(error);
         }
+    }
+
+    public static void shutdownRounds(MinecraftServer server) {
+        ACTIVE.set(server);
+        try {
+            DuelRounds.shutdown();
+        } finally {
+            ACTIVE.remove();
+        }
+    }
+
+    static void roundMarker(String type, JsonObject fields) {
+        if (!active()) return;
+        String json = fields.toString();
+        EVENTS.add(type, "," + json.substring(1, json.length() - 1));
     }
 
     private static boolean active() { return !failed && ACTIVE.get() != null; }
