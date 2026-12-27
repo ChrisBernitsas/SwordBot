@@ -256,3 +256,29 @@ Aim age is measured from the first START sample with the latest body-yaw or pitc
 - Keep mapped vanilla as the simulator default. A common, explicit body-yaw option may be useful for later live-client comparisons. Assigning two full profiles now would couple a demonstrated yaw choice to unrelated timing or physics differences. There is no evidence in this capture that the small trig-table differences change an outcome. No runtime profile was added. The 30 entity intersections were 1.511–1.681 blocks away. The 3-block threshold and repeated clicks in the same or adjacent ticks require their own trials.
 
 Reproduce client/server packet pairing with `python3 -B -m physics.validate_duel recordings/duel.KcuSDoPj/server.jsonl recordings/duel.KcuSDoPj/lunar-main.jsonl recordings/duel.KcuSDoPj/oneclient-alt.jsonl --timing`. The ray comparison uses unrounded `aim` fields and `physics.targeting.look_vector` and `intersect_segment` as in trial 1.
+
+## Targeting yaw option and boundary checks
+
+The scheduled simulator supports `DuelConfig(targeting_yaw=TargetingYaw.BODY)` for Lunar/OneClient-oriented experiments. Stock head yaw remains the mapped default. The switch only selects the yaw used at the existing pick phase. Current pitch, cached click dispatch, stock trig, the delivered and interpolated target box, and server admission and damage are shared. The two live flick captures support the yaw choice. They do not establish a competitive advantage or a specific client patch. The [research registry](RESEARCH.md) records the historical crosshair/pick bug and duplicates. The installed stock JAR, libraries and asset index were present, but opening the official launcher reproduced an updater failure. The stock comparison uses local bytecode plus the mapped fixture.
+
+The mapped renderer fixture checks forward center separations of 3.375 and 3.40625 blocks (inside/outside 3-block ray reach), and lateral angles at yaw zero with target offsets ±.375 and ±.40625 blocks (inside/outside the expanded box). These positions sit on the tracker grid. Its cached entity dispatch produces C0A/C02 twice. Its cached MISS produces only one C0A across two dispatch calls. The scheduled tests reproduce those wire sequences in both yaw modes and check that the two in-range entity attempts are admitted while only the first applies damage. A released miss followed by an in-range next-tick press emits the new attack, and a further consecutive press is rejected by resistance. A recorded Lunar flick regression distinguishes body/head yaw before the server has received the body turn. These are controlled geometry and queue-input checks. Live boundary outcomes and physical input callback bursts are pending the [manual trial](DUEL-VALIDATION.md#trial-3-stationary-reach-and-lateral-edges).
+
+The original 11 windows and all 17 timing follow-up windows were rerun, including both follow-up input reconstructions. Head and body options gave identical aggregate position, motion, HP and ordering metrics in these windows. Opponent position RMS remained .09045/.10070 blocks. Combined order mismatches remained 410/528 and 569/814 ticks, with attack order mismatches 18/528 and 41/814. The same-input acceptance and velocity checks had no disagreements. The two human flick recordings were rechecked for integrity and their original hashes match. Neither contains same-client-tick attack-down bursts.
+
+Mirrored latency benchmark, 320 episodes, seed 19, 360-tick cap, on the connected M4:
+
+| Yaw source | 1 worker | 4 workers | Four-worker peak RSS sum | A/B wins / timeouts | Swapped disagreements | Digest |
+| --- | ---: | ---: | ---: | --- | --- | --- |
+| Head | 5,730 steps/s | 20,440 steps/s | 110.8 MiB | 154/154/12 | 0/160 | `3819599f` |
+| Body | 5,646 steps/s | 20,582 steps/s | 111.1 MiB | 154/154/12 | 0/160 | `e99173c8` |
+
+Each row is one timing sample per worker count. Head yaw retained its prior digest. Body yaw changed matchup outcomes, including Medium/Hard from 18/14 to 14/18 wins over 32 matches, despite equal mirrored aggregate slot totals. Both variants have comparable rollout cost in these runs. The scripted opponent's click prefilter remains the existing BotBrain port, and the simulator processes each emitted tap under the configured yaw mode.
+
+```sh
+bash test.sh
+bash tests/reference/run-client-fidelity.sh "$MINECRAFT_189_CLASSPATH"
+python3 -B -m physics.fidelity_check recordings/duel.wz4A5P1Z recordings/duel.YPgQMlFD --compare-body
+python3 -B -m physics.benchmark --mode latency --mirrored-phases --episodes 320 --workers 1 4 --targeting-yaw body
+```
+
+**Readiness.** The simulator is suitable for the [bounded, offline proof of learning](RL-PROOF-OF-LEARNING.md) with single taps, subject to separate authorization. Complete the stationary live boundary and burst checks to finish this validation phase. Exact native polling/cache timing, tracker delays and injected-latency transfer remain open. Those limitations constrain live transfer and near-boundary claims. They do not require additional simulator features for the proposed Python experiment.

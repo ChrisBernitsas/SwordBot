@@ -10,7 +10,7 @@ from statistics import median
 
 from physics.damage import MeleeAttacker, PlayerDamageState, Weapon, attack_damage, resolve_melee_attempt
 from physics.duel import (
-    AttackEvent, Duel, DuelAction, DuelConfig, MovementReport, PlayerSetup, ServerState, VelocityUpdate,
+    AttackEvent, Duel, DuelAction, DuelConfig, MovementReport, PlayerSetup, ServerState, TargetingYaw, VelocityUpdate,
     apply_server_movement,
 )
 from physics.knockback import add_sprint_knockback, encode_velocity_packet, melee_knockback
@@ -232,7 +232,7 @@ def action(row, presses, opponent, block_source, *, attack_edges=None, use_relea
 
 
 def replay(server, clients, after, count, floor_height, seed, block_source="key", schedule="causal",
-           attack_source="wire", mapped_client=True, observation_sample=None):
+           attack_source="wire", mapped_client=True, observation_sample=None, *, targeting_yaw=TargetingYaw.HEAD):
     ids = tuple(rows[0]["me"] for rows in clients)
     if ids[0] == ids[1]:
         raise ValueError("the two client captures must represent distinct players")
@@ -272,7 +272,8 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
             damage_state(s), weapon(s["item"]), own["me"]["yaw"], own["me"]["pitch"], s["fall"],
             tuple(s["motion"]),
         ))
-    duel = Duel(*setups, seed=seed, config=DuelConfig(floor_height=floor_height, max_ticks=count))
+    duel = Duel(*setups, seed=seed, config=DuelConfig(floor_height=floor_height, max_ticks=count,
+                                                    targeting_yaw=targeting_yaw))
     scheduler = DuelScheduler(duel, mapped_client=mapped_client) if schedule == "causal" else None
     metrics = Metrics()
     ordering = []

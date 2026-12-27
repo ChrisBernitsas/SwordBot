@@ -17,7 +17,7 @@ import time
 import zlib
 
 from physics.damage import PlayerDamageState, Weapon
-from physics.duel import Duel, DuelConfig, PlayerSetup
+from physics.duel import Duel, DuelConfig, PlayerSetup, TargetingYaw
 from physics.movement import ClientMovement
 from physics.scheduler import DuelScheduler
 from physics.scripted import LEVELS, ScriptedOpponent
@@ -43,7 +43,8 @@ class MatchResult:
 
 
 def run_match(index: int, seed: int, max_ticks: int, mode: str, *,
-              mapped_client: bool = True, mirrored_phases: bool = False) -> MatchResult:
+              mapped_client: bool = True, mirrored_phases: bool = False,
+              targeting_yaw: TargetingYaw = TargetingYaw.HEAD) -> MatchResult:
     pair = index // 2
     flip = bool(index % 2)
     levels = _MATCHUPS[pair % len(_MATCHUPS)]
@@ -62,7 +63,7 @@ def run_match(index: int, seed: int, max_ticks: int, mode: str, *,
     opponent_seeds = rng.getrandbits(48), rng.getrandbits(48)
     if flip:
         levels, setups, opponent_seeds = levels[::-1], setups[::-1], opponent_seeds[::-1]
-    duel = Duel(*setups, seed=seed + pair, config=DuelConfig(max_ticks=max_ticks))
+    duel = Duel(*setups, seed=seed + pair, config=DuelConfig(max_ticks=max_ticks, targeting_yaw=targeting_yaw))
     opponents = tuple(ScriptedOpponent(level, seed=s) for level, s in zip(levels, opponent_seeds))
     decisions = presses = attempts = accepted = velocity_packets = 0
 
@@ -126,8 +127,7 @@ def _initialize(start_gate):
     _start_gate = start_gate
 
 
-def _worker(indices, seed, max_ticks, mode, profile, mapped_client, mirrored_phases):
-    variant = dict(mapped_client=mapped_client, mirrored_phases=mirrored_phases)
+def _worker(indices, seed, max_ticks, mode, profile, variant):
     run_match(0, seed, min(max_ticks, 80), mode, **variant)
     if _start_gate is not None:
         _start_gate.wait(timeout=90)
@@ -147,13 +147,15 @@ def _worker(indices, seed, max_ticks, mode, profile, mapped_client, mirrored_pha
     return WorkerResult(matches, started, finished, cpu, peak if sys.platform == "darwin" else peak * 1024)
 
 
-def benchmark(mode, episodes, workers, seed, max_ticks, profile=None, *, mapped_client=True, mirrored_phases=False):
+def benchmark(mode, episodes, workers, seed, max_ticks, profile=None, *, mapped_client=True, mirrored_phases=False,
+              targeting_yaw=TargetingYaw.HEAD):
+    variant = dict(mapped_client=mapped_client, mirrored_phases=mirrored_phases, targeting_yaw=targeting_yaw)
     if workers == 1:
-        return [_worker(range(episodes), seed, max_ticks, mode, profile, mapped_client, mirrored_phases)]
+        return [_worker(range(episodes), seed, max_ticks, mode, profile, variant)]
     context = multiprocessing.get_context("spawn")
     with context.Pool(workers, initializer=_initialize, initargs=(context.Barrier(workers),)) as pool:
         return pool.starmap(_worker, ((range(i, episodes, workers), seed, max_ticks, mode, None,
-                                       mapped_client, mirrored_phases) for i in range(workers)))
+                                       variant) for i in range(workers)))
 
 
 def report(results, *, detailed):
@@ -201,6 +203,8 @@ def main():
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--seed", type=int, default=19)
     parser.add_argument("--client-model", choices=("legacy", "mapped"), default="mapped")
+    parser.add_argument("--targeting-yaw", choices=tuple(mode.value for mode in TargetingYaw), default="head",
+                        help="yaw source for the mapped scheduled client's entity pick")
     parser.add_argument("--mirrored-phases", action="store_true",
                         help="assign independent seeded phases and mirror timing streams with each setup")
     parser.add_argument("--profile", type=Path)
@@ -212,11 +216,16 @@ def main():
         parser.error("--profile requires a single 1-worker run")
     if args.mode == "direct" and args.mirrored_phases:
         parser.error("mirrored phases require a scheduler")
-    print(f"mode={args.mode} client_model={args.client_model} mirrored_phases={args.mirrored_phases} episodes={args.episodes} max_ticks={args.max_ticks} seed={args.seed}", flush=True)
+    if args.targeting_yaw == "body" and (args.mode == "direct" or args.client_model != "mapped"):
+        parser.error("--targeting-yaw body applies to the mapped scheduled client")
+    print(f"mode={args.mode} client_model={args.client_model} targeting_yaw={args.targeting_yaw} "
+          f"mirrored_phases={args.mirrored_phases} episodes={args.episodes} max_ticks={args.max_ticks} seed={args.seed}",
+          flush=True)
     for workers in args.workers:
         for repeat in range(args.repeat):
             results = benchmark(args.mode, args.episodes, workers, args.seed, args.max_ticks, args.profile,
-                                mapped_client=args.client_model == "mapped", mirrored_phases=args.mirrored_phases)
+                                mapped_client=args.client_model == "mapped", mirrored_phases=args.mirrored_phases,
+                                targeting_yaw=TargetingYaw(args.targeting_yaw))
             report(results, detailed=repeat == 0 and workers == args.workers[0])
 
 

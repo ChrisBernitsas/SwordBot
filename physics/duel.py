@@ -158,11 +158,17 @@ class TickResult:
     events: Tuple[Union[AttackEvent, MovementReport], ...]
 
 
+class TargetingYaw(str, Enum):
+    HEAD = "head"
+    BODY = "body"
+
+
 @dataclass(frozen=True)
 class DuelConfig:
     floor_height: int = 4
     slipperiness: float = 0.6
     max_ticks: int = 1200
+    targeting_yaw: TargetingYaw = TargetingYaw.HEAD
 
 
 class Duel:
@@ -180,6 +186,8 @@ class Duel:
                 or not isinstance(config.floor_height, int)
                 or not 0 < config.slipperiness <= 1):
             raise ValueError("expected a positive tick budget, integer floor and slipperiness in (0, 1]")
+        if config.targeting_yaw not in (TargetingYaw.HEAD, TargetingYaw.BODY):
+            raise ValueError("targeting_yaw must be head or body")
         setups = first, second
         for setup in setups:
             if (not 0 < setup.damage.health <= setup.damage.max_health or
@@ -300,9 +308,11 @@ class Duel:
         if mapped_client and client.blocking:
             # The use-input branch drains clicks even when polling changed the slot.
             blocking = continuing_use and not released
-        head = client.head_yaw if mapped_client and client.head_yaw is not None else yaw
+        pick_yaw = yaw
+        if mapped_client and self._config.targeting_yaw == TargetingYaw.HEAD and client.head_yaw is not None:
+            pick_yaw = client.head_yaw
         pick = pick_player(
-            ClientView(client.movement.position, head, pitch),
+            ClientView(client.movement.position, pick_yaw, pitch),
             ClientTarget(1 - player, player_bounds(opponent.feet)),
             floor_height=self._config.floor_height,
         )

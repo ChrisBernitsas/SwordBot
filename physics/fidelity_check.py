@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 from math import dist, sqrt
 from pathlib import Path
 
-from physics.duel import Duel, PlayerSetup
+from physics.duel import Duel, PlayerSetup, TargetingYaw
 from physics.movement import ClientMovement, FlatGround, step_movement
 from physics.validate_duel import action, by_id, read_trace, replay
 
@@ -66,22 +66,25 @@ def sprint_observations(server, clients):
                    f"{dist(new.velocity, after['motion']):.6g}")
 
 
-def suite(directory, windows, *, block_source, attack_source):
+def suite(directory, windows, *, block_source, attack_source, compare_body=False):
     server = read_trace(directory / "server.jsonl", 1, "shutdown")
     clients = tuple(read_trace(directory / name, 2, "manual") for name in ("lunar-main.jsonl", "oneclient-alt.jsonl"))
     print(directory, block_source, attack_source)
-    for mapped in (False, True):
+    models = [("legacy", False, TargetingYaw.HEAD), ("mapped", True, TargetingYaw.HEAD)]
+    if compare_body:
+        models.append(("mapped/body", True, TargetingYaw.BODY))
+    for label, mapped, yaw in models:
         totals, counts, errors = Counter(), Counter(), defaultdict(list)
         scored = 0
         for *after, ticks in windows:
             metrics, _, count = replay(server, clients, after, ticks, 4, 0, block_source,
-                                       attack_source=attack_source, mapped_client=mapped)
+                                       attack_source=attack_source, mapped_client=mapped, targeting_yaw=yaw)
             scored += count
             totals.update(metrics.flags)
             counts.update(metrics.counts)
             for name, values in metrics.errors.items():
                 errors[name[2:] if name[:2] in ("A ", "B ") else name].extend(values)
-        print(f"{'mapped' if mapped else 'legacy'} {scored}/{sum(w[-1] for w in windows)} scored ticks")
+        print(f"{label} {scored}/{sum(w[-1] for w in windows)} scored ticks")
         for name in (
             "ordered attack and move handlers per tick", "ordered attack IDs per tick", "ordered S12 wires per tick",
             "same-input damage acceptance", "same-input velocity presence",
@@ -97,10 +100,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", type=Path)
     parser.add_argument("followup", type=Path)
+    parser.add_argument("--compare-body", action="store_true")
     args = parser.parse_args()
-    suite(args.first, FIRST, block_source="key", attack_source="wire")
-    suite(args.followup, FOLLOWUP, block_source="key", attack_source="wire")
-    suite(args.followup, FOLLOWUP, block_source="edge", attack_source="edge")
+    suite(args.first, FIRST, block_source="key", attack_source="wire", compare_body=args.compare_body)
+    suite(args.followup, FOLLOWUP, block_source="key", attack_source="wire", compare_body=args.compare_body)
+    suite(args.followup, FOLLOWUP, block_source="edge", attack_source="edge", compare_body=args.compare_body)
 
 
 if __name__ == "__main__":

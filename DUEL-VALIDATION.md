@@ -95,3 +95,20 @@ Use the latest passive recorder in both clients. Swap the roles and keep the sam
 3. Make four settled controls from the same off-target aim. Turn onto Lunar, stop the mouse for about half a second, then tap once. Use the same resets. Finish and preserve the three traces as in trial 1.
 
 The extended loopback recorder includes the existing cache at START and the input callback, plus the viewer's direct `getLook(1)` at attack-down. Neither sample invokes the renderer pick. Mouse rows include the LWJGL event timestamp. Compare it within the mouse event stream and use trace ordering and the client tick field for dispatch grouping. This timestamp describes the device event supplied by LWJGL and does not prove a physical switch transition. Use the matched C0A/C02 and server handler stream as independent evidence when classifying inputs.
+
+### Trial 3. Stationary reach and lateral edges
+
+Use OneClient as the attacker and Lunar as the target. Follow the localhost setup above with both passive recorders and the diagnostic server running. Empty both hands, remove armor, turn off toggle sprint and stay in first-person Survival. The target stays idle. Set the attacker with `tp <OneClient> -443.5 4 -619.5 0 0`. Keep the attacker on that mark without moving the mouse or pressing a movement key.
+
+Run the following Lunar teleports in order from the server console, substituting the Lunar account name. Before each case, first send Lunar to a staging mark with `tp <Lunar> -443.5 4 -615.5 180 0` and wait one second. Moving directly between adjacent marks can fall below the tracker update threshold. Teleport from staging to the case mark, wait two seconds, focus OneClient, and tap attack once. Keep the mouse still and avoid generating an attack when focusing the window. Repeat the sequence once with the same staging and settling waits.
+
+| Case | Command | Mapped expectation |
+| --- | --- | --- |
+| Reach inside | `tp <Lunar> -443.5 4 -616.125 180 0` | Entity intercept at ~2.975 blocks |
+| Reach outside | `tp <Lunar> -443.5 4 -616.09375 180 0` | Intercept at ~3.00625 blocks, past reach |
+| Lateral inside | `tp <Lunar> -443.125 4 -617.5 180 0` | Target center offset .375 within expanded box |
+| Lateral outside | `tp <Lunar> -443.09375 4 -617.5 180 0` | Offset .40625 outside expanded box |
+
+Record both clients continuously. If focus or movement interferes, preserve the attempt and repeat that mark. Stop both recordings with J and shut down the server normally. Classify from measured visible positions and actual look vectors. A position command gives intended coordinates, and adjacent 1/32-block marks may be sensitive to tracker quantization and refresh cadence. For each down edge report the cache, C0A, C02, resolved server target, admission and accepted damage. Keep any apparent disagreement between expected and live pose, cache or outcome.
+
+The following live trial is reserved for same-tick and consecutive-tick clicks. Record actual down/up callbacks, tick membership, cached picks, C0A/C02 sequence and authoritative handler and damage results. The headless Java fixture provides deterministic same-tick coverage when manual presses fall on separate ticks. The simulator regression also covers the next-tick repick after a released miss and hurt-resistance rejection of a following tap.

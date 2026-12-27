@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from physics.benchmark import run_match
 from physics.damage import PlayerDamageState, Weapon
-from physics.duel import AttackIntent, Duel, DuelAction
+from physics.duel import AttackIntent, Duel, DuelAction, DuelConfig, TargetingYaw
 from physics.movement import FlatGround, MovementInput, step_movement
 from physics.scheduler import ArmSwing, DuelScheduler, SelectWeapon, SprintAction, Stage, SwordUse
 from physics.timing import TickClock
@@ -16,6 +16,58 @@ def idle(p, tick):
 
 
 class FidelityTests(unittest.TestCase):
+    def test_body_yaw_matches_a_recorded_flick_without_advancing_head_or_server_yaw(self):
+        # Same aim transition as Lunar trial 1, click 4.
+        for mode in TargetingYaw:
+            with self.subTest(mode=mode):
+                duel = Duel(player(0, yaw=18.095316), player(2),
+                            config=DuelConfig(targeting_yaw=mode))
+                scheduler = DuelScheduler(duel, delay_ns=lambda packet, now: 1 if packet.to_server else 0)
+                flick = replace(PUNCH, yaw=7.8297076, pitch=.34798375)
+                result = scheduler.step(lambda p, t: flick if not p else idle(p, t))
+                packets = [type(row.packet.payload) for row in result.packets
+                           if row.stage is Stage.GENERATED and row.packet.player == 0]
+                self.assertIs(packets[0], ArmSwing)
+                self.assertEqual(AttackIntent in packets, mode is TargetingYaw.BODY)
+                self.assertEqual(duel.server[0].yaw, 18.095316)
+                self.assertFalse(result.server.attacks)
+                following = scheduler.step(idle)
+                self.assertEqual([event.damage.accepted for event in following.server.attacks],
+                                 [True] if mode is TargetingYaw.BODY else [])
+
+    def test_boundary_bursts_preserve_pick_dispatch_admission_and_damage(self):
+        # Exact tracker-grid coordinates also used by the mapped fixture and manual runbook.
+        for x, z, hit in ((0, 3.375, True), (0, 3.40625, False),
+                          (.375, 2, True), (.40625, 2, False),
+                          (-.375, 2, True), (-.40625, 2, False)):
+            for mode in TargetingYaw:
+                with self.subTest(x=x, z=z, mode=mode):
+                    target = player(z)
+                    target = replace(target, movement=replace(target.movement, position=(x, 4, z)))
+                    duel = Duel(player(0), target, config=DuelConfig(targeting_yaw=mode))
+                    scheduler = DuelScheduler(duel)
+                    burst = replace(PUNCH, attack_presses=2)
+                    result = scheduler.step(lambda p, t: burst if not p else idle(p, t))
+                    wire = [type(row.packet.payload) for row in result.packets
+                            if row.stage is Stage.GENERATED and row.packet.player == 0
+                            and isinstance(row.packet.payload, (ArmSwing, AttackIntent))]
+                    self.assertEqual(wire, [ArmSwing, AttackIntent] * 2 if hit else [ArmSwing])
+                    self.assertEqual([event.admitted for event in result.server.attacks], [True, True] if hit else [])
+                    self.assertEqual([event.damage.accepted for event in result.server.attacks],
+                                     [True, False] if hit else [])
+
+    def test_next_tick_picks_again_after_released_miss(self):
+        duel = Duel(player(0, yaw=90), player(2), config=DuelConfig(targeting_yaw=TargetingYaw.BODY))
+        scheduler = DuelScheduler(duel)
+        miss = scheduler.step(lambda p, t: PUNCH if not p else idle(p, t))
+        self.assertFalse(miss.server.attacks)
+        self.assertEqual(duel.clients[0].miss_counter, 0)
+        hit = scheduler.step(lambda p, t: replace(PUNCH, yaw=0) if not p else idle(p, t))
+        self.assertTrue(hit.server.attacks[0].damage.accepted)
+        repeated = scheduler.step(lambda p, t: PUNCH if not p else idle(p, t))
+        self.assertTrue(repeated.server.attacks[0].admitted)
+        self.assertFalse(repeated.server.attacks[0].damage.accepted)
+
     def test_local_prediction_is_independent_of_server_rejection_and_reports(self):
         start = player(0)
         start = replace(start, movement=replace(start.movement, velocity=(.2, .03, .4), sprint_ticks=30))

@@ -26,8 +26,8 @@ Step by step, wants to understand why before building, short plain answers, uses
 | Simulated latency | Per-player directional delays and FIFO jitter, independent phases, frame task draining and client catch-up are implemented. Deterministic timing and combat cases pass. Aggregate comparison against both localhost captures and remaining timing differences are in [DUEL-LATENCY-RESULTS.md](DUEL-LATENCY-RESULTS.md). Live injected delay remains pending. |
 | Localhost duel validation | The [timing follow-up](DUEL-TIMING-RESULTS.md) confirms both clients’ markers, all 24 damage handlers, and 11,264 movement-handler motion comparisons. Lunar retained block across two false held-use spans. Observed packet ordering is checked separately from prediction. Opposed simultaneous attacks remain pending. |
 | Benchmark and reference opponents | Four observation-only simulator opponents match the Java decision and mouse-turn fixture. [DUEL-BENCHMARK.md](DUEL-BENCHMARK.md) records worker scaling, profiling, outcome metrics and the compiled-batch recommendation. |
-| Client fidelity | Targeted live captures confirm rejected sprint attack motion, packet-driven opponent positions, head yaw and ground transitions. Lunar body-look interpolation differs from mapped vanilla. Both tested clients aim with body yaw during flicks, while the stock 1.8.9 client uses head yaw. The mapped default is preserved pending the remaining boundary and click-order trials. See [DUEL-FIDELITY-RESULTS.md](DUEL-FIDELITY-RESULTS.md). |
-| Training | Pending. |
+| Client fidelity | Live captures confirm rejected sprint attack motion, packet-driven opponent position, head yaw and ground transitions. Both tested clients pick with body yaw during flicks. The scheduled simulator offers a shared body-yaw option with stock head yaw as the default. The mapped reach, lateral and click dispatch checks pass. Live boundary and click-burst confirmation remains pending. See [DUEL-FIDELITY-RESULTS.md](DUEL-FIDELITY-RESULTS.md). |
+| Training | Initial [flat-ground proof of learning](RL-PROOF-OF-LEARNING.md) specified. Authorization pending. |
 
 Use the private [ChrisBernitsas/SwordBot](https://github.com/ChrisBernitsas/SwordBot) repository as `origin`. Preserve its independent history and check the branch and worktree before editing. Use focused phase or feature branches and pull requests for changes that need review, as in Bedwars Bot. Keep `main` as the validated baseline.
 
@@ -98,6 +98,7 @@ For live tests, write a small TCP delay proxy between a client and the local ser
 accepts `localhost:<port>`).
 
 ### Policy
+- Use the [initial experiment specification](RL-PROOF-OF-LEARNING.md) for the first flat-ground run. The items below describe the longer-term policy design.
 - Observations: relative position/velocity, both yaws/pitches, ground/sprint/swing state, health, hurt timer, ping,
   recent own actions.
 - Actions at 20 Hz: W/S, A/D, jump, sprint, attack, block, mouse yaw/pitch. Keep the turn-speed cap and mouse steps.

@@ -219,13 +219,17 @@ public final class ClientFidelityOracle {
         }
         client.rotationPitch = client.rotationYaw = 0;
         client.rotationYawHead = 0;
-        remote.setPosition(0, 4, 3.39);
+        remote.setPosition(0, 4, 3.375);
         checkPick(renderer, mc, true);
-        remote.setPosition(0, 4, 3.41);
+        remote.setPosition(0, 4, 3.40625);
         checkPick(renderer, mc, false);
-        remote.setPosition(.41, 4, 2);
+        remote.setPosition(-.40625, 4, 2);
         checkPick(renderer, mc, false);
-        remote.setPosition(.39, 4, 2);
+        remote.setPosition(-.375, 4, 2);
+        checkPick(renderer, mc, true);
+        remote.setPosition(.40625, 4, 2);
+        checkPick(renderer, mc, false);
+        remote.setPosition(.375, 4, 2);
         checkPick(renderer, mc, true);
 
         // Change the look after picking. Each dispatched press still uses the same cache.

@@ -11,7 +11,7 @@ Treat client-visible observations as partial and time-dependent. Skills should h
 ## Sequencing
 
 1. Maintain the Python reference and validate local input, damage, movement, tracking and timing against mapped 1.8.9 and controlled localhost recordings. Keep packet and observation discrepancies visible in the reports.
-2. When separately authorized, evaluate a small Python proof-of-learning experiment and benchmark a controlled environment that uses the installed game as the reference engine.
+2. When separately authorized, run the [small Python proof of learning](RL-PROOF-OF-LEARNING.md). Use body-yaw targeting for Lunar/OneClient-oriented training and held-out stock head-yaw comparisons. Benchmark a controlled environment that uses the installed game as the reference engine as a subsequent milestone.
 3. Evaluate compiled CPU acceleration using measured bottlenecks and differential tests against the Python reference.
 4. Develop curriculum and population-based self-play with historical policies and specialists. Randomize latency independently for each side and retain controlled mirrored evaluations.
 5. Transfer validated combat components to Bedwars Bot at stable interfaces. Expand the mechanic and tactical curriculum in stages.
