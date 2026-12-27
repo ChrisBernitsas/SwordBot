@@ -16,6 +16,9 @@ from zipfile import BadZipFile, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "out"
 LAB_NAME = "recorder-lab.jar"
+BOT_NAME = "bot-and-recorder.jar"
+RECORDER_NAME = "recorder-only.jar"
+ARTIFACT_KINDS = {LAB_NAME: "lab", BOT_NAME: "bot", RECORDER_NAME: "recorder"}
 ONE_APP = Path("/Applications/OneClient.app")
 LUNAR_APP = Path("/Applications/Lunar Client.app")
 ONE_CLUSTER = "1.8.9 Fabric"
@@ -61,15 +64,15 @@ def active_swordbot(mods):
     for path in sorted(mods.glob("*.jar")):
         if path.is_file() and jar_kind(path):
             active.append(path)
-        elif path.name == LAB_NAME:
-            raise RuntimeError(f"Cannot replace an unrecognized lab JAR at {path}")
+        elif path.name in ARTIFACT_KINDS:
+            raise RuntimeError(f"Cannot replace an unrecognized SwordBot JAR at {path}")
     return active
 
 
-def verify(mods, expected):
-    installed = mods / LAB_NAME
-    if active_swordbot(mods) != [installed] or digest(installed) != expected or jar_kind(installed) != "lab":
-        raise RuntimeError(f"Expected exactly one active SwordBot JAR matching the lab build in {mods}")
+def verify(mods, expected, name=LAB_NAME):
+    installed = mods / name
+    if active_swordbot(mods) != [installed] or digest(installed) != expected or jar_kind(installed) != ARTIFACT_KINDS[name]:
+        raise RuntimeError(f"Expected exactly one active SwordBot JAR matching {name} in {mods}")
     print(f"Verified {installed}", flush=True)
 
 
@@ -146,7 +149,7 @@ def backup(path, directory):
 
 
 def install_lunar(mods, artifact, backups):
-    installed = mods / LAB_NAME
+    installed = mods / artifact.name
     previous = active_swordbot(mods)
     changed = [path for path in previous if path != installed or digest(path) != digest(artifact)]
     for path in changed:
@@ -163,7 +166,7 @@ def install_oneclient(cli, mods, artifact, backups):
         return call(str(cli), "cluster", ONE_CLUSTER, "package", *args)
 
     expected = digest(artifact, "sha1")  # OneClient package identity.
-    installed = mods / LAB_NAME
+    installed = mods / artifact.name
     known = {entry["hash"]: entry for entry in json.loads(package("list", "--kind", "mod", "--json"))["packages"]}
     manifest_path = mods.parent / ".oneclient-mods.json"
     manifest = json.loads(manifest_path.read_text())
@@ -191,7 +194,7 @@ def install_oneclient(cli, mods, artifact, backups):
         backup(path, backups)
     original_links = [(path, path.resolve() if path.is_symlink() else None,
                        backups / f"{path.stem}-{digest(path)[:16]}.jar") for path in previous]
-    entry = {"path": f"mods/{LAB_NAME}", "hash": expected}
+    entry = {"path": f"mods/{artifact.name}", "hash": expected}
     manifest_backup = backups / f"manifest-{digest(manifest_path)[:16]}.json"
     if previous or obsolete or entry not in manifest["entries"] or not installed.exists():
         atomic_copy(manifest_path, manifest_backup)
@@ -210,9 +213,9 @@ def install_oneclient(cli, mods, artifact, backups):
         elif not known[expected]["enabled"]:
             package("enable", expected)
         # The CLI may defer filesystem materialization until the next game launch.
-        expected_file = cached(expected, {"file_name": LAB_NAME})
+        expected_file = cached(expected, {"file_name": artifact.name})
         if not expected_file.is_file() or digest(expected_file) != digest(artifact):
-            raise RuntimeError("OneClient did not import the expected lab bytes into its package store")
+            raise RuntimeError("OneClient did not import the expected SwordBot bytes into its package store")
         if not installed.is_file():
             installed.symlink_to(expected_file)
             linked = True
@@ -227,7 +230,7 @@ def install_oneclient(cli, mods, artifact, backups):
                 staged = Path(temporary) / manifest_path.name
                 staged.write_text(json.dumps(latest, indent=2) + "\n")
                 staged.replace(manifest_path)
-        verify(mods, digest(artifact))
+        verify(mods, digest(artifact), artifact.name)
     except (OSError, RuntimeError, subprocess.SubprocessError):
         if linked:
             installed.unlink(missing_ok=True)
@@ -249,7 +252,7 @@ def install_oneclient(cli, mods, artifact, backups):
         raise
 
 
-def deploy(launch):
+def deploy(launch, *, fixed_duel=False):
     if platform.system() != "Darwin":
         raise RuntimeError("Deployment supports the macOS localhost test profiles")
     OUT.mkdir(exist_ok=True)
@@ -260,14 +263,22 @@ def deploy(launch):
             raise RuntimeError("Close both running Minecraft games before deploying")
         cli = oneclient_cli()
         mods = detect_profiles(cli, Path.home())
-        artifact = latest_build()
-        expected = digest(artifact)
+        if fixed_duel:
+            subprocess.run(("bash", "build.sh"), cwd=ROOT, check=True, timeout=240)
+            bot, recorder = OUT / BOT_NAME, OUT / RECORDER_NAME
+        else:
+            bot = recorder = latest_build()
+        for artifact in (bot, recorder):
+            if jar_kind(artifact) != ARTIFACT_KINDS[artifact.name]:
+                raise RuntimeError(f"Artifact does not match its expected mod type: {artifact}")
+        expected = digest(bot)
         active_swordbot(mods["lunar"])  # Preflight the destination before changing either profile.
         backups = OUT / "recorder-lab-backups"
-        install_oneclient(cli, mods["oneclient"], artifact, backups / "oneclient")
-        install_lunar(mods["lunar"], artifact, backups / "lunar")
-        verify(mods["lunar"], expected)
-        print(f"Lab SHA-256: {expected}\nBackup directory: {backups}", flush=True)
+        install_oneclient(cli, mods["oneclient"], bot, backups / "oneclient")
+        install_lunar(mods["lunar"], recorder, backups / "lunar")
+        verify(mods["lunar"], digest(recorder), recorder.name)
+        print(f"OneClient SHA-256: {expected}\nLunar SHA-256: {digest(recorder)}"
+              f"\nBackup directory: {backups}", flush=True)
         if launch:
             call("open", "-a", str(LUNAR_APP))
             print("Requested the Lunar Client launcher. Select its 1.8.9 Forge profile and press Launch Game.", flush=True)
@@ -278,4 +289,4 @@ def deploy(launch):
                 print("Opened OneClient. Select 1.8.9 Fabric and press Play if the game is not at its menu.", flush=True)
             else:
                 print("Launched OneClient's 1.8.9 Fabric game.", flush=True)
-            verify(mods["oneclient"], expected)
+            verify(mods["oneclient"], expected, bot.name)

@@ -1,11 +1,14 @@
 """Paired held-out audits of the fixed-rule controller and its three changes."""
 
+import argparse
+from contextlib import nullcontext
 import json
 from dataclasses import replace
 from itertools import product
+from unittest.mock import patch
 
 from learning.pilot_env import play
-from physics.duel import TargetingYaw
+from physics.duel import Duel, TargetingYaw
 from physics.fixed_rule import FixedRuleOpponent, has_pick
 from physics.scripted import ScriptedOpponent
 
@@ -50,6 +53,18 @@ class CounterOpponent:
                            observation, action.yaw, action.pitch)))
 
 
+def slowdown_audit():
+    """Alter only local attack prediction, with unchanged server admission and damage."""
+    for prediction in (True, False):
+        for gap in (1, 5):
+            trial = nullcontext() if prediction else patch.object(Duel, "_predict_client_attack", lambda *_: None)
+            with trial:
+                results = evaluate(lambda seed: RateLimited(seed, gap),
+                                   lambda seed: ScriptedOpponent("Medium", seed=seed), 97_431_000, 32)
+            print(json.dumps(dict(test="local_prediction", prediction=prediction, min_tap_gap=gap,
+                                  **results)), flush=True)
+
+
 def main():
     emit = lambda row: print(json.dumps(row), flush=True)
     factory = lambda level: lambda seed: ScriptedOpponent(level, seed=seed)
@@ -82,4 +97,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--slowdown", action="store_true", help="run only the local sprint-prediction ablation")
+    if parser.parse_args().slowdown:
+        slowdown_audit()
+    else:
+        main()

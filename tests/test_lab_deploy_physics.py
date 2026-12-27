@@ -8,7 +8,9 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from diagnostics.deploy_lab import LAB_NAME, active_swordbot, digest, install_lunar, install_oneclient, verify
+from diagnostics.deploy_lab import (
+    LAB_NAME, RECORDER_NAME, active_swordbot, digest, install_lunar, install_oneclient, verify,
+)
 
 
 def make_jar(path, cls, marker):
@@ -36,6 +38,23 @@ class LabDeploymentTests(unittest.TestCase):
             self.assertEqual(digest(mods / LAB_NAME), digest(artifact))
             self.assertTrue(unrelated.is_file())
             self.assertEqual([digest(path) for path in backups.iterdir()], [old_digest])
+
+    def test_lunar_switches_between_lab_and_passive_recorder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mods = root / "mods"
+            mods.mkdir()
+            lab = root / LAB_NAME
+            passive = root / RECORDER_NAME
+            make_jar(lab, "LocalLab", b"swordbotlocallab")
+            make_jar(passive, "Recorder", b"combatrecorder")
+            backups = root / "backups"
+            with redirect_stdout(io.StringIO()):
+                for source in (lab, passive, passive, lab):
+                    install_lunar(mods, source, backups)
+                    verify(mods, digest(source), source.name)
+            self.assertEqual(sorted(digest(path) for path in backups.iterdir()),
+                             sorted((digest(lab), digest(passive))))
 
     def test_oneclient_deferred_import_is_verified_and_noop_on_rerun(self):
         with tempfile.TemporaryDirectory() as directory:

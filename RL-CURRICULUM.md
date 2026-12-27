@@ -82,3 +82,5 @@ nohup out/rl-venv/bin/python -B -m learning.curriculum out/rl-curriculum-v1 --se
 ```
 
 Check progress with `tail -n 10 out/rl-curriculum-v1/progress.jsonl`. The run stores a manifest, update and evaluation curves, checkpoints at regular development checks, per-stage best checkpoints, the last update, and the selected checkpoint with its original tick count. It retains raw paired held-out results locally. The `complete` record shows why the run stopped and whether Easy cleared both gates. `progress.jsonl` records greedy and sampled wins, timeouts, damage, targeting, executed action distributions, phase timings and PPO diagnostics. Evaluate the completed run before changing the curriculum or increasing compute.
+
+The [completed-run diagnosis](RL-CURRICULUM-DIAGNOSIS.md) reports checkpoint progression, action ablations, throughput and the client-sprint-prediction experiment.

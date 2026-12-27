@@ -1,0 +1,36 @@
+"""Deploy the localhost bot and passive human recorder for a manual Fixed rule duel."""
+
+import argparse
+import shlex
+import subprocess
+from diagnostics.deploy_lab import OUT, ROOT, call, deploy
+from diagnostics.click_burst import socket_owners, wait_for
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--launch", action="store_true", help="open test clients and a diagnostic server console")
+    args = parser.parse_args()
+    try:
+        if args.launch:
+            properties = (ROOT / "server/server.properties").read_text().splitlines()
+            if "server-ip=127.0.0.1" not in properties or "server-port=25565" not in properties:
+                raise RuntimeError("Configure the existing server for 127.0.0.1:25565 before launching")
+            if socket_owners():
+                raise RuntimeError("Port 25565 is occupied. Stop the previous server before starting this duel.")
+        deploy(args.launch, fixed_duel=True)
+        if args.launch:
+            launcher = OUT / "fixed-duel-server.command"
+            launcher.write_text(f"#!/bin/bash\ncd {shlex.quote(str(ROOT))} || exit 1\nexec bash server.sh --duel-trace\n")
+            launcher.chmod(0o700)
+            call("open", "-g", "-a", "Terminal", str(launcher))
+            rows = wait_for(socket_owners, 30, "the manual duel server to listen on port 25565")
+            if [address for _, address in rows if "->" not in address] != ["127.0.0.1:25565"]:
+                raise RuntimeError("The manual duel server did not bind exclusively to 127.0.0.1:25565")
+            print("Server is listening. Join 127.0.0.1:25565 on both 1.8.9 clients.", flush=True)
+    except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(1, f"{error}\n")
+
+
+if __name__ == "__main__":
+    main()

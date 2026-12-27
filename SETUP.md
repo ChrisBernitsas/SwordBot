@@ -43,3 +43,27 @@ Local vanilla 1.8.9, flat world, port 25565. `stop` shuts it down. Join both cli
 
 ## Knockback summary
     python3 knockback.py <path to combat-recordings>
+
+## Human vs. Fixed rule
+
+With both games closed and the old server stopped, run:
+
+```sh
+python3 -B -m diagnostics.fixed_duel --launch
+```
+
+This builds and installs the bot plus recorder in OneClient's **1.8.9 Fabric** profile and the passive recorder in Lunar's **1.8.9 Forge** profile. It backs up replaced SwordBot JARs, checks that each profile has exactly one matching active JAR, requests launch on both clients, and opens a Terminal console for the traced server on `127.0.0.1:25565`. For just the deployment, omit `--launch`. If Lunar stays closed or at the launcher, open its 1.8.9 Forge game manually.
+
+1. Join `127.0.0.1:25565` on both accounts. Keep the bot off during setup. Set Survival, equip both with an unenchanted diamond sword and full diamond armor, then heal and select the sword. The console commands above set the common rules and equipment. Use both players' in-game names for positioning. Replace `Human` and `Bot` below.
+
+   ```text
+   gamemode 0 @a
+   tp Human -443.5 4 -618.5 0 0
+   tp Bot -443.5 4 -610.5 180 0
+   ```
+
+2. Press **J** on Lunar and on OneClient. Check each shows **Recording to …**. In OneClient press **N** until chat shows **Fixed rule (body-yaw clients)**. Starting at Medium that takes three presses.
+3. Press **B** on OneClient, then switch directly to Lunar with **Command+Tab**. Leave OneClient in gameplay. An Escape menu makes the bot release its controls. Fight one round, with no gear changes or healing mid-fight.
+4. Stop each recording with **J** while it is active. If a death or respawn already stopped the file, keep it and avoid accidentally starting another. Stop the OneClient bot with **B**, then type `stop` in the server console when done. Save the two displayed client filenames and the `recordings/duel.*/server.jsonl` path printed at startup. Keep all raw captures locally.
+
+Later, close both games and use `python3 -B -m diagnostics.click_burst deploy --launch` to restore the lab JARs for automated experiments.

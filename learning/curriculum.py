@@ -80,6 +80,15 @@ class Collector:
         self.profile["simulator_seconds"] += perf_counter() - start
         return None
 
+    def choose(self, heads, observations, hidden, updated):
+        if self.sampled:
+            logs = [head.log_softmax(-1) for head in heads]
+            picks = [torch.multinomial(head.exp(), 1, generator=self.generator) for head in logs]
+            probabilities = sum(head.gather(1, index) for head, index in zip(logs, picks)).flatten().tolist()
+            return torch.cat(picks, dim=1).tolist(), probabilities
+        choices = torch.stack([head.argmax(-1) for head in heads], dim=1).tolist()
+        return choices, [0.] * len(observations)
+
     @torch.no_grad()
     def collect(self, jobs):
         jobs = iter(jobs)
@@ -109,14 +118,7 @@ class Collector:
             hidden = torch.stack([match.hidden for match, _ in active]).unsqueeze(0)
             logits, estimates, updated = self.policy(features, hidden)
             heads = [head.squeeze(1) for head in logits.split(HEADS, dim=-1)]
-            if self.sampled:
-                logs = [head.log_softmax(-1) for head in heads]
-                picks = [torch.multinomial(head.exp(), 1, generator=self.generator) for head in logs]
-                probabilities = sum(head.gather(1, index) for head, index in zip(logs, picks)).flatten().tolist()
-                choices = torch.cat(picks, dim=1).tolist()
-            else:
-                choices = torch.stack([head.argmax(-1) for head in heads], dim=1).tolist()
-                probabilities = [0.] * len(active)
+            choices, probabilities = self.choose(heads, observations, hidden, updated)
             self.profile["inference_seconds"] += perf_counter() - start
             self.profile["inference_batches"] += 1
             self.profile["decisions"] += len(active)
