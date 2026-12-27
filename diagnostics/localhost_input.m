@@ -45,7 +45,7 @@ int main(int argc, const char **argv) {
             printf("Quartz posting permission: %s\n", CGPreflightPostEventAccess() ? "granted" : "missing");
             return CGPreflightPostEventAccess() ? 0 : 1;
         }
-        if (argc < 3 || !CGPreflightPostEventAccess()) return 1;
+        if (argc < 3) return 1;
         pid_t pid = (pid_t)atoi(argv[2]);
         if (pid <= 1) return 1;
         if (!has_local_game_socket(pid)) {
@@ -63,6 +63,10 @@ int main(int argc, const char **argv) {
         }
         int gap = argc == 4 ? atoi(argv[3]) : 0;
         if (![mode isEqualToString:@"pair"] || gap < 5 || gap > 250) return 1;
+        if (!CGPreflightPostEventAccess()) {
+            fprintf(stderr, "Quartz posting permission is required for the measured clicks.\n");
+            return 1;
+        }
         require_focus(pid);
         CGEventRef current = CGEventCreate(NULL);
         if (current == NULL) return 1;

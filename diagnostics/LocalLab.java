@@ -9,7 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiDisconnected;
+import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.client.gui.GuiMultiplayer;
 import net.minecraft.client.multiplayer.GuiConnecting;
@@ -79,13 +79,20 @@ public final class LocalLab {
     }
 
     private void execute(String command, JsonObject reply) throws IllegalAccessException {
+        GuiScreen screen = mc.currentScreen;
+        reply.addProperty("screen", screen == null ? "" : screen.getClass().getName());
+        reply.addProperty("world_loaded", mc.theWorld != null);
+        reply.addProperty("player_loaded", mc.thePlayer != null);
+        reply.addProperty("network_handler", mc.getNetHandler() != null);
         if ("join".equals(command)) {
             if (localConnection()) return;
-            if (mc.theWorld != null || mc.getNetHandler() != null || !(mc.currentScreen instanceof GuiMainMenu
-                    || mc.currentScreen instanceof GuiMultiplayer || mc.currentScreen instanceof GuiDisconnected)) {
-                throw new IllegalStateException("Leave this client at its main, multiplayer, or disconnected screen");
+            if (mc.theWorld != null || mc.thePlayer != null || mc.getNetHandler() != null || mc.isIntegratedServerRunning()) {
+                throw new IllegalStateException("Leave the current world or server before joining localhost");
             }
-            mc.displayGuiScreen(new GuiConnecting(new GuiMultiplayer(new GuiMainMenu()), mc,
+            if (screen instanceof GuiConnecting) throw new IllegalStateException("Finish or cancel the current connection first");
+            // Lunar's web home uses a substitute screen. Only session state gates joining here.
+            GuiScreen parent = screen == null ? new GuiMultiplayer(new GuiMainMenu()) : screen;
+            mc.displayGuiScreen(new GuiConnecting(parent, mc,
                     new ServerData("SwordBot localhost lab", HOST + ":" + PORT, false)));
             return;
         }
@@ -150,7 +157,7 @@ public final class LocalLab {
         reply.addProperty("name", mc.thePlayer.getName());
         reply.addProperty("id", mc.thePlayer.getEntityId());
         reply.addProperty("recording", recorder.recording());
-        reply.addProperty("screen", mc.currentScreen == null ? "" : mc.currentScreen.getClass().getSimpleName());
+        reply.addProperty("screen", mc.currentScreen == null ? "" : mc.currentScreen.getClass().getName());
         reply.addProperty("focused", mc.inGameHasFocus);
         reply.addProperty("active", Display.isActive());
         reply.addProperty("pause", mc.gameSettings.pauseOnLostFocus);

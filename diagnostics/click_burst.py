@@ -116,7 +116,8 @@ def lab_command(profile, command):
         if request.exists():
             request.unlink(missing_ok=True)
     if not result["ok"]:
-        raise RuntimeError(f"{profile} {command}: {result['error']}")
+        screen = result.get("screen") or "none"
+        raise RuntimeError(f"{profile} {command}: {result['error']} (screen: {screen})")
     return result
 
 
@@ -216,7 +217,7 @@ def restore_players(command, names, yaw):
 
 def collect(repeats, seed, *, setup_only=False):
     build_helper()
-    if subprocess.call((str(HELPER), "probe")):
+    if not setup_only and subprocess.call((str(HELPER), "probe")):
         raise RuntimeError("Open Terminal, grant it Accessibility permission, and rerun the input probe there.")
     if socket_owners():
         raise RuntimeError("Port 25565 is in use. Stop the previous runner with Ctrl+C, or use stop in the old server console.")
@@ -262,8 +263,12 @@ def collect(repeats, seed, *, setup_only=False):
                 raise RuntimeError("The listener is not owned by the harness server")
             command("gamerule naturalRegeneration false")
             print("Connecting the two open 1.8.9 clients to localhost…", flush=True)
+            prejoin = {}
+            setup_path = output / "setup.json"
             for profile in ("lunar", "oneclient"):
-                lab_command(profile, "join")
+                joined = lab_command(profile, "join")
+                prejoin[profile] = {key: joined.get(key) for key in ("screen", "world_loaded", "player_loaded", "network_handler")}
+                setup_path.write_text(json.dumps({"prejoin": prejoin}, indent=2) + "\n")
             pids = wait_for(lambda: local_peers_ready(listener), 30,
                             "both localhost clients. Check their screens for login or connection errors")
             profiles = identify_clients(pids)
@@ -292,11 +297,20 @@ def collect(repeats, seed, *, setup_only=False):
                 raise RuntimeError("Lunar did not release gameplay input without opening a menu")
             verified_clients()
             run(str(HELPER), "focus", str(profiles["oneclient"]))
-            require_setup("oneclient", lab_command("oneclient", "focus"), focus=True)
-            require_setup("lunar", lab_command("lunar", "status"))
+            one_setup = lab_command("oneclient", "focus")
+            lunar_setup = lab_command("lunar", "status")
+            require_setup("oneclient", one_setup, focus=True)
+            require_setup("lunar", lunar_setup)
+            if lunar_setup["active"] or lunar_setup["focused"]:
+                raise RuntimeError("Lunar retained input focus after OneClient activation")
+            after_ms = time.time_ns() // 1_000_000 - 500
+            wait_for(lambda: check_server(trace, ids, 0, after_ms), 4, "settled authoritative setup")
+            keys = ("id", "screen", "active", "focused", "pause", "perspective", "recording", "survival",
+                    "empty_hand", "armor_empty", "sprinting")
+            evidence = {profile: {key: state[key] for key in keys}
+                        for profile, state in (("lunar", lunar_setup), ("oneclient", one_setup))}
+            setup_path.write_text(json.dumps({"prejoin": prejoin, "gameplay": evidence}, indent=2) + "\n")
             if setup_only:
-                after_ms = time.time_ns() // 1_000_000 - 500
-                wait_for(lambda: check_server(trace, ids, 0, after_ms), 4, "settled authoritative setup")
                 print("Verified both client setups and OneClient gameplay focus. No clicks posted.")
                 return output
             for profile in ("lunar", "oneclient"):
