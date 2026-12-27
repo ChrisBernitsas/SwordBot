@@ -31,16 +31,25 @@ EXTRA_IDLE = (0.,) * 8
 
 
 class FeedForward(nn.Module):
-    def __init__(self, heads):
+    def __init__(self, heads, *, temperatures=None):
         super().__init__()
         self.heads = heads
         self.encoder = nn.Sequential(nn.Linear(SIZE, 72), nn.Tanh(), nn.Linear(72, 64), nn.Tanh())
         self.logits = nn.Linear(64, sum(heads))
         self.value = nn.Linear(64, 1)
+        scales = None
+        if temperatures is not None:
+            if len(temperatures) != len(heads) or any(not 0 < t < float("inf") for t in temperatures):
+                raise ValueError("each action head requires a finite positive temperature")
+            scales = torch.tensor([1 / t for size, t in zip(heads, temperatures) for _ in range(size)])
+        self.register_buffer("head_scales", scales, persistent=False)
 
     def forward(self, features, hidden):
         state = self.encoder(features)
-        return self.logits(state), self.value(state).squeeze(-1), hidden
+        logits = self.logits(state)
+        if self.head_scales is not None:
+            logits = logits * self.head_scales
+        return logits, self.value(state).squeeze(-1), hidden
 
 
 class StudyCollector(Collector):
