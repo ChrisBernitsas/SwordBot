@@ -282,3 +282,25 @@ python3 -B -m physics.benchmark --mode latency --mirrored-phases --episodes 320 
 ```
 
 **Readiness.** The simulator is suitable for the [bounded, offline proof of learning](RL-PROOF-OF-LEARNING.md) with single taps, subject to separate authorization. Complete the stationary live boundary and burst checks to finish this validation phase. Exact native polling/cache timing, tracker delays and injected-latency transfer remain open. Those limitations constrain live transfer and near-boundary claims. They do not require additional simulator features for the proposed Python experiment.
+
+## Live turn-and-click validation, trial 3
+
+The full stationary boundary session is preserved under `recordings/duel.eTnbP8fR/`. Lunar (ID 3), OneClient (ID 4) and the server passed schema, sequence, monotonic elapsed clock and normal-close checks. The two labeled client copies match their original files byte-for-byte. OneClient was grounded and stationary at `(-443.5, 4, -619.5)`, with body yaw, head yaw and pitch all zero. The visible Lunar box at each click was centered on the reported mark, with feet at Y 4. The matching server movement-handler states show the same feet coordinates, including on the misses. Both players were unarmored and Lunar held an iron sword without blocking. OneClient punched with an empty hand.
+
+| Case | Lunar X / Z | Ray result from recorded eye and box | OneClient ticks | Cache and wire, both repetitions | Server result |
+| --- | --- | --- | --- | --- | --- |
+| Reach inside | −443.5 / −616.125 | 2.97499999 blocks | 247, 3176 | ENTITY 3, C0A then C02 | Ticks 1577, 4506, both accepted, 1 HP each |
+| Reach outside | −443.5 / −616.09375 | 3.00624999 blocks | 1481, 3395 | MISS, C0A only | No attack request |
+| Lateral inside | −443.125 / −617.5 | 1.59999999 blocks, ray .025 block inside lateral face | 2001, 3620 | ENTITY 3, C0A then C02 | Ticks 3331, 4950, both accepted, 1 HP each |
+| Lateral outside | −443.09375 / −617.5 | No box intersection, ray .00625 block outside lateral face | 2500, 3987 | MISS, C0A only | No attack request |
+
+All eight planned samples matched the mapped client ray and had the same cache at START and the input callback. The two extra callbacks remain in the raw trace. Tick 1193 was a staging-mark miss at a 3.60-block ray intercept and sent only C0A. Tick 3159 had a valid reach-inside ENTITY cache but no C0A or C02. Focus changed from false at START to true at the callback, consistent with a focus-acquisition click. The recorder does not show the internal click queue. The focused retry at tick 3176 hit. The full session therefore has 10 down callbacks, nine swings and four attack requests. Geometry reproduced all 10 recorded cache kinds.
+
+The ordered OneClient stream of 4,077 movement reports and four attacks has a unique FIFO match to server handlers. C02 tap to handler was 13–18 ms. All four attacks targeted Lunar with zero pre-hit resistance and lowered HP from 20 to 16 over the session. Lunar received all four S12s, S19 hurt statuses and S06 health updates. Raw S12s were `[0, 2886, 3200]` for the centered hits and `[589, 2886, 3145]` for the lateral hits, identical across repetitions. The same-input diagnostic matched damage acceptance, final HP, resistance and wire velocity on all four. No server rejection was observed. These settled samples test the geometry and dispatch path with equal head/body yaw. They leave moving edges and click-burst timing open.
+
+SHA-256, Lunar / OneClient / server: `a614ee23b0ed39af23a3f715bf3229627b717c5c74c5a19d8667f194c76dadb3`, `274896cdf64d57b95973428dd62bf18e550755d32f13aaa05ce1e7da7c5cae0f`, `d42339f3ace3aa94e9b6d7c0cdbb54fcfda1f3fc24cdd2b058f2adbe34ad4a1a`.
+
+```sh
+p=recordings/duel.eTnbP8fR
+python3 -B -m physics.validate_duel "$p/server.jsonl" "$p/lunar-main.jsonl" "$p/oneclient-alt.jsonl" --timing
+```
