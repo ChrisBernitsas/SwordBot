@@ -3,7 +3,7 @@ package com.example;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.File;
-import java.net.InetSocketAddress;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -69,16 +69,11 @@ public final class LocalLab {
     }
 
     private boolean localConnection() throws IllegalAccessException {
-        if (mc.thePlayer == null || mc.getNetHandler() == null || mc.getCurrentServerData() == null
-                || !mc.getCurrentServerData().serverIP.matches("(?i)(localhost|127[.]0[.]0[.]1)(:25565)?")) return false;
-        Object remote = Recorder.findChannel(mc.getNetHandler().getNetworkManager()).remoteAddress();
-        if (!(remote instanceof InetSocketAddress)) return false;
-        InetSocketAddress address = (InetSocketAddress) remote;
-        return address.getPort() == PORT && address.getAddress() != null
-                && HOST.equals(address.getAddress().getHostAddress());
+        return mc.thePlayer != null && mc.getNetHandler() != null
+                && Recorder.isLabSocket(Recorder.findChannel(mc.getNetHandler().getNetworkManager()));
     }
 
-    private void execute(String command, JsonObject reply) throws IllegalAccessException {
+    private void execute(String command, JsonObject reply) throws IllegalAccessException, IOException {
         GuiScreen screen = mc.currentScreen;
         reply.addProperty("screen", screen == null ? "" : screen.getClass().getName());
         reply.addProperty("world_loaded", mc.theWorld != null);
@@ -98,6 +93,16 @@ public final class LocalLab {
         }
         boolean connected = localConnection();
         reply.addProperty("connected", connected);
+        if ("quit".equals(command)) {
+            if (!connected && (mc.theWorld != null || mc.thePlayer != null || mc.getNetHandler() != null
+                    || mc.isIntegratedServerRunning() || screen instanceof GuiConnecting)) {
+                throw new IllegalStateException("Leave the active non-lab session before closing this client");
+            }
+            Recorder recorder = Recorder.instance();
+            if (recorder != null && recorder.recording()) recorder.stop("manual", "Recording saved");
+            mc.shutdown();
+            return;
+        }
         if (!connected) {
             if ("status".equals(command)) return;
             throw new IllegalStateException("Client is not in the IPv4 localhost lab world");
@@ -143,6 +148,7 @@ public final class LocalLab {
             case "stop":
                 if (recorder.recording()) recorder.stop("manual", "Recording saved");
                 break;
+            case "flush": recorder.flushRecording(); break;
             case "restore":
                 if (originalPause != null) {
                     mc.setIngameNotInFocus();

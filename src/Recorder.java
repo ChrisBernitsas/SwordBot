@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.lang.reflect.Field;
+import java.net.InetSocketAddress;
 import java.util.Locale;
 
 import com.google.gson.JsonPrimitive;
@@ -182,6 +183,12 @@ public class Recorder {
 
     boolean recording() { return out != null; }
 
+    void flushRecording() throws IOException {
+        if (out == null) throw new IllegalStateException("No active recorder to flush");
+        events.drainTo(out);
+        out.flush();
+    }
+
     void start() {
         if (mc.thePlayer == null || mc.theWorld == null || mc.getNetHandler() == null) return;
         try {
@@ -195,6 +202,7 @@ public class Recorder {
             playerId = mc.thePlayer.getEntityId();
             tick = 0;
             String server = mc.getCurrentServerData() == null ? "singleplayer" : mc.getCurrentServerData().serverIP;
+            if (isLabSocket(channel)) server = "127.0.0.1:25565";
             timing = server.matches("(?i)(localhost|127[.]0[.]0[.]1)(:[0-9]+)?");
             events.add("start", ",\"schema\":2,\"me\":" + playerId + ",\"server\":" + new JsonPrimitive(server)
                     + (timing ? ",\"timing\":true,\"aim_samples\":true,\"aim_cache_at_start\":true" : ""));
@@ -222,6 +230,13 @@ public class Recorder {
         channel = null;
         world = null;
         if (message != null) say(message);
+    }
+
+    static boolean isLabSocket(Channel channel) {
+        if (!channel.isOpen() || !(channel.remoteAddress() instanceof InetSocketAddress)) return false;
+        InetSocketAddress address = (InetSocketAddress) channel.remoteAddress();
+        return address.getPort() == 25565 && address.getAddress() != null
+                && "127.0.0.1".equals(address.getAddress().getHostAddress());
     }
 
     /** Found by type so it does not depend on the field's name. */

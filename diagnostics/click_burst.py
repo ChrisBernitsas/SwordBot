@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from diagnostics.analyze_click_burst import automated
 from diagnostics.deploy_lab import deploy
+from diagnostics.experiments import TARGET, plan
 from physics.validate_duel import by_id
 
 
@@ -20,17 +21,15 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "out/localhost-input"
 PORT = "127.0.0.1:25565"
 ATTACKER = (-443.5, 4, -619.5)
-TARGET = (-443.5, 4, -617.5)
 PROFILE_DIRS = {
     "lunar": Path.home() / "Library/Application Support/minecraft/combat-recordings",
     "oneclient": Path.home() / "Library/Application Support/Polyfrost/OneClient/.minecraft/combat-recordings",
 }
 TRACE_NAMES = {"lunar": "lunar-main.jsonl", "oneclient": "oneclient-alt.jsonl"}
-GAPS_MS = (6, 15, 30, 45, 55, 75, 100, 150, 200)
 
 
 def run(*args):
-    return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
+    return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE, timeout=25).stdout.strip()
 
 
 def build_helper():
@@ -38,6 +37,7 @@ def build_helper():
     HELPER.parent.mkdir(exist_ok=True)
     if not HELPER.exists() or HELPER.stat().st_mtime_ns < source.stat().st_mtime_ns:
         run("clang", "-Wall", "-Wextra", "-fobjc-arc", "-framework", "AppKit", "-framework", "CoreGraphics",
+            "-framework", "ApplicationServices",
             str(source), "-o", str(HELPER))
 
 
@@ -68,13 +68,15 @@ def socket_owners():
     return tuple(socket_rows(result.stdout))
 
 
-def client_sockets(rows, server_pid):
+def client_sockets(rows, server_pid, login_peers=None):
     listeners = {(pid, address) for pid, address in rows if "->" not in address}
     if listeners != {(server_pid, PORT)}:
         raise RuntimeError("Expected only the harness server listening at 127.0.0.1:25565")
     peers = {address.partition("->")[2] for pid, address in rows if pid == server_pid and "->" in address}
     if any(not re.fullmatch(r"127\.0\.0\.1:\d+", peer) for peer in peers):
         raise RuntimeError("Found an unexpected server peer")
+    if login_peers is not None:
+        peers &= login_peers
     clients = {pid for pid, address in rows if address.partition("->")[0] in peers and address.endswith("->" + PORT)}
     if len(clients) != 2 or len(peers) != 2:
         raise RuntimeError("Expected two distinct, connected local Minecraft processes")
@@ -140,10 +142,38 @@ def require_setup(profile, state, *, focus=False):
         raise RuntimeError(f"{profile}: {'; '.join(problems)}")
 
 
-def local_peers_ready(listener):
-    rows = socket_owners()
-    peers = [(pid, address) for pid, address in rows if pid == listener and "->" in address]
-    return client_sockets(rows, listener) if len(peers) >= 2 else None
+def focus_attacker(pid, *, pointer=False):
+    def focus():
+        state = lab_command("oneclient", "status")
+        if not state.get("active"):
+            run(str(HELPER), "focus", str(pid))
+            return None
+        if not state.get("focused") or state.get("screen"):
+            return lab_command("oneclient", "focus")
+        return state
+
+    run(str(HELPER), "focus-input" if pointer else "focus", str(pid))
+    state = wait_for(focus, 6, "OneClient to acquire gameplay focus after native window activation")
+    require_setup("oneclient", state, focus=True)
+    # Drain any cursor repositioning from the focus handoff before the next server pose reset.
+    time.sleep(.25)
+    return state
+
+
+def logged_in_peers(console, names, profiles):
+    ports = dict(re.findall(r"([a-zA-Z0-9_]+)\[/127\.0\.0\.1:(\d+)\] logged in with entity id", console))
+    if not all(name in ports for name in names.values()):
+        return None
+    return {f"127.0.0.1:{ports[name]}": profiles[profile] for profile, name in names.items()}
+
+
+def verify_game_sockets(rows, listener, peers):
+    entries = set(rows)
+    listeners = {(pid, address) for pid, address in rows if "->" not in address}
+    if listeners != {(listener, PORT)}:
+        raise RuntimeError("The harness loopback listener changed during the experiment")
+    return all((listener, f"{PORT}->{peer}") in entries and (pid, f"{peer}->{PORT}") in entries
+               for peer, pid in peers.items())
 
 
 def recent_rows(path, size=48_000):
@@ -172,7 +202,7 @@ def recording_path(profile, before):
         return path, start["me"]
 
 
-def check_start(trace, client_id, target_id, yaw, after_ms):
+def check_start(trace, client_id, target_id, yaw, after_ms, *, target_feet, pick):
     starts = [r for r in recent_rows(trace) if r["type"] == "tick_start" and r["ms"] >= after_ms]
     if not starts:
         return False
@@ -186,17 +216,23 @@ def check_start(trace, client_id, target_id, yaw, after_ms):
            for key, wanted in (("yaw", yaw), ("headYaw", yaw), ("pitch", 0))):
         return False
     cached = aim.get("cached") or {}
-    return (cached.get("kind") == "MISS" if yaw else cached.get("kind") == "ENTITY" and cached.get("id") == target_id)
+    target = next((player for player in aim["players"] if player["id"] == target_id), None)
+    if target is None:
+        return False
+    lo, hi = target["box"]
+    feet = ((lo[0] + hi[0]) / 2, lo[1], (lo[2] + hi[2]) / 2)
+    return (max(abs(a - b) for a, b in zip(feet, target_feet)) < .001 and cached.get("kind") == pick
+            and (pick != "ENTITY" or cached.get("id") == target_id))
 
 
-def check_server(trace, ids, yaw, after_ms):
+def check_server(trace, ids, yaw, after_ms, target=TARGET):
     end = next((r for r in reversed(recent_rows(trace)) if r["type"] == "tick_end"), None)
     if end is None or end["ms"] < after_ms:
         return False
     players = by_id(end)
     if players.keys() != set(ids.values()):
         return False
-    for profile, pos, angle in (("oneclient", ATTACKER, yaw), ("lunar", TARGET, 180)):
+    for profile, pos, angle in (("oneclient", ATTACKER, yaw), ("lunar", target, 180)):
         player = players[ids[profile]]
         if (max(abs(a-b) for a, b in zip(player["pos"], pos)) > .001
                 or abs((player["yaw"] - angle + 180) % 360 - 180) > .01
@@ -207,15 +243,15 @@ def check_server(trace, ids, yaw, after_ms):
     return True
 
 
-def restore_players(command, names, yaw):
-    for profile, pos, angle in (("oneclient", ATTACKER, yaw), ("lunar", TARGET, 180)):
+def restore_players(command, names, yaw, target=TARGET):
+    for profile, pos, angle in (("oneclient", ATTACKER, yaw), ("lunar", target, 180)):
         name = names[profile]
         x, y, z = pos
         command(f"tp {name} {x} {y} {z} {angle} 0")
         command(f"effect {name} 6 1 4 true")
 
 
-def collect(repeats, seed, *, setup_only=False):
+def collect(repeats, seed, *, setup_only=False, prepare_clients=None, experiments=("click-burst",), max_attempts=3):
     build_helper()
     if not setup_only and subprocess.call((str(HELPER), "probe")):
         raise RuntimeError("Open Terminal, grant it Accessibility permission, and rerun the input probe there.")
@@ -231,6 +267,7 @@ def collect(repeats, seed, *, setup_only=False):
     console_path = output / "server-console.log"
     paths, ids, names, profiles = {}, {}, {}, {}
     prepared, started = set(), set()
+    game_peers = None
     trace = None
     with console_path.open("w") as log:
         server = subprocess.Popen(("bash", "server.sh", "--duel-trace"), stdin=subprocess.PIPE,
@@ -249,9 +286,8 @@ def collect(repeats, seed, *, setup_only=False):
                 return (ROOT / "server" / match.group(1)).resolve()
 
         def verified_clients():
-            current = client_sockets(socket_owners(), listener)
-            if current != set(profiles.values()):
-                raise RuntimeError("A client connection changed during the experiment")
+            wait_for(lambda: verify_game_sockets(socket_owners(), listener, game_peers), 2,
+                     "the two authenticated gameplay sockets")
 
         try:
             trace = wait_for(server_ready, 45, "loopback diagnostic server")
@@ -262,47 +298,56 @@ def collect(repeats, seed, *, setup_only=False):
             if listener != server.pid and int(run("ps", "-p", str(listener), "-o", "ppid=")) != server.pid:
                 raise RuntimeError("The listener is not owned by the harness server")
             command("gamerule naturalRegeneration false")
+            if prepare_clients is not None:
+                prepare_clients()
             print("Connecting the two open 1.8.9 clients to localhost…", flush=True)
             prejoin = {}
             setup_path = output / "setup.json"
             for profile in ("lunar", "oneclient"):
-                joined = lab_command(profile, "join")
+                if prepare_clients is None:
+                    joined = lab_command(profile, "join")
+                else:
+                    state = lab_command(profile, "status")
+                    if state["connected"] or (state.get("screen") or "").endswith("GuiConnecting"):
+                        joined = state
+                    else:
+                        joined = lab_command(profile, "join")
                 prejoin[profile] = {key: joined.get(key) for key in ("screen", "world_loaded", "player_loaded", "network_handler")}
                 setup_path.write_text(json.dumps({"prejoin": prejoin}, indent=2) + "\n")
-            pids = wait_for(lambda: local_peers_ready(listener), 30,
-                            "both localhost clients. Check their screens for login or connection errors")
-            profiles = identify_clients(pids)
-            spawn_ready_at = time.monotonic() + 4
             for profile in ("lunar", "oneclient"):
-                verified_clients()
-
                 def local_status():
                     result = lab_command(profile, "status")
                     return result if result["connected"] else None
 
-                state = wait_for(local_status, 15, f"{profile} to finish logging in to the lab world")
+                state = wait_for(local_status, 30, f"{profile} to finish logging in to the lab world")
                 if state["recording"]:
                     raise RuntimeError(f"{profile} already has a J recording running. Stop and save it before retrying.")
                 name = state["name"]
                 if not re.fullmatch(r"[a-zA-Z0-9_]{1,16}", name) or name.casefold() in (n.casefold() for n in names.values()):
                     raise RuntimeError("Lab clients must report distinct, valid names")
                 names[profile], ids[profile] = name, state["id"]
+            ports = wait_for(lambda: logged_in_peers(console_path.read_text(), names, dict.fromkeys(names)), 4,
+                             "both authenticated loopback player endpoints")
+            profiles = identify_clients(client_sockets(socket_owners(), listener, set(ports)))
+            game_peers = logged_in_peers(console_path.read_text(), names, profiles)
+            verified_clients()
+            spawn_ready_at = time.monotonic() + 4
+            for profile, name in names.items():
                 command(f"gamemode 0 {name}")
                 wait_for(lambda: lab_command(profile, "status").get("survival"), 5, f"{profile} Survival mode")
                 prepared.add(profile)
                 require_setup(profile, lab_command(profile, "prepare"))
-            restore_players(command, names, 0)
             released = lab_command("lunar", "release")
             if released["focused"] or released["screen"]:
                 raise RuntimeError("Lunar did not release gameplay input without opening a menu")
             verified_clients()
-            run(str(HELPER), "focus", str(profiles["oneclient"]))
-            one_setup = lab_command("oneclient", "focus")
+            one_setup = focus_attacker(profiles["oneclient"])
             lunar_setup = lab_command("lunar", "status")
             require_setup("oneclient", one_setup, focus=True)
             require_setup("lunar", lunar_setup)
             if lunar_setup["active"] or lunar_setup["focused"]:
                 raise RuntimeError("Lunar retained input focus after OneClient activation")
+            restore_players(command, names, 0)
             after_ms = time.time_ns() // 1_000_000 - 500
             wait_for(lambda: check_server(trace, ids, 0, after_ms), 4, "settled authoritative setup")
             keys = ("id", "screen", "active", "focused", "pause", "perspective", "recording", "survival",
@@ -323,55 +368,90 @@ def collect(repeats, seed, *, setup_only=False):
                 if recorded_id != ids[profile]:
                     raise RuntimeError(f"{profile} recorder player changed during setup")
             time.sleep(max(0, spawn_ready_at - time.monotonic()))
-            schedule = [(yaw, gap) for yaw in (0, 30) for gap in GAPS_MS for _ in range(repeats)]
+            schedule = tuple(plan(experiments, repeats, seed))
             rng = random.Random(seed)
-            rng.shuffle(schedule)
             with (output / "stimulus.jsonl").open("x", buffering=1) as manifest:
-                print(json.dumps({"seed": seed, "repeats": repeats, "attacker": ids["oneclient"], "target": ids["lunar"]}),
+                print(json.dumps({"seed": seed, "repeats": repeats, "experiments": experiments,
+                                  "attacker": ids["oneclient"], "target": ids["lunar"]}),
                       file=manifest)
-                for index, (yaw, gap) in enumerate(schedule, 1):
+                def perform_trial(index, case, attempt, trial):
                     verified_clients()
-                    restore_players(command, names, yaw)
-                    time.sleep(1.5)
-                    after_ms = time.time_ns() // 1_000_000 - 500
-                    wait_for(lambda: check_server(trace, ids, yaw, after_ms), 3, "settled authoritative setup")
-                    wait_for(lambda: check_start(paths["oneclient"], ids["oneclient"], ids["lunar"], yaw, after_ms),
-                             3, "focused OneClient at the intended cached pick")
+                    try:
+                        focus_attacker(profiles["oneclient"], pointer=True)
+                        restore_players(command, names, trial.yaw, trial.target)
+                        time.sleep(1.5)
+                        after_ms = time.time_ns() // 1_000_000 - 500
+                        wait_for(lambda: check_server(trace, ids, trial.yaw, after_ms, trial.target), 3,
+                                 "settled authoritative setup")
+                        wait_for(lambda: check_start(paths["oneclient"], ids["oneclient"], ids["lunar"], trial.yaw,
+                                                     after_ms, target_feet=trial.target, pick=trial.pick),
+                                 3, "focused OneClient at the intended cached pick")
+                    except (RuntimeError, subprocess.SubprocessError) as error:
+                        print(json.dumps(dict(trial=index, case=case, attempt=attempt, experiment=trial.experiment,
+                                              setup_error=str(error))), file=manifest)
+                        print(f"Case {case}/{len(schedule)} attempt {attempt}: {error}", flush=True)
+                        return False
                     verified_clients()
                     phase_ms = rng.randrange(50)
                     time.sleep(phase_ms / 1000)
                     before_ms = time.time_ns() // 1_000_000
-                    print(json.dumps(dict(trial=index, yaw=yaw, gap_ms=gap, phase_ms=phase_ms, start_ms=before_ms)),
+                    route = "keyboard" if trial.action == "walk" else ("hid", "session")[(attempt - 1) % 2]
+                    print(json.dumps(dict(trial=index, case=case, attempt=attempt, experiment=trial.experiment, action=trial.action,
+                                          yaw=trial.yaw, gap_ms=trial.ms, pick=trial.pick, target_feet=trial.target,
+                                          route=route, phase_ms=phase_ms, start_ms=before_ms)),
                           file=manifest)
-                    actual_gap = float(run(str(HELPER), "pair", str(profiles["oneclient"]), str(gap)))
+                    args = (str(trial.ms),) if route == "keyboard" else (str(trial.ms), route)
+                    try:
+                        posted = run(str(HELPER), trial.action, str(profiles["oneclient"]), *args)
+                    except subprocess.CalledProcessError as error:
+                        print(json.dumps(dict(trial=index, native_error=error.returncode,
+                                              end_ms=time.time_ns() // 1_000_000)), file=manifest)
+                        print(f"Case {case}/{len(schedule)} attempt {attempt}: native input helper exited {error.returncode}",
+                              flush=True)
+                        return False
+                    actual_gap = float(posted) if trial.action == "pair" else None
                     time.sleep(.5)
+                    lab_command("oneclient", "flush")
+                    rows = [row for row in recent_rows(paths["oneclient"]) if row["ms"] >= before_ms]
+                    if trial.action == "walk":
+                        captured = any(row["type"] == "tick" and row["keys"]["w"] for row in rows)
+                    else:
+                        edges = [row["down"] for row in rows if row["type"] == "input" and row.get("binding") == "attack"]
+                        captured = edges == ([True, False] if trial.action == "tap" else [True, False] * 2)
                     print(json.dumps(dict(trial=index, posted_gap_ms=actual_gap, end_ms=time.time_ns() // 1_000_000)),
                           file=manifest)
-                    print(f"Trial {index}/{len(schedule)} {'off' if yaw else 'on'} target, {gap} ms", flush=True)
-                    if index == 1:
-                        wait_for(lambda: any(r["type"] == "input" and r.get("binding") == "attack"
-                                             and r["ms"] >= before_ms for r in recent_rows(paths["oneclient"])),
-                                 3, "OneClient LWJGL input after Quartz posts")
+                    print(f"Case {case}/{len(schedule)} {trial.experiment}, {trial.pick}, {trial.ms} ms, "
+                          f"attempt {attempt}{'' if captured else ' — no input acknowledgement'}", flush=True)
+                    return captured
+
+                index = 0
+                for case, trial in enumerate(schedule, 1):
+                    for attempt in range(1, max_attempts + 1):
+                        index += 1
+                        if perform_trial(index, case, attempt, trial):
+                            break
         finally:
             for profile in ("oneclient", "lunar"):
                 if profile not in started and profile not in prepared:
                     continue
                 try:
-                    verified_clients()
-                    if profile in started:
-                        lab_command(profile, "stop")
-                    if profile in paths:
-                        wait_for(lambda: (fresh_ends(paths[profile]) or {}).get("type") == "end", 5,
-                                 f"clean {profile} recording stop")
-                    if profile in prepared:
-                        lab_command(profile, "restore")
+                    if lab_command(profile, "status").get("connected"):
+                        if profile in started:
+                            lab_command(profile, "stop")
+                        if profile in prepared:
+                            lab_command(profile, "restore")
                 except (RuntimeError, OSError, subprocess.SubprocessError) as error:
                     print(f"Recorder cleanup for {profile}: {error}")
-                if profile in paths:
-                    shutil.copyfile(paths[profile], output / TRACE_NAMES[profile])
             if server.poll() is None:
                 command("stop")
                 server.wait(timeout=20)
+            for profile, path in paths.items():
+                try:
+                    wait_for(lambda: (fresh_ends(path) or {}).get("type") == "end", 3,
+                             f"closed {profile} recording")
+                except RuntimeError as error:
+                    print(error)
+                shutil.copyfile(path, output / TRACE_NAMES[profile])
             if trace is not None and trace.exists():
                 shutil.copyfile(trace, output / "server.jsonl")
     return output

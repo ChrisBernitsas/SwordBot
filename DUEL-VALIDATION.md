@@ -1,5 +1,20 @@
 # Validate a flat-ground duel on localhost
 
+## Automated macOS integration suite
+
+From SwordBot, run the lifecycle harness for the existing Lunar Forge 1.8.9 and OneClient 1.8.9 Fabric profiles:
+
+```sh
+python3 -B -m diagnostics.integration --experiment click-burst
+python3 -B -m diagnostics.integration --experiment movement --experiment targeting --experiment combat
+```
+
+The harness verifies the built and deployed lab JARs and reuses matching, responsive clients. On an update or `--restart` it asks the test games to quit normally, deploys, then starts its own server and launches both clients. OneClient uses its installed-version launcher CLI. Lunar uses its official play link to exactly `127.0.0.1:25565` with the launcher's selected Forge 1.8.9 profile. The lab and its TCP checks verify the actual game endpoint and both distinct client processes. The harness refuses to adopt an occupied port without ownership of its console. If native input permission is missing in the invoking process, the harness starts a Terminal child and preserves its log under `out/integration-terminal.*`. Terminal needs Accessibility permission. [Lunar play link reference](https://lunarclient.dev/deep-links/play)
+
+Use `--setup-only` to verify the connected games and the focus transfer before collecting input. A single invocation can select each experiment once and keep both games connected across them. The runner restores positions, HP, resistance and aim before each stimulus. `movement` holds native W for 450 ms and checks both client and server forward displacement. `targeting` brackets the two stationary edges with native single taps. `combat` sends centered native click pairs 100 ms apart. `click-burst` varies the spacing and classifies actual tick membership. All synthetic button and key transitions go through the game's OS input path. The native helper validates the loopback socket, raises the OneClient window and verifies the foreground PID. No client lab command dispatches attacks or movement.
+
+The bounded `Trial` plans in `diagnostics/experiments.py` specify pose, cache, input and interval. New experiments can reuse connection setup, focus, resets, recorder lifecycle, manifests and the analyzer. Future policy evaluation can use the same native input adapter after defining its client-visible observations and bounded input policy. Policy execution and training are outside this harness. The server and native inputs remain localhost-only. The helper moves an off-display game window onto the main display and checks that the native pointer is inside an unobstructed gameplay window before clicking. Recorder flushes run after the stimulus so buffered records are visible to the acknowledgement check. Retries use a fresh reset and are labeled separately with their Quartz route. Completed or partial runs stay under the printed `recordings/click-burst.*` directory with the stimulus manifest, raw capture copies, setup evidence and console log. Known setup, input, socket and coverage failures return a nonzero status.
+
 ## Setup
 
 1. Stop any existing localhost server from its console with `stop`. From SwordBot run `bash server.sh --duel-trace`. The opt-in agent builds against the pinned vanilla 1.8.9 JAR and the launcher checks loopback binding. Keep the terminal open and note the printed `recordings/duel.*/server.jsonl` path.
