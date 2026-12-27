@@ -1,5 +1,7 @@
 import com.mojang.authlib.GameProfile;
+import com.google.common.base.Predicate;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -11,6 +13,7 @@ import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.client.multiplayer.PlayerControllerMP;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.network.NetHandlerPlayClient;
+import net.minecraft.client.renderer.EntityRenderer;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityTrackerEntry;
 import net.minecraft.network.play.server.S14PacketEntity;
@@ -21,7 +24,9 @@ import net.minecraft.network.Packet;
 import net.minecraft.profiler.Profiler;
 import net.minecraft.scoreboard.Scoreboard;
 import net.minecraft.stats.StatFileWriter;
+import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.BlockPos;
+import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.util.Vec3;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldProviderSurface;
@@ -47,6 +52,11 @@ public final class ClientFidelityOracle {
         protected int getRenderDistanceChunks() { return 8; }
         public BlockPos getSpawnPoint() { return new BlockPos(0, 4, 0); }
         public Scoreboard getScoreboard() { return new Scoreboard(); }
+        @Override public MovingObjectPosition rayTraceBlocks(Vec3 from, Vec3 to,
+                boolean liquid, boolean ignoreNoBox, boolean lastMiss) {
+            return lastMiss ? new MovingObjectPosition(MovingObjectPosition.MovingObjectType.MISS,
+                    to, null, new BlockPos(to)) : null;
+        }
     }
 
     private static final class ClientConnection extends NetHandlerPlayClient {
@@ -62,6 +72,11 @@ public final class ClientFidelityOracle {
         Entity remote;
         OneEntityWorld() { super(null, null, 0, null, null); } // Allocated without world startup.
         @Override public Entity getEntityByID(int id) { return remote; }
+        @Override public List<Entity> getEntitiesInAABBexcluding(Entity viewer, AxisAlignedBB bounds,
+                Predicate<? super Entity> filter) {
+            return bounds.intersectsWith(remote.getEntityBoundingBox()) && filter.apply(remote)
+                    ? Collections.singletonList(remote) : Collections.emptyList();
+        }
     }
 
     private static final class Tracker extends EntityTrackerEntry {
@@ -102,7 +117,9 @@ public final class ClientFidelityOracle {
         }
         client.rotationYaw = 0;
         PlayerControllerMP controller = new PlayerControllerMP(mc, connection);
-        EntityOtherPlayerMP remote = new EntityOtherPlayerMP(world, profile(2));
+        EntityOtherPlayerMP remote = new EntityOtherPlayerMP(world, profile(2)) {
+            @Override public boolean isSpectator() { return false; }
+        };
         remote.setPosition(0, 4, 2);
         remote.onGround = client.onGround = true;
         client.inventory.currentItem = 1; // Force C09 through syncCurrentPlayItem.
@@ -135,6 +152,7 @@ public final class ClientFidelityOracle {
         }
         OneEntityWorld receiver = (OneEntityWorld) unsafe.allocateInstance(OneEntityWorld.class);
         receiver.remote = remote;
+        checkTargeting(unsafe, mc, client, controller, connection, receiver, remote);
         field(Minecraft.class, "mcThread").set(mc, Thread.currentThread());
         field(NetHandlerPlayClient.class, "clientWorldController").set(connection, receiver);
         remote.setPosition(0, 4, 0);
@@ -169,6 +187,78 @@ public final class ClientFidelityOracle {
         remote.onGround = true;
         landing.updatePlayerList(Collections.emptyList());
         while (landing.updateCounter <= 60) landing.updatePlayerList(Collections.emptyList());
+    }
+
+    private static void checkTargeting(Unsafe unsafe, Minecraft mc, EntityPlayerSP client,
+            PlayerControllerMP controller, ClientConnection connection, OneEntityWorld receiver,
+            EntityOtherPlayerMP remote) throws Exception {
+        EntityRenderer renderer = (EntityRenderer) unsafe.allocateInstance(EntityRenderer.class);
+        field(EntityRenderer.class, "mc").set(renderer, mc);
+        field(Minecraft.class, "mcProfiler").set(mc, new Profiler());
+        mc.theWorld = receiver;
+        mc.playerController = controller;
+        field(Minecraft.class, "renderViewEntity").set(mc, client);
+        client.setPosition(0, 4, 0);
+        client.setSprinting(false);
+        client.rotationPitch = client.rotationYaw = 0;
+        client.rotationYawHead = 25;
+        remote.setPosition(0, 4, 2);
+        checkPick(renderer, mc, false);
+        // The four disputed Lunar click snapshots, relative to their fixed two-block marks.
+        for (float[] angles : new float[][]{
+                {7.8297076f, 18.095316f, .34798375f},
+                {-4.6978145f, 20.531223f, 10.265606f},
+                {-6.9597306f, -17.921312f, 9.047651f},
+                {9.047674f, 15.48543f, 10.613595f}}) {
+            client.rotationYaw = angles[0];
+            client.rotationYawHead = angles[1];
+            client.rotationPitch = angles[2];
+            checkPick(renderer, mc, false);
+            client.rotationYawHead = angles[0];
+            checkPick(renderer, mc, true);
+        }
+        client.rotationPitch = client.rotationYaw = 0;
+        client.rotationYawHead = 0;
+        remote.setPosition(0, 4, 3.39);
+        checkPick(renderer, mc, true);
+        remote.setPosition(0, 4, 3.41);
+        checkPick(renderer, mc, false);
+        remote.setPosition(.41, 4, 2);
+        checkPick(renderer, mc, false);
+        remote.setPosition(.39, 4, 2);
+        checkPick(renderer, mc, true);
+
+        // Change the look after picking. Each dispatched press still uses the same cache.
+        client.rotationYawHead = 90;
+        Method click = Minecraft.class.getDeclaredMethod("clickMouse");
+        click.setAccessible(true);
+        connection.packets.clear();
+        click.invoke(mc);
+        click.invoke(mc);
+        checkWire(connection, "C0APacketAnimation", "C02PacketUseEntity",
+                "C0APacketAnimation", "C02PacketUseEntity");
+        checkPick(renderer, mc, false);
+        connection.packets.clear();
+        click.invoke(mc);
+        click.invoke(mc);
+        checkWire(connection, "C0APacketAnimation");
+        if (field(Minecraft.class, "leftClickCounter").getInt(mc) != 10) {
+            throw new AssertionError("First miss did not set the counter before the second dispatch");
+        }
+        System.out.println("targeting: mapped head yaw, reach and lateral brackets, repeated cache and miss suppression");
+    }
+
+    private static void checkPick(EntityRenderer renderer, Minecraft mc, boolean entity) {
+        renderer.getMouseOver(1.0f);
+        boolean picked = mc.objectMouseOver != null
+                && mc.objectMouseOver.typeOfHit == MovingObjectPosition.MovingObjectType.ENTITY;
+        if (picked != entity) throw new AssertionError("Expected entity pick: " + entity);
+    }
+
+    private static void checkWire(ClientConnection connection, String... expected) {
+        List<String> names = new ArrayList<>();
+        for (String row : connection.packets) names.add(row.substring(0, row.indexOf(':')));
+        if (!names.equals(java.util.Arrays.asList(expected))) throw new AssertionError(names);
     }
 
     private static Field field(Class<?> owner, String name) throws Exception {

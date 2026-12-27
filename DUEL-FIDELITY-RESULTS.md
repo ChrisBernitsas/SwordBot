@@ -222,3 +222,37 @@ p=recordings/duel.YhZNAdBO
 python3 -B -m physics.validate_duel "$p/server.jsonl" "$p/lunar-main.jsonl" "$p/oneclient-alt.jsonl" --timing
 bash tests/reference/run-client-fidelity.sh "$MINECRAFT_189_CLASSPATH"
 ```
+
+### Audit of the four disputed Lunar flicks
+
+Lunar START, attack-down, C0A, C02 and END are in sequence within the same tick for each disputed click. Attack-down occurred .158–.208 ms after START, and END was still .269–.405 ms after attack-down. The sampled eye, target box and angles agreed at START and attack-down. Both mapped and body-yaw rays miss from the preceding two START samples. At END the head updates to the current body angle, which is too late to explain the earlier wire attack. A callback aimed with the wrong client tick, or a cache carrying forward one of the preceding sampled rays, would therefore give the wrong result. The earlier recorder read the cache and angles and did not call the picker, consume an attack press or alter packet delivery. The matching authoritative handlers establish that the attacks occurred independently of the diagnostic cache reading. The traces do not identify the exact render or tick call that populated Lunar's cache.
+
+The headless installed mapped 1.8.9 reference now calls the actual `EntityRenderer.getMouseOver` on a clear-line-of-sight stub world at the four recorded angle triples and equivalent two-block pose. All four miss with the recorded head angle. Substituting the recorded body angle for head yaw yields four entity picks. It also exercises reach at 3.39/3.41 blocks center-to-center, lateral offsets .39/.41 blocks at two blocks distance, and the actual `Minecraft.clickMouse` dispatch. Two presses using a cached entity produce C0A, C02, C0A, C02 even if the view changes before dispatch. Two dispatch calls after a miss produce one C0A and no C02 because the first sets the miss counter. This is a mapped fixture with a stub world and packet sink. Device queues, live client timing, and official-launcher execution are outside its coverage.
+
+## Live turn-and-click validation, trial 2
+
+The complete role-reversed capture is preserved in `recordings/duel.KcuSDoPj/`. Lunar (ID 1), OneClient (ID 0), and the server passed the clean-close, sequence, elapsed-clock and schema checks. SHA-256 digests in that order are `adf7e28227af5b203e7b49ae63e9fd93e98d7a4be6089149854e3b5ebc8f6a33`, `cc1b075d7cccd3b74e1eeb47942ffca1e0553edd89ae4c6f1a3db51f28dfbcee`, and `3d3e757223737156d90f2c8e0c4d1f8c4e13aa0f44635fe029a3cf91d727d270`.
+
+OneClient logged 33 attack-downs on distinct client ticks, 33 swings, and 30 entity attack sends. Every down preceded its swing in the same tick. Every attack packet followed its swing and matched an authoritative handler in the uniquely aligned FIFO stream of 8,938 movement and 30 attack packets. The three MISS picks swung without an entity attack. All 30 entity attacks applied 1 HP at zero resistance. Attempt 22 killed Lunar at server tick 8462. Lunar's independently recorded hit during repositioning at server tick 9237 also applied 1 HP. The same-input damage/knockback check reproduced all 31 combat outcomes and velocity vectors. OneClient's tap-to-server median was 24 ms (range 13–28).
+
+Aim age is measured from the first START sample with the latest body-yaw or pitch change above .01°, using the callback's monotonic recorder time. Voluntary movement between windows and fixed positions at the click are kept distinct.
+
+| Attempts | OneClient tick(s) | Conditions and outcomes |
+| --- | --- | --- |
+| 1–2 | 420, 581 | Fixed marks and settled aim. One baseline hit and one deliberate miss. |
+| 3–15 | 1953, 2103, 2205, 2390, 2872, 3140, 3511, 3604, 3711, 3809, 3919, 4001, 4067 | Fixed-mark turn-and-click hits on the sampled aim-change tick. |
+| 16 | 4329 | Fixed-mark same-tick flick aimed 69° upward. Cached MISS and no C02. |
+| 17–22 | 4408, 4977, 5068, 5198, 5293, 5367 | Six more fixed-mark same-tick hits. The last was lethal. |
+| 23 | 6111 | After the death, OneClient was 2.28 blocks from its mark and Lunar was absent from the nearby aim sample. Cached MISS. |
+| 24 | 6696 | Post-respawn same-tick flick. OneClient on its mark and Lunar .113 block from its mark. Hit. Keep separate from the matched-pose comparison. |
+| 25–33 | 6845, 6999, 7106, 8202, 8316, 8404, 8569, 8658, 8749 | Nine fixed-mark settled hits with aim ages of .30–1.40 s. |
+
+### Client and reference comparison
+
+- START and attack-down agree on eye position, both yaws, pitch and target box for all 33 attempts. The cache value at START equals the callback value in all 30 hits and two of three misses. Only the post-death miss point changed slightly. The 30 hit points exactly match the ray from the recorded eye along the direct callback `getLook(1)` vector, intersected with the recorded box expanded by Java float .1. This comparison does not assume when the cache was populated. An earlier frame may have produced the same cache value.
+- The direct OneClient look vectors exactly match the 65,536-entry reference trig calculation using **body yaw** on all 33 callback samples. A head-yaw ray predicts 25/33 cached pick kinds. Body yaw predicts 33/33. Seven of the 19 fixed-mark rapid hits (attempts 4, 6, 7, 15, 18, 20 and 21) and the post-respawn hit (24) discriminate between the hypotheses. For all eight, the click-time head yaw was 5.57–23.14° away from body yaw, END head yaw catches up to that body angle, and authoritative yaw at the attack handler still matches the click-time head angle to within .00002°. C02 is already on the wire before the END head update.
+- In Lunar trial 1, four of nine fixed-mark same-tick hits discriminated in the same direction. The new capture's extra Lunar click also has a direct look vector that matches the 4,096-entry body-yaw alternative exactly. The two tested configurations share body-yaw targeting and differ in their trig tables. These matched-input observations support a client behavior difference from stock and do not establish a Lunar-specific advantage. The small number of human trials and the geometry sampled here do not rank either client's combat effectiveness.
+- The installed stock 1.8.9 JAR independently corroborates the mapped fixture: `EntityLivingBase.getLook(1)` loads the head-yaw field, and `EntityPlayer`, `AbstractClientPlayer` and `EntityPlayerSP` do not override that method. Stock `EntityRenderer.getMouseOver` calls the virtual look method. This is a local bytecode check, separate from the headless mapped renderer fixture and the two live modded-client captures. It does not require a third live client to establish the stock ray.
+- Keep mapped vanilla as the simulator default. A common, explicit body-yaw option may be useful for later live-client comparisons. Assigning two full profiles now would couple a demonstrated yaw choice to unrelated timing or physics differences. There is no evidence in this capture that the small trig-table differences change an outcome. No runtime profile was added. The 30 entity intersections were 1.511–1.681 blocks away. The 3-block threshold and repeated clicks in the same or adjacent ticks require their own trials.
+
+Reproduce client/server packet pairing with `python3 -B -m physics.validate_duel recordings/duel.KcuSDoPj/server.jsonl recordings/duel.KcuSDoPj/lunar-main.jsonl recordings/duel.KcuSDoPj/oneclient-alt.jsonl --timing`. The ray comparison uses unrounded `aim` fields and `physics.targeting.look_vector` and `intersect_segment` as in trial 1.

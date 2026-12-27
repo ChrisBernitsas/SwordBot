@@ -81,33 +81,37 @@ public class Recorder {
         if (key.isPressed()) {
             if (out == null) start(); else stop("manual", "Recording saved");
         } else {
-            recordInput(Keyboard.getEventKey(), Keyboard.getEventKeyState(), "keyboard");
+            recordInput(Keyboard.getEventKey(), Keyboard.getEventKeyState(), "keyboard", "");
         }
     }
 
     @SubscribeEvent
     public void onMouse(InputEvent.MouseInputEvent event) {
         int button = Mouse.getEventButton();
-        if (button >= 0) recordInput(button - 100, Mouse.getEventButtonState(), "mouse");
+        if (button >= 0 && timing && events != null) {
+            recordInput(button - 100, Mouse.getEventButtonState(), "mouse",
+                    ",\"device_event_ns\":" + Mouse.getEventNanoseconds());
+        }
     }
 
-    private void recordInput(int code, boolean down, String device) {
+    private void recordInput(int code, boolean down, String device, String deviceTime) {
         if (!timing || events == null || code == 0) return;
         GameSettings keys = mc.gameSettings;
-        if (code == keys.keyBindAttack.getKeyCode()) recordInputEdge("attack", down, device);
-        if (code == keys.keyBindUseItem.getKeyCode()) recordInputEdge("use", down, device);
+        if (code == keys.keyBindAttack.getKeyCode()) recordInputEdge("attack", down, device, deviceTime);
+        if (code == keys.keyBindUseItem.getKeyCode()) recordInputEdge("use", down, device, deviceTime);
     }
 
-    private void recordInputEdge(String binding, boolean down, String device) {
+    private void recordInputEdge(String binding, boolean down, String device, String deviceTime) {
         events.add("input", ",\"tick\":" + tick + ",\"binding\":\"" + binding + "\""
-                + ",\"down\":" + down + ",\"device\":\"" + device + "\""
+                + ",\"down\":" + down + ",\"device\":\"" + device + "\"" + deviceTime
                 + (down && "attack".equals(binding) ? targetingSnapshot(true) : ""));
     }
 
-    /** Samples the cached result at the input callback without refreshing the pick. */
-    private String targetingSnapshot(boolean includePick) {
+    /** Samples the existing cache without performing a new pick. */
+    private String targetingSnapshot(boolean includeLiveLook) {
         Entity viewer = mc.getRenderViewEntity();
         if (viewer == null || mc.theWorld == null) return "";
+        MovingObjectPosition pick = mc.objectMouseOver;
         Vec3 eye = viewer.getPositionEyes(1.0F);
         StringBuilder fields = new StringBuilder(",\"aim\":{\"viewer\":").append(viewer.getEntityId())
                 .append(",\"eye\":").append(exactVector(eye))
@@ -130,17 +134,17 @@ public class Recorder {
                     .append(player.canBeCollidedWith() && !player.isSpectator()).append('}');
         }
         fields.append(']');
-        if (includePick) {
-            MovingObjectPosition pick = mc.objectMouseOver;
-            fields.append(",\"cached\":");
-            if (pick == null) {
-                fields.append("null");
-            } else {
-                fields.append("{\"kind\":\"").append(pick.typeOfHit).append('\"');
-                if (pick.entityHit != null) fields.append(",\"id\":").append(pick.entityHit.getEntityId());
-                if (pick.hitVec != null) fields.append(",\"point\":").append(exactVector(pick.hitVec));
-                fields.append('}');
-            }
+        fields.append(",\"cached\":");
+        if (pick == null) {
+            fields.append("null");
+        } else {
+            fields.append("{\"kind\":\"").append(pick.typeOfHit).append('\"');
+            if (pick.entityHit != null) fields.append(",\"id\":").append(pick.entityHit.getEntityId());
+            if (pick.hitVec != null) fields.append(",\"point\":").append(exactVector(pick.hitVec));
+            fields.append('}');
+        }
+        if (includeLiveLook) {
+            fields.append(",\"look\":").append(exactVector(viewer.getLook(1.0F)));
         }
         return fields.append('}').toString();
     }
@@ -187,7 +191,7 @@ public class Recorder {
             String server = mc.getCurrentServerData() == null ? "singleplayer" : mc.getCurrentServerData().serverIP;
             timing = server.matches("(?i)(localhost|127[.]0[.]0[.]1)(:[0-9]+)?");
             events.add("start", ",\"schema\":2,\"me\":" + playerId + ",\"server\":" + new JsonPrimitive(server)
-                    + (timing ? ",\"timing\":true,\"aim_samples\":true" : ""));
+                    + (timing ? ",\"timing\":true,\"aim_samples\":true,\"aim_cache_at_start\":true" : ""));
             channel.pipeline().addBefore("packet_handler", HANDLER, new Tap(events, timing));
             say("Recording to " + file.getName());
         } catch (Exception e) {
