@@ -56,6 +56,7 @@ class Decision:
     log_prob: float
     value: float
     reward: float = 0.0
+    active_heads: tuple | None = None
 
 
 class Controller:
@@ -120,11 +121,14 @@ def optimize(policy, optimizer, episodes, *, audit=None, gamma=GAMMA, gae_lambda
     hidden = torch.stack([path[0].hidden for path, _ in samples])
     old_log_probs, advantages, returns = (torch.zeros(shape) for _ in range(3))
     mask = torch.zeros(shape, dtype=torch.bool)
+    active = torch.ones((*shape, len(policy.heads)), dtype=torch.bool)
     for i, (path, gae) in enumerate(samples):
         n = len(path)
         mask[i, :n] = True
         features[i, :n] = torch.tensor([step.features for step in path])
         choices[i, :n] = torch.tensor([step.choices for step in path])
+        if path[0].active_heads is not None:
+            active[i, :n] = torch.tensor([step.active_heads for step in path])
         old_log_probs[i, :n] = torch.tensor([step.log_prob for step in path])
         advantages[i, :n] = torch.tensor(gae)
         returns[i, :n] = torch.tensor([a + step.value for a, step in zip(gae, path)])
@@ -137,8 +141,8 @@ def optimize(policy, optimizer, episodes, *, audit=None, gamma=GAMMA, gae_lambda
         for ids in torch.randperm(len(samples)).split(32):
             logits, values, _ = policy(features[ids], hidden[ids].unsqueeze(0))
             heads = [torch.distributions.Categorical(logits=head) for head in logits.split(policy.heads, dim=-1)]
-            log_prob = sum(head.log_prob(choices[ids, :, i]) for i, head in enumerate(heads))
-            entropy = sum(head.entropy() for head in heads)
+            log_prob = sum(head.log_prob(choices[ids, :, i]) * active[ids, :, i] for i, head in enumerate(heads))
+            entropy = sum(head.entropy() * active[ids, :, i] for i, head in enumerate(heads))
             ratio = (log_prob - old_log_probs[ids]).exp()
             adv = advantages[ids]
             clipped = ratio.clamp(1 - CLIP, 1 + CLIP) * adv

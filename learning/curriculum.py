@@ -89,6 +89,18 @@ class Collector:
         choices = torch.stack([head.argmax(-1) for head in heads], dim=1).tolist()
         return choices, [0.] * len(observations)
 
+    head_sizes = HEADS
+
+    def encode(self, match, observation):
+        return match.features.encode(observation)
+
+    def decide(self, heads, observations, hidden, updated, active):
+        choices, probabilities = self.choose(heads, observations, hidden, updated)
+        return choices, probabilities, [None] * len(choices)
+
+    def execute(self, match, observation, picked):
+        return tuple(picked)
+
     @torch.no_grad()
     def collect(self, jobs):
         jobs = iter(jobs)
@@ -111,14 +123,14 @@ class Collector:
 
             start = perf_counter()
             observations = [match.scheduler.observe(match.player) for match, _ in active]
-            values = [match.features.encode(obs) for (match, _), obs in zip(active, observations)]
+            values = [self.encode(match, obs) for (match, _), obs in zip(active, observations)]
             self.profile["observation_seconds"] += perf_counter() - start
             start = perf_counter()
             features = torch.tensor(values, dtype=torch.float32).unsqueeze(1)
             hidden = torch.stack([match.hidden for match, _ in active]).unsqueeze(0)
             logits, estimates, updated = self.policy(features, hidden)
-            heads = [head.squeeze(1) for head in logits.split(HEADS, dim=-1)]
-            choices, probabilities = self.choose(heads, observations, hidden, updated)
+            heads = [head.squeeze(1) for head in logits.split(self.head_sizes, dim=-1)]
+            choices, probabilities, masks = self.decide(heads, observations, hidden, updated, active)
             self.profile["inference_seconds"] += perf_counter() - start
             self.profile["inference_batches"] += 1
             self.profile["decisions"] += len(active)
@@ -126,14 +138,15 @@ class Collector:
             next_active = []
             for i, ((match, exchange), observation, picked) in enumerate(zip(active, observations, choices)):
                 start = perf_counter()
-                action = controls(observation, picked)
-                match.features.last_action = tuple(picked)
-                for histogram, index in zip(match.actions, picked):
+                executed = self.execute(match, observation, picked)
+                action = controls(observation, executed)
+                match.features.last_action = executed
+                for histogram, index in zip(match.actions, executed):
                     histogram[index] += 1
                 match.taps += action.attack_presses
                 if self.training:
                     match.trajectory.append(Decision(values[i], match.hidden, tuple(picked),
-                                                     probabilities[i], float(estimates[i, 0])))
+                                                     probabilities[i], float(estimates[i, 0]), active_heads=masks[i]))
                 match.hidden = updated[0, i].clone()
                 self.profile["control_seconds"] += perf_counter() - start
                 exchange = self.advance(match, exchange, action)
@@ -175,7 +188,7 @@ def score(rows, target):
     return gate, quality
 
 
-def warm_aim(policy, seed, check, *, samples=3072):
+def warm_aim(policy, seed, check, *, samples=3072, extra_features=()):
     """Teach the bounded mouse encoding from synthetic client poses only."""
     rng = Random(seed + 18201)
     features, yaw_labels, pitch_labels = [], [], []
@@ -191,7 +204,7 @@ def warm_aim(policy, seed, check, *, samples=3072):
             own, yaw=own.yaw + aim_yaw + rng.uniform(-yaw_range, yaw_range),
             pitch=own.pitch + aim_pitch + rng.uniform(-pitch_range, pitch_range)))
         _, _, _, _, yaw, pitch = bearing(observation)
-        features.append(Features().encode(observation))
+        features.append(Features().encode(observation) + extra_features)
         yaw_labels.append(min(range(len(YAW)), key=lambda i: abs(YAW[i] * .15 - yaw)))
         pitch_labels.append(min(range(len(PITCH)), key=lambda i: abs(PITCH[i] * .15 - pitch)))
     xs = torch.tensor(features).unsqueeze(1)
@@ -201,7 +214,7 @@ def warm_aim(policy, seed, check, *, samples=3072):
         for ids in torch.randperm(len(xs)).split(128):
             check()
             logits, _, _ = policy(xs[ids], torch.zeros(1, len(ids), WIDTH))
-            yaw_head, pitch_head, *_ = logits[:, 0].split(HEADS, dim=-1)
+            yaw_head, pitch_head, *_ = logits[:, 0].split(policy.heads, dim=-1)
             loss = (torch.nn.functional.cross_entropy(yaw_head, yaws[ids])
                     + torch.nn.functional.cross_entropy(pitch_head, pitches[ids]))
             optimizer.zero_grad()
