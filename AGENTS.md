@@ -44,6 +44,7 @@ Run `bash test.sh` and the relevant targeted checks before committing. At meanin
 - OneClient loads the Forge jar through Polyfrost's `ForgeCompat` mod (github.com/Polyfrost/ForgeCompat), which remaps
   SRG names and supports the tick event, key event and keybind registration. It skips blacklisted mods.
   It does not implement all of Forge, so check ForgeCompat before using a new Forge API.
+- With both games closed, `python3 -B -m diagnostics.click_burst deploy --launch` builds and installs the localhost lab recorder to the established 1.8.9 profiles. It keeps backups, verifies both copies, starts OneClient through its official CLI, and requests the Lunar launcher.
 - The official Mojang launcher failed to update and the Forge installer link errored; that route was dropped.
 
 ## 5. Files

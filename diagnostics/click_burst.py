@@ -12,6 +12,7 @@ import time
 from uuid import uuid4
 
 from diagnostics.analyze_click_burst import automated
+from diagnostics.deploy_lab import deploy
 from physics.validate_duel import by_id
 
 
@@ -366,6 +367,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("probe", help="compile the Quartz helper and check posting permission")
+    deploy_args = commands.add_parser("deploy", help="build and deploy the localhost lab JAR to both Mac profiles")
+    deploy_args.add_argument("--launch", action="store_true", help="start the verified OneClient profile and open Lunar")
     collect_args = commands.add_parser("run", help="run a fresh click-burst session on localhost")
     collect_args.add_argument("--repeats", default=3, type=int)
     collect_args.add_argument("--seed", default=19, type=int)
@@ -375,6 +378,9 @@ def main():
         if args.mode == "probe":
             build_helper()
             raise SystemExit(subprocess.call((str(HELPER), "probe")))
+        if args.mode == "deploy":
+            deploy(args.launch)
+            return
         if not 1 <= args.repeats <= 10:
             parser.error("Choose 1–10 repetitions")
         output = collect(args.repeats, args.seed, setup_only=args.setup_only)
