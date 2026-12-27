@@ -60,6 +60,7 @@ import org.lwjgl.input.Mouse;
 public class Recorder {
 
     private static final String HANDLER = "combatrecorder";
+    private static Recorder instance;
     private final Minecraft mc = Minecraft.getMinecraft();
     private final KeyBinding key = new KeyBinding("Start/stop recording", Keyboard.KEY_J, "CombatRecorder");
     private RecordingEvents events;
@@ -72,6 +73,7 @@ public class Recorder {
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
+        instance = this;
         ClientRegistry.registerKeyBinding(key);
         MinecraftForge.EVENT_BUS.register(this);
     }
@@ -176,7 +178,11 @@ public class Recorder {
         }
     }
 
-    private void start() {
+    static Recorder instance() { return instance; }
+
+    boolean recording() { return out != null; }
+
+    void start() {
         if (mc.thePlayer == null || mc.theWorld == null || mc.getNetHandler() == null) return;
         try {
             channel = findChannel(mc.getNetHandler().getNetworkManager());
@@ -199,7 +205,7 @@ public class Recorder {
         }
     }
 
-    private void stop(String reason, String message) {
+    void stop(String reason, String message) {
         if (events != null) events.finish(reason);
         try (Writer writer = out) {
             if (writer != null && events != null) events.drainTo(writer);
@@ -219,7 +225,7 @@ public class Recorder {
     }
 
     /** Found by type so it does not depend on the field's name. */
-    private static Channel findChannel(Object networkManager) throws IllegalAccessException {
+    static Channel findChannel(Object networkManager) throws IllegalAccessException {
         for (Field f : networkManager.getClass().getDeclaredFields()) {
             if (Channel.class.isAssignableFrom(f.getType())) {
                 f.setAccessible(true);

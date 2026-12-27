@@ -4,7 +4,7 @@ import json
 import unittest
 
 from diagnostics.analyze_click_burst import attack_outcomes, index_ticks, report_trial, timing_class
-from diagnostics.click_burst import client_sockets, socket_rows
+from diagnostics.click_burst import client_sockets, require_setup, socket_rows
 
 
 def down(seq, tick):
@@ -13,6 +13,18 @@ def down(seq, tick):
 
 
 class BurstDiagnosticsTests(unittest.TestCase):
+    def test_background_target_uses_gameplay_without_keyboard_or_mouse_focus(self):
+        setup = dict(survival=True, empty_hand=True, armor_empty=True, sprinting=False,
+                     pause=False, perspective=0, screen="", active=False, focused=False)
+        require_setup("lunar", setup)
+        with self.assertRaisesRegex(RuntimeError, "foreground"):
+            require_setup("oneclient", setup, focus=True)
+        require_setup("oneclient", dict(setup, active=True, focused=True), focus=True)
+        for key, value, error in (("armor_empty", False, "armor"), ("screen", "GuiIngameMenu", "menu"),
+                                  ("perspective", 1, "first-person"), ("pause", True, "pause")):
+            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, error):
+                require_setup("lunar", dict(setup, **{key: value}))
+
     def test_socket_gate_requires_own_listener_and_two_distinct_loopback_peers(self):
         snapshot = """p10
 n127.0.0.1:25565

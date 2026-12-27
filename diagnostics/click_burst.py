@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from uuid import uuid4
 
 from diagnostics.analyze_click_burst import automated
 from physics.validate_duel import by_id
@@ -92,6 +93,57 @@ def identify_clients(pids):
     return profiles
 
 
+def lab_command(profile, command):
+    directory = PROFILE_DIRS[profile].parent / ".swordbot-local-lab"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    request = directory / "request.json"
+    reply = directory / "reply.json"
+    token = uuid4().hex
+    temporary = directory / f"{token}.tmp"
+    temporary.write_text(json.dumps({"token": token, "command": command, "ms": time.time_ns() // 1_000_000}))
+    temporary.replace(request)
+
+    def response():
+        if reply.exists():
+            result = json.loads(reply.read_text())
+            if result.get("token") == token:
+                return result
+
+    try:
+        result = wait_for(response, 4, f"{profile} lab reply to {command}. Install recorder-lab.jar and relaunch 1.8.9")
+    finally:
+        if request.exists():
+            request.unlink(missing_ok=True)
+    if not result["ok"]:
+        raise RuntimeError(f"{profile} {command}: {result['error']}")
+    return result
+
+
+def require_setup(profile, state, *, focus=False):
+    problems = []
+    for key, expected, message in (
+        ("survival", True, "player must be in Survival"),
+        ("empty_hand", True, "select an empty hotbar slot"),
+        ("armor_empty", True, "remove all equipped armor"),
+        ("sprinting", False, "release movement and disable sticky sprint if it persists"),
+        ("pause", False, "pause on lost focus is still enabled"),
+        ("perspective", 0, "first-person camera was not set"),
+        ("screen", "", "a menu is covering gameplay"),
+    ):
+        if state.get(key) != expected:
+            problems.append(message)
+    if focus and not (state.get("active") and state.get("focused")):
+        problems.append("the foreground OneClient window did not capture gameplay input")
+    if problems:
+        raise RuntimeError(f"{profile}: {'; '.join(problems)}")
+
+
+def local_peers_ready(listener):
+    rows = socket_owners()
+    peers = [(pid, address) for pid, address in rows if pid == listener and "->" in address]
+    return client_sockets(rows, listener) if len(peers) >= 2 else None
+
+
 def recent_rows(path, size=48_000):
     with path.open("rb") as stream:
         stream.seek(max(0, path.stat().st_size - size))
@@ -161,12 +213,12 @@ def restore_players(command, names, yaw):
         command(f"effect {name} 6 1 4 true")
 
 
-def collect(names, repeats, seed):
+def collect(repeats, seed, *, setup_only=False):
     build_helper()
     if subprocess.call((str(HELPER), "probe")):
         raise RuntimeError("Open Terminal, grant it Accessibility permission, and rerun the input probe there.")
     if socket_owners():
-        raise RuntimeError("Stop the existing server on port 25565 before opening this dedicated session")
+        raise RuntimeError("Port 25565 is in use. Stop the previous runner with Ctrl+C, or use stop in the old server console.")
     for folder in PROFILE_DIRS.values():
         if not folder.is_dir():
             raise RuntimeError("The passive recorder must already be installed and used in both profiles")
@@ -175,7 +227,8 @@ def collect(names, repeats, seed):
     output = Path(tempfile.mkdtemp(prefix="click-burst.", dir=recording_root))
     print(f"Experiment directory: {output.relative_to(ROOT)}", flush=True)
     console_path = output / "server-console.log"
-    paths, ids, profiles = {}, {}, {}
+    paths, ids, names, profiles = {}, {}, {}, {}
+    prepared, started = set(), set()
     trace = None
     with console_path.open("w") as log:
         server = subprocess.Popen(("bash", "server.sh", "--duel-trace"), stdin=subprocess.PIPE,
@@ -207,15 +260,54 @@ def collect(names, repeats, seed):
             if listener != server.pid and int(run("ps", "-p", str(listener), "-o", "ppid=")) != server.pid:
                 raise RuntimeError("The listener is not owned by the harness server")
             command("gamerule naturalRegeneration false")
-            input("Join localhost in both clients. Leave them windowed, in first-person Survival with empty hands, "
-                  "no armor, menus closed, pause-on-lost-focus off, and J recorders stopped. Press Return here when ready. ")
-            profiles = identify_clients(client_sockets(socket_owners(), listener))
+            print("Connecting the two open 1.8.9 clients to localhost…", flush=True)
+            for profile in ("lunar", "oneclient"):
+                lab_command(profile, "join")
+            pids = wait_for(lambda: local_peers_ready(listener), 30,
+                            "both localhost clients. Check their screens for login or connection errors")
+            profiles = identify_clients(pids)
+            spawn_ready_at = time.monotonic() + 4
+            for profile in ("lunar", "oneclient"):
+                verified_clients()
+
+                def local_status():
+                    result = lab_command(profile, "status")
+                    return result if result["connected"] else None
+
+                state = wait_for(local_status, 15, f"{profile} to finish logging in to the lab world")
+                if state["recording"]:
+                    raise RuntimeError(f"{profile} already has a J recording running. Stop and save it before retrying.")
+                name = state["name"]
+                if not re.fullmatch(r"[a-zA-Z0-9_]{1,16}", name) or name.casefold() in (n.casefold() for n in names.values()):
+                    raise RuntimeError("Lab clients must report distinct, valid names")
+                names[profile], ids[profile] = name, state["id"]
+                command(f"gamemode 0 {name}")
+                wait_for(lambda: lab_command(profile, "status").get("survival"), 5, f"{profile} Survival mode")
+                prepared.add(profile)
+                require_setup(profile, lab_command(profile, "prepare"))
+            restore_players(command, names, 0)
+            released = lab_command("lunar", "release")
+            if released["focused"] or released["screen"]:
+                raise RuntimeError("Lunar did not release gameplay input without opening a menu")
+            verified_clients()
+            run(str(HELPER), "focus", str(profiles["oneclient"]))
+            require_setup("oneclient", lab_command("oneclient", "focus"), focus=True)
+            require_setup("lunar", lab_command("lunar", "status"))
+            if setup_only:
+                after_ms = time.time_ns() // 1_000_000 - 500
+                wait_for(lambda: check_server(trace, ids, 0, after_ms), 4, "settled authoritative setup")
+                print("Verified both client setups and OneClient gameplay focus. No clicks posted.")
+                return output
             for profile in ("lunar", "oneclient"):
                 verified_clients()
                 before = set(PROFILE_DIRS[profile].glob("*.jsonl"))
-                run(str(HELPER), "toggle", str(profiles[profile]))
-                paths[profile], ids[profile] = wait_for(lambda: recording_path(profile, before), 6,
-                                                       f"a new active {profile} recorder file")
+                lab_command(profile, "start")
+                started.add(profile)
+                paths[profile], recorded_id = wait_for(lambda: recording_path(profile, before), 6,
+                                                        f"a new active {profile} recorder file")
+                if recorded_id != ids[profile]:
+                    raise RuntimeError(f"{profile} recorder player changed during setup")
+            time.sleep(max(0, spawn_ready_at - time.monotonic()))
             schedule = [(yaw, gap) for yaw in (0, 30) for gap in GAPS_MS for _ in range(repeats)]
             rng = random.Random(seed)
             rng.shuffle(schedule)
@@ -247,18 +339,21 @@ def collect(names, repeats, seed):
                                  3, "OneClient LWJGL input after Quartz posts")
         finally:
             for profile in ("oneclient", "lunar"):
-                if profile not in paths:
+                if profile not in started and profile not in prepared:
                     continue
                 try:
                     verified_clients()
-                    last = fresh_ends(paths[profile])
-                    if last and last["type"] != "end":
-                        run(str(HELPER), "toggle", str(profiles[profile]))
+                    if profile in started:
+                        lab_command(profile, "stop")
+                    if profile in paths:
                         wait_for(lambda: (fresh_ends(paths[profile]) or {}).get("type") == "end", 5,
                                  f"clean {profile} recording stop")
+                    if profile in prepared:
+                        lab_command(profile, "restore")
                 except (RuntimeError, OSError, subprocess.SubprocessError) as error:
                     print(f"Recorder cleanup for {profile}: {error}")
-                shutil.copyfile(paths[profile], output / TRACE_NAMES[profile])
+                if profile in paths:
+                    shutil.copyfile(paths[profile], output / TRACE_NAMES[profile])
             if server.poll() is None:
                 command("stop")
                 server.wait(timeout=20)
@@ -272,25 +367,23 @@ def main():
     commands = parser.add_subparsers(dest="mode", required=True)
     commands.add_parser("probe", help="compile the Quartz helper and check posting permission")
     collect_args = commands.add_parser("run", help="run a fresh click-burst session on localhost")
-    collect_args.add_argument("--oneclient", required=True, help="local OneClient in-game name")
-    collect_args.add_argument("--lunar", required=True, help="local Lunar in-game name")
     collect_args.add_argument("--repeats", default=3, type=int)
     collect_args.add_argument("--seed", default=19, type=int)
+    collect_args.add_argument("--setup-only", action="store_true", help="verify both clients and stop before recording or clicking")
     args = parser.parse_args()
     try:
         if args.mode == "probe":
             build_helper()
             raise SystemExit(subprocess.call((str(HELPER), "probe")))
-        names = {"oneclient": args.oneclient, "lunar": args.lunar}
-        if any(not re.fullmatch(r"[a-zA-Z0-9_]{1,16}", name) for name in names.values()):
-            parser.error("Expected two Minecraft player names")
-        if args.oneclient.lower() == args.lunar.lower() or not 1 <= args.repeats <= 10:
-            parser.error("Choose distinct players and 1–10 repetitions")
-        output = collect(names, args.repeats, args.seed)
-        automated(output)
+        if not 1 <= args.repeats <= 10:
+            parser.error("Choose 1–10 repetitions")
+        output = collect(args.repeats, args.seed, setup_only=args.setup_only)
+        if not args.setup_only:
+            automated(output)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
-    print(f"Repeat analysis with python3 -B -m diagnostics.analyze_click_burst {output.relative_to(ROOT)}")
+    if not args.setup_only:
+        print(f"Repeat analysis with python3 -B -m diagnostics.analyze_click_burst {output.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

@@ -52,17 +52,13 @@ int main(int argc, const char **argv) {
             fprintf(stderr, "The selected process has no established loopback game connection.\n");
             return 1;
         }
-        if ([mode isEqualToString:@"toggle"] && argc == 3) {
+        if ([mode isEqualToString:@"focus"] && argc == 3) {
             NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
             [app activateWithOptions:0];
             for (int i = 0; i < 30 && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid; i++) {
                 [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.05]];
             }
             require_focus(pid);
-            // ANSI J, the passive recorder's default key.
-            post(CGEventCreateKeyboardEvent(NULL, 38, true), pid);
-            usleep(20 * 1000);
-            post(CGEventCreateKeyboardEvent(NULL, 38, false), pid);
             return 0;
         }
         int gap = argc == 4 ? atoi(argv[3]) : 0;
