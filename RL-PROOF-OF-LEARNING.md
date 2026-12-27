@@ -1,6 +1,6 @@
 # Initial flat-ground proof of learning
 
-This is a proposed experiment for separate authorization. Use the Python causal scheduler with `DuelConfig(targeting_yaw=TargetingYaw.BODY)` for the Lunar/OneClient-oriented experiment. Use stock head yaw for a held-out comparison. The option changes the pick ray. The same server rules, packet scheduling, interpolation, and click dispatch apply in both modes.
+The sections below describe the broader proof-of-learning protocol, the bounded first pilot, and its measured results. Use the Python causal scheduler with `DuelConfig(targeting_yaw=TargetingYaw.BODY)` for the Lunar/OneClient-oriented experiment. Use stock head yaw for a held-out comparison. The option changes the pick ray. The same server rules, packet scheduling, interpolation, and click dispatch apply in both modes.
 
 ## Environment and inputs
 
@@ -80,3 +80,60 @@ out/rl-venv/bin/python -B -m learning.pilot out/rl-pilot
 Choose new output paths for reruns. The manifest stores the source revision
 and file hashes, all run settings, seed splits, and versions. The local
 directory holds model weights, checkpoint metrics, and raw mirrored results.
+
+## Pilot results
+
+Run revision `aee13d6` used Python 3.12.13 and PyTorch 2.9.1 on the
+arm64 M4 host. The pipeline smoke test took 2.99 seconds for 3,788
+training ticks and its evaluation. The full pilot consumed 359,386
+training server ticks and 217.19 seconds including evaluation. The
+three training seeds used 119,685, 119,920 and 119,781 ticks respectively.
+All 110 Python regressions and the existing Java bot and recorder checks
+passed.
+
+Every training seed scored 12 wins and 12 losses on the 24 validation
+duels at initialization, near 30k, 60k and 90k ticks, and at its final
+checkpoint. Targeting stayed at 92.9%, damage dealt/received stayed at
+18.67/18.33 HP per duel, and no duel timed out. The optimizer changed
+parameters in every run. The Euclidean distances from initial to final
+parameters were 1.249, 0.972 and 1.407, in seed order.
+
+Every individual held-out match row agreed across the independent
+scripted baseline, the untrained greedy policy, and all three final
+greedy checkpoints. The table gives the outcome for each controller
+over the same cases. Mirroring kept each logical player's setup, clock,
+links and tie priority through the slot swap.
+
+| Held-out opponent and condition | Duels per controller | Wins | Damage dealt / received (HP per duel) | Entity requests / taps | Accepted hits / taps |
+|---|---:|---:|---:|---:|---:|
+| Medium, body yaw, 0–75 ms RTT | 80 | 36 (45.0%) | 18.90 / 18.60 | 96.2% | 87.7% |
+| Hard, body yaw, 0–75 ms RTT | 48 | 6 (12.5%) | 16.73 / 19.83 | 96.4% | 90.0% |
+| Max, body yaw, 0–75 ms RTT | 48 | 4 (8.3%) | 16.03 / 19.93 | 96.7% | 88.2% |
+| Medium, body yaw, 0–150 ms RTT | 32 | 20 (62.5%) | 18.75 / 18.60 | 97.0% | 71.0% |
+| Medium, stock head yaw, 0–75 ms RTT | 32 | 14 (43.8%) | 18.15 / 19.60 | 100.0% | 94.8% |
+
+No held-out duel timed out. The primary paired win-rate gain was zero
+percentage points in all three runs, with observed bootstrap intervals
+of [0, 0] because each paired outcome was identical. The different RTT
+and yaw rows use distinct scenario seeds, so their win rates do not
+estimate the causal effect of either condition.
+
+**No measurable learning under greedy evaluation.** The result rejects
+promotion or a larger run of this configuration under the predeclared
+criterion. It establishes a deterministic offline evaluation baseline
+for observation-only tactical adaptation around Medium. Only greedy
+deployment was evaluated. Weight changes alone cannot establish that
+the policy improved, and the experiment did not measure learned aiming.
+
+All timing and opponent information came from the existing scheduled
+simulator. The existing handler-order residuals and about 0.09–0.10-block
+free-running opponent-position RMS error can affect spacing and moving
+reach decisions. The latency distribution is synthetic and only an
+offline stress condition. The fixed equipment, flat floor and scripted
+rotation scaffold limit what these outcomes say about real client input
+and broader combat. See [live simulator limitations](DUEL-FIDELITY-RESULTS.md).
+
+The run manifest, checkpoint weights, progress log and five held-out
+result files are preserved locally under `out/rl-pilot/`. The held-out
+Medium replay of one mirrored pair matched after loading each saved
+checkpoint.
