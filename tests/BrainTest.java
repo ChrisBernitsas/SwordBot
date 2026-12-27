@@ -38,6 +38,11 @@ public class BrainTest {
         check(b.tick(v).jump, "jump reset on the hit tick");
         v.hurtTime = 9;
         check(!b.tick(v).jump, "no jump afterwards");
+        v.tz = 2.5; v.hurtTime = 8; v.targetHurtTime = 9; v.lookYaw = 90;
+        BotBrain.applyFixedRule(v, a, 0, 0);
+        check(a.attack && a.forward && a.jump, "fixed rule uses body aim, holds W and jumps from visible hurt");
+        BotBrain.applyFixedRule(v, a, 20, 0);
+        check(!a.attack, "fixed rule withholds tap when body ray misses");
         check(Math.abs(BotBrain.wrap(350) + 10) < 1e-4, "angle wrapping");
     }
 }

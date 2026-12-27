@@ -21,6 +21,8 @@ public class SwordBot {
 
     private final Minecraft mc = Minecraft.getMinecraft();
     private final BotBrain brain = new BotBrain(System.nanoTime());
+    private final BotBrain fixedBrain = new BotBrain(System.nanoTime());
+    private boolean fixedRule;
     private final KeyBinding toggleKey = new KeyBinding("Toggle sword bot", Keyboard.KEY_B, "SwordBot");
     private final KeyBinding levelKey = new KeyBinding("Bot difficulty", Keyboard.KEY_N, "SwordBot");
     private boolean enabled = false;
@@ -42,16 +44,24 @@ public class SwordBot {
                 say("Bot only runs on a local server (localhost)");
             } else {
                 enabled = true;
-                brain.reset();
+                activeBrain().reset();
                 // Keep running while you are using the other window.
                 oldPause = mc.gameSettings.pauseOnLostFocus;
                 mc.gameSettings.pauseOnLostFocus = false;
-                say("Bot on: " + brain.level().name);
+                say("Bot on: " + opponentName());
             }
         }
         if (levelKey.isPressed()) {
-            brain.nextLevel();
-            say("Difficulty: " + brain.level().name);
+            if (fixedRule) {
+                fixedRule = false;
+                brain.setLevel(0);
+            } else if (brain.level() == BotBrain.LEVELS[3]) {
+                fixedRule = true;
+            } else {
+                brain.nextLevel();
+            }
+            activeBrain().reset();
+            say("Opponent: " + opponentName());
         }
     }
 
@@ -66,13 +76,13 @@ public class SwordBot {
         if (mc.currentScreen instanceof GuiGameOver) {
             me.respawnPlayer();
             mc.displayGuiScreen(null);
-            brain.reset();
+            activeBrain().reset();
             return;
         }
         EntityPlayer target = nearest(me);
         if (mc.currentScreen != null || target == null) {
             releaseAll();
-            brain.reset();
+            activeBrain().reset();
             return;
         }
 
@@ -86,8 +96,9 @@ public class SwordBot {
         v.tx = target.posX; v.ty = target.posY; v.tz = target.posZ;
         v.targetHurtTime = target.hurtTime;
 
-        BotBrain.Action a = brain.tick(v);
+        BotBrain.Action a = activeBrain().tick(v);
         turn(me, a.yawDelta, a.pitchDelta);
+        if (fixedRule) BotBrain.applyFixedRule(v, a, me.rotationYaw, me.rotationPitch);
 
         GameSettings keys = mc.gameSettings;
         hold(keys.keyBindForward, a.forward);
@@ -98,6 +109,14 @@ public class SwordBot {
         hold(keys.keyBindSprint, a.sprint);
         // One normal click, released straight away. The game does the hit detection.
         if (a.attack) KeyBinding.onTick(keys.keyBindAttack.getKeyCode());
+    }
+
+    private BotBrain activeBrain() {
+        return fixedRule ? fixedBrain : brain;
+    }
+
+    private String opponentName() {
+        return fixedRule ? "Fixed rule (body-yaw clients)" : brain.level().name;
     }
 
     /** Turns in whole mouse steps at the current sensitivity, like a real mouse. */

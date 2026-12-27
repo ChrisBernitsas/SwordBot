@@ -188,6 +188,21 @@ class DuelScheduler:
 
     def step(self, action_for: Callable[[int, int], DuelAction]) -> ScheduledTick:
         """Sample inputs at each client clock. Client tick indices start at zero."""
+        exchange = self.step_inputs()
+        action = None
+        while True:
+            try:
+                request = exchange.send(action)
+            except StopIteration as end:
+                return end.value
+            action = action_for(*request)
+
+    def step_inputs(self):
+        """Yield (player, tick) at each input boundary, accept an action via send.
+
+        This is the same scheduling path used by step(). Independent duels may
+        suspend here to batch inference. Never drive two steps on one scheduler.
+        """
         if self.duel.outcome is not None:
             raise RuntimeError("duel has ended")
         self._events = []
@@ -204,7 +219,8 @@ class DuelScheduler:
                 self._apply_inbound(player, now)
                 for _ in range(count):
                     tick = self._client_ticks[player]
-                    self._generate_client(player, action_for(player, tick), now)
+                    action = yield player, tick
+                    self._generate_client(player, action, now)
                     if self._remotes is not None:
                         self._remotes[player].tick()
                     completed.append(ClientTick(player, tick, now, self.duel.clients[player]))

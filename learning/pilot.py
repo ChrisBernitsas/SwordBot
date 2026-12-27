@@ -99,7 +99,7 @@ class Controller:
         return action
 
 
-def optimize(policy, optimizer, episodes, *, audit=None):
+def optimize(policy, optimizer, episodes, *, audit=None, gamma=GAMMA, gae_lambda=GAE, entropy_weight=ENTROPY):
     # Trajectories terminate at true duel endpoints. A chunk carries the hidden
     # state that preceded it and never crosses a reset.
     samples = []
@@ -107,7 +107,7 @@ def optimize(policy, optimizer, episodes, *, audit=None):
         advantage, next_value = 0.0, 0.0
         advantages = []
         for step in reversed(episode):
-            advantage = step.reward + GAMMA * next_value - step.value + GAMMA * GAE * advantage
+            advantage = step.reward + gamma * next_value - step.value + gamma * gae_lambda * advantage
             advantages.append(advantage)
             next_value = step.value
         advantages.reverse()
@@ -144,7 +144,7 @@ def optimize(policy, optimizer, episodes, *, audit=None):
             clipped = ratio.clamp(1 - CLIP, 1 + CLIP) * adv
             surrogate = torch.minimum(ratio * adv, clipped)
             valid = mask[ids]
-            loss = (-surrogate + .5 * (values - returns[ids]).square() - ENTROPY * entropy)[valid].mean()
+            loss = (-surrogate + .5 * (values - returns[ids]).square() - entropy_weight * entropy)[valid].mean()
             optimizer.zero_grad()
             loss.backward()
             norm = nn.utils.clip_grad_norm_(policy.parameters(), .5)

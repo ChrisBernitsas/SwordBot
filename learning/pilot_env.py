@@ -85,21 +85,21 @@ class Match:
     rtt_ms: tuple[float, float]
 
 
-def scenario(seed, flipped, max_rtt_ms, targeting):
+def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4), yaw_offset=15):
     seeds = Random(seed)
     geometry, transport, clocks = (Random(seeds.getrandbits(64)) for _ in range(3))
     aim_seeds = tuple(seeds.getrandbits(48) for _ in range(2))
     timing_seed = seeds.getrandbits(64)
     angle = geometry.uniform(-3.141592653589793, 3.141592653589793)
-    stride = geometry.uniform(1.6, 2.4)
+    stride = geometry.uniform(*half_separation)
     x, z = stride * cos(angle), stride * sin(angle)
     yaw = degrees(atan2(-x, z))
     armor = PlayerDamageState(armor_points=20)
     setups = (
         PlayerSetup(ClientMovement((-x, 4, -z), (0, -.0784, 0), True),
-                    armor, Weapon.DIAMOND_SWORD, yaw + geometry.uniform(-15, 15)),
+                    armor, Weapon.DIAMOND_SWORD, yaw + geometry.uniform(-yaw_offset, yaw_offset)),
         PlayerSetup(ClientMovement((x, 4, z), (0, -.0784, 0), True),
-                    armor, Weapon.DIAMOND_SWORD, yaw + 180 + geometry.uniform(-15, 15)),
+                    armor, Weapon.DIAMOND_SWORD, yaw + 180 + geometry.uniform(-yaw_offset, yaw_offset)),
     )
     links = []
     for _ in range(2):
@@ -118,11 +118,13 @@ def scenario(seed, flipped, max_rtt_ms, targeting):
 
 
 def play(seed, flipped, opponent_level, learner_factory, *, max_rtt_ms=75, targeting=TargetingYaw.BODY,
-         on_reward=None, shaping=0.0, check_budget=lambda: None, reward_components=None):
-    scheduler, aim_seeds, rtt_ms = scenario(seed, flipped, max_rtt_ms, targeting)
+         on_reward=None, shaping=0.0, check_budget=lambda: None, reward_components=None,
+         opponent_factory=None, scenario_options=None):
+    scheduler, aim_seeds, rtt_ms = scenario(seed, flipped, max_rtt_ms, targeting, **(scenario_options or {}))
     learner = int(flipped)
     controller = learner_factory(aim_seeds[0])
-    opponent = ScriptedOpponent(opponent_level, seed=aim_seeds[1])
+    opponent = (ScriptedOpponent(opponent_level, seed=aim_seeds[1]) if opponent_factory is None
+                else opponent_factory(aim_seeds[1]))
     taps = swings = requests = admitted = hits = first_hit = 0
     previous_dealt = previous_received = 0.0
 

@@ -111,6 +111,14 @@ public class BotBrain {
         return a;
     }
 
+    /** Fixed-rule prefilter for body-yaw clients. The normal game picker decides the click. */
+    static void applyFixedRule(View v, Action action, float bodyYaw, float pitch) {
+        double distance = rayDistance(v.x, v.y + v.eyeHeight, v.z, bodyYaw, pitch, v.tx, v.ty, v.tz);
+        action.attack = distance >= 0 && distance <= REACH;
+        action.forward = true;
+        action.jump = v.onGround && v.hurtTime >= 8;
+    }
+
     /** Distance along the look ray to a player hitbox (0.1 border as in 1.8), or -1 for a miss. */
     static double rayDistance(double ox, double oy, double oz, float yaw, float pitch,
                               double tx, double ty, double tz) {

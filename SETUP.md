@@ -37,7 +37,7 @@ Local vanilla 1.8.9, flat world, port 25565. `stop` shuts it down. Join both cli
 (The tp coordinates are the spawn of the world first generated; change them for a new world.)
 
 ## Keys
-- N: difficulty (Easy, Medium, Hard, Max; starts at Medium)
+- N: opponent (Easy, Medium, Hard, Max, Fixed rule; starts at Medium). Fixed rule is intended for body-yaw clients and flat-ground localhost comparisons.
 - B: bot on/off (localhost only)
 - J: recording on/off (files in the profile's `combat-recordings/`)
 
