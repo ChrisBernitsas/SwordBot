@@ -86,7 +86,7 @@ class Match:
 
 
 def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4), yaw_offset=15,
-             approach_motion=((0., 0.), (0., 0.))):
+             approach_motion=((0., 0.), (0., 0.)), yaw_bias=(0., 0.), max_ticks=MAX_TICKS):
     seeds = Random(seed)
     geometry, transport, clocks = (Random(seeds.getrandbits(64)) for _ in range(3))
     aim_seeds = tuple(seeds.getrandbits(48) for _ in range(2))
@@ -105,9 +105,9 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
         velocity.append((vx or 0., -.0784, vz or 0.))
     setups = (
         PlayerSetup(ClientMovement((-x, 4, -z), velocity[0], True),
-                    armor, Weapon.DIAMOND_SWORD, yaw + geometry.uniform(-yaw_offset, yaw_offset)),
+                    armor, Weapon.DIAMOND_SWORD, yaw + geometry.uniform(-yaw_offset, yaw_offset) + yaw_bias[0]),
         PlayerSetup(ClientMovement((x, 4, z), velocity[1], True),
-                    armor, Weapon.DIAMOND_SWORD, yaw + 180 + geometry.uniform(-yaw_offset, yaw_offset)),
+                    armor, Weapon.DIAMOND_SWORD, yaw + 180 + geometry.uniform(-yaw_offset, yaw_offset) + yaw_bias[1]),
     )
     links = []
     for _ in range(2):
@@ -119,7 +119,7 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
                    for _ in range(2))
     order = (1, 0) if flipped else (0, 1)
     duel = Duel(*(setups[i] for i in order), seed=seed,
-                config=DuelConfig(max_ticks=MAX_TICKS, targeting_yaw=targeting))
+                config=DuelConfig(max_ticks=max_ticks, targeting_yaw=targeting))
     scheduler = DuelScheduler(duel, client_clocks=tuple(frames[i] for i in order),
                               links=tuple(links[i] for i in order), timing_seed=timing_seed, client_order=order)
     return scheduler, aim_seeds, tuple(link.rtt_ns / MS_NS for link in links)

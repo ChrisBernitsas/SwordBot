@@ -1,0 +1,13 @@
+# Bounded pursuit-and-aim learning comparison
+
+The short task begins 4.5–8 blocks apart and ends at the first opportunity to pick the fleeing opponent with the post-turn Survival ray, or 76 server ticks. The opponent never turns back to trade. Four opponents walk away, bend their path, diagonal-strafe, or sprint before slowing. An uninterrupted sprinter is a calibration control. The calibrated direct controller uses the same action bins as v3. We separately record ideal geometric reach in the authoritative pose, generated hits and accepted damage. Client and server poses can differ under tracker and transport delay, and a legal early hit can knock the opponent outside authoritative reach. A direct-control calibration with taps disabled measures physical closure separately.
+
+The experiment compares frozen v3, targeted PPO from v3, and a short imitation warm start followed by the same sampled PPO. The two trainable arms each run two seeds at 25k and 50k server-tick milestones. About 27% of bouts rehearse Max or Fixed with the original duel reward. The short pursuit episodes reward reach recovery, client-visible closing progress and aim, with a time cost. Both arms keep the original action sizes and temperatures, independent per-tick controls, the same sampled PPO settings, and a fresh Adam optimizer at 0.0001. No action is forced. Model selection uses only development pursuit and Max/Fixed retention in both modes. Counterstep and the broader close, medium and long-distance matchups are held out until selection is complete.
+
+The warm start uses 64 minibatches. Each takes 90 synthetic examples and six confidence-weighted human examples from sprint-enabled rounds 12–42. Simulated examples label five heads while leaving attack and jump unlabeled. Human examples carry at most 0.25 weight per head, omit sprint, jump and attacks, and weight the closest allowed net turn by its angular residual. Stable key snapshots approximate movement input. Round 43 onward is reserved for post-selection validation, so the human score measures agreement with approximate labels from later rounds of the same session. It is not an independent live session. PPO uses simulated bouts exclusively.
+
+Calibration, demonstration, training, development and final scenario seeds are disjoint. Pursuit evaluation continues after reach recovery to measure the next accepted hit and damage. The separately seeded broader suite uses the existing benchmark opponents and normal duel termination. Capped mean time to a pick charges 76 ticks for a failure. The training comparison is capped at 460 seconds total.
+
+```sh
+out/rl-venv/bin/python -B -m learning.pursuit_learning out/pursuit-learning-run
+```
