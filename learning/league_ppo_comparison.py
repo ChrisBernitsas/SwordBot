@@ -105,11 +105,8 @@ def critic_values(candidate, bouts):
     return value_metrics(estimates, target)
 
 
-@torch.no_grad()
-def drift(policy, anchor, bank):
-    visible = bank["visible"]
-    old = anchor(visible, None)[0].split(anchor.heads, -1)
-    new = policy(visible, None)[0].split(policy.heads, -1)
+def policy_kl(old, new):
+    """KL over each independent categorical action head for a fixed observation bank."""
     kls = []
     for x, y in zip(old, new, strict=True):
         lp = x.log_softmax(-1)
@@ -117,7 +114,15 @@ def drift(policy, anchor, bank):
     return dict(joint=sum(kls), heads=kls)
 
 
-def train(candidate, pool, archive, weights, temperatures, anchor, bank, check, stream, diagnostics):
+@torch.no_grad()
+def drift(policy, anchor, bank):
+    visible = bank["visible"]
+    return policy_kl(anchor(visible, None)[0].split(anchor.heads, -1),
+                     policy(visible, None)[0].split(policy.heads, -1))
+
+
+def train(candidate, pool, archive, weights, temperatures, anchor, bank, check, stream, diagnostics, *,
+          keep_retention=None, step_bank=None):
     arm = candidate.arm
     bouts, _ = pool.collect(policy_snapshot(arm.model, temperatures), arm.rng,
                            jobs_for(arm.seed, arm.updates, weights), None, check, cohorts=COHORTS,
@@ -131,15 +136,24 @@ def train(candidate, pool, archive, weights, temperatures, anchor, bank, check, 
     agreement = gradients(arm.model, bouts) if detailed else None
     privileged = ((candidate.critic, candidate.critic_optimizer, [b.critic_inputs for b in bouts])
                   if candidate.critic is not None else None)
+    if step_bank is not None:
+        with torch.no_grad():
+            previous = arm.model(step_bank, None)[0].split(arm.model.heads, -1)
+    if keep_retention is None:
+        keep_retention = arm.name == "D"
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(arm.seed * 1_000_003 + arm.updates)
         optimize(arm.model, arm.optimizer, [b.trajectory for b in bouts], gamma=1., gae_lambda=GAE,
                  entropy_weight=.004, balance_feedforward=arm.name != "A", privileged=privileged,
-                 retention=retention(anchor, rows) if arm.name == "D" else None, audit=audit)
+                 retention=retention(anchor, rows) if keep_retention else None, audit=audit)
     arm.updates += 1
     for row in rows:
         stream.write(json.dumps(dict(row, arm=arm.label, update=arm.updates)) + "\n")
     result = dict(arm=arm.label, update=arm.updates, calibration=calibration, **metrics(rows))
+    if step_bank is not None:
+        with torch.no_grad():
+            current = arm.model(step_bank, None)[0].split(arm.model.heads, -1)
+            result["step_kl"] = policy_kl(previous, current)
     if detailed:
         result.update(agreement=agreement, drift=drift(arm.model, anchor, bank),
                       optimizer={k: [min(v), mean(v), max(v)] for k, v in audit.items()})
