@@ -1,0 +1,254 @@
+"""Expanded Bedwars rollout collection over the reference Python scheduler."""
+
+from collections import Counter, defaultdict, deque
+from concurrent.futures import ProcessPoolExecutor, TimeoutError
+from dataclasses import dataclass
+from io import BytesIO
+from multiprocessing import get_context
+from random import Random
+
+import torch
+
+from learning.action_study import FeedForward, StudyCollector
+from learning.bedwars_space import LOADOUT, History, decode, head_sizes
+from learning.curriculum_env import HEADS, Features, Match, controls
+from learning.engagement_benchmark import DISTANCES, MOTION, rival_for
+from learning.pilot import Decision, WIDTH
+from learning.pilot_env import scenario
+from physics.duel import TargetingYaw
+
+COHORT_SIZE = 6
+SIZES = head_sizes()
+
+
+
+class Historical:
+    def __init__(self, model, seed):
+        self.model = model
+        self.features = Features()
+        self.older = (0.,) * 7
+        self.random = torch.Generator().manual_seed(seed)
+
+    @torch.no_grad()
+    def act(self, observation):
+        values = self.features.encode(observation)
+        logits, _, _ = self.model(torch.tensor((*values, *self.older, 0.)), None)
+        self.older = values[-7:]
+        choices = tuple(torch.multinomial(h.softmax(-1), 1, generator=self.random).item()
+                        for h in logits.split(HEADS))
+        self.features.last_action = choices
+        return controls(observation, choices)
+
+
+class DuelMatch(Match):
+    def __init__(self, job, historical_models=()):
+        seed, side, style, band, caps, yaw, momentum = job
+        distance = DISTANCES["close" if band == "rehearsal" else band][0]
+        kwargs = {}
+        if band != "rehearsal":
+            kwargs = dict(loadouts=(LOADOUT, LOADOUT), role_rtt_caps=caps)
+        scheduler, opponent_seeds, self.rtt = scenario(
+            seed, bool(side), caps[0], TargetingYaw.BODY, half_separation=tuple(x / 2 for x in distance),
+            yaw_offset=yaw, approach_motion=MOTION[momentum], **kwargs)
+        if style in ("FrozenV3", "FrozenV4"):
+            rival = Historical(historical_models[int(style == "FrozenV4")], opponent_seeds[1])
+        else:
+            rival = rival_for(style, opponent_seeds[1])
+        super().__init__(scheduler, side, getattr(rival, "act", rival), seed)
+        self.band, self.style = band, style
+
+    def result(self):
+        return dict(**super().result(), band=self.band, style=self.style, rtt=self.rtt,
+                    starting_health=self.starting_health)
+
+
+class ReferenceCollector(StudyCollector):
+    def __init__(self, policy, generator, check, joint, *, training=False, sampled=False, historical_models=()):
+        super().__init__(policy, generator, check, joint, training=training, sampled=sampled)
+        self.historical_models = historical_models
+
+    def make_match(self, job):
+        return DuelMatch(job, self.historical_models)
+
+
+class ExpandedCollector(ReferenceCollector):
+    def make_match(self, job):
+        match = super().make_match(job)
+        match.features = History()
+        match.actions = [Counter() for _ in SIZES]
+        return match
+
+    def encode(self, match, observation):
+        return match.features.encode(observation)
+
+    def execute(self, match, observation, picked):
+        return tuple(picked)
+
+    def apply_controls(self, match, observation, executed):
+        match.features.record(executed)
+        return decode(observation, executed)
+
+
+def collect_legacy(policy, sampler, rng, jobs_for, target, check, historical_models=()):
+    collector = ExpandedCollector(policy, sampler, check, False, training=True, sampled=True,
+                                  historical_models=historical_models)
+    bouts, ticks = [], 0
+    while ticks < target:
+        batch = collector.collect(jobs_for(rng))
+        bouts.extend(batch)
+        ticks += sum(match.ticks for match in batch)
+    return bouts, dict(collector.profile)
+
+
+class SeededCollector(ExpandedCollector):
+    """The job seed drives the learner independently of other duels in its batch."""
+
+    def make_match(self, job):
+        match = super().make_match(job)
+        match.action_rng = Random(match.sample_seed ^ 0x580C32EAF0CC5E61)
+        return match
+
+    def decide(self, heads, observations, hidden, updated, active):
+        logs = [head.log_softmax(-1) for head in heads]
+        uniforms = torch.tensor([[match.action_rng.random() for match, _ in active] for _ in heads],
+                                dtype=torch.float64)
+        picks = [torch.searchsorted(log.double().exp().cumsum(-1).contiguous(),
+                                    u[:, None].contiguous()).clamp_max(log.shape[-1] - 1)
+                 for log, u in zip(logs, uniforms)]
+        terms = sum(log.gather(1, index) for log, index in zip(logs, picks)).flatten()
+        return torch.cat(picks, dim=1).tolist(), terms.tolist(), [None] * len(active)
+
+
+@dataclass
+class Episode:
+    """Small IPC payload with the statistics and decisions PPO uses."""
+
+    row: dict
+    actions: list
+    trajectory: list
+
+    @property
+    def ticks(self):
+        return self.row["ticks"]
+
+    def result(self):
+        return self.row
+
+
+def policy_snapshot(model, temperatures):
+    buffer = BytesIO()
+    torch.save((model.heads, model.encoder[0].in_features, temperatures, model.state_dict()), buffer)
+    return buffer.getvalue()
+
+
+def load_snapshot(snapshot):
+    heads, features, temperatures, weights = torch.load(BytesIO(snapshot), map_location="cpu", weights_only=True)
+    # Constructing a worker or serial snapshot must not advance the PPO shuffle RNG.
+    with torch.random.fork_rng(devices=[]):
+        model = FeedForward(heads, input_features=features, temperatures=temperatures)
+    model.load_state_dict(weights)
+    return model.eval().requires_grad_(False)
+
+
+class CohortRunner:
+    def __init__(self, historical=()):
+        self.historical = tuple(map(load_snapshot, historical))
+        self.snapshot = self.policy = None
+
+    def collect(self, snapshot, jobs, check):
+        if snapshot != self.snapshot:
+            self.policy = load_snapshot(snapshot)
+            self.snapshot = snapshot
+        collector = SeededCollector(self.policy, None, check, False, training=True, sampled=True,
+                                    historical_models=self.historical)
+        episodes = []
+        for match in collector.collect(jobs):
+            # FeedForward forwards the same all-zero hidden state. Omit the repeated
+            # tensors from IPC and restore them before the existing PPO updater.
+            path = [(d.features, d.choices, d.log_prob, d.value, d.reward) for d in match.trajectory]
+            episodes.append(Episode(match.result(), match.actions, path))
+        return episodes, dict(collector.profile)
+
+
+def _worker_init(historical):
+    global _worker_runner
+    torch.set_num_threads(1)
+    torch.use_deterministic_algorithms(True)
+    _worker_runner = CohortRunner(historical)
+
+
+def _no_check():
+    pass
+
+
+def _collect_on_worker(snapshot, jobs):
+    return _worker_runner.collect(snapshot, jobs, _no_check)
+
+
+def _result(future, check):
+    while True:
+        check()
+        try:
+            return future.result(timeout=.1)
+        except TimeoutError:
+            if future.done():
+                return future.result()
+
+
+class Rollouts:
+    """Reuse processes across updates and commit the same cohort prefix in order."""
+
+    def __init__(self, workers, historical=()):
+        if type(workers) is not int or workers < 1:
+            raise ValueError("rollout workers must be a positive integer")
+        self.workers = workers
+        self.local = CohortRunner(historical) if workers == 1 else None
+        self.pool = (ProcessPoolExecutor(workers, mp_context=get_context("spawn"),
+                                          initializer=_worker_init, initargs=(historical,))
+                     if workers > 1 else None)
+
+    def close(self):
+        if self.pool is not None:
+            self.pool.shutdown(wait=True, cancel_futures=True)
+
+    def collect(self, snapshot, scenario_rng, jobs_for, target, check):
+        if target < 1:
+            raise ValueError("rollout target must be positive")
+        planner = Random()
+        planner.setstate(scenario_rng.getstate())
+        pending, episodes, profile = deque(), [], defaultdict(float)
+        ticks = 0
+        try:
+            while ticks < target:
+                check()
+                if self.pool is None:
+                    batch, stats = self.local.collect(snapshot, tuple(jobs_for(planner)), check)
+                    state = planner.getstate()
+                else:
+                    while len(pending) < self.workers:
+                        jobs = tuple(jobs_for(planner))
+                        pending.append((self.pool.submit(_collect_on_worker, snapshot, jobs), planner.getstate()))
+                    future, state = pending[0]
+                    batch, stats = _result(future, check)
+                    pending.popleft()
+                if not batch or not any(episode.ticks for episode in batch):
+                    raise ValueError("expected complete duels in a rollout cohort")
+                episodes.extend(batch)
+                ticks += sum(episode.ticks for episode in batch)
+                for key, value in stats.items():
+                    profile[key] += value
+                scenario_rng.setstate(state)
+        finally:
+            # Do not let discarded lookahead spill into the next policy snapshot.
+            for future, _ in pending:
+                future.cancel()
+            for future, _ in pending:
+                if not future.cancelled():
+                    # Surface failures in work that was actually accepted above.
+                    # Speculative results and exceptions have no effect on the rollout.
+                    future.exception()
+        hidden = torch.zeros(WIDTH)
+        for episode in episodes:
+            episode.trajectory = [Decision(features, hidden, actions, log_prob, value, reward)
+                                  for features, actions, log_prob, value, reward in episode.trajectory]
+        return episodes, dict(profile)

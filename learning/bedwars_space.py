@@ -4,10 +4,13 @@ from dataclasses import replace
 
 from learning.curriculum_env import FEATURES, HEAD_NAMES, HEADS, IDLE, Features, controls
 from physics.damage import Weapon
-from physics.equipment import ArmorMaterial
+from learning.pilot_env import LoadoutOptions
+from physics.equipment import ArmorMaterial, BEDWARS_ARMOR
 from physics.item_use import RightClick
 
 SCHEMA = "flat-bedwars-v1"
+LOADOUT = LoadoutOptions(BEDWARS_ARMOR, (12., 20.),
+                         weapon_choices=(Weapon.WOOD_SWORD, Weapon.STONE_SWORD, Weapon.IRON_SWORD, Weapon.DIAMOND_SWORD))
 ACTION_NAMES = (*HEAD_NAMES, "sneak", "right_click")
 RIGHT_BUTTON = (RightClick(), RightClick(held=True), RightClick(1, True), RightClick(1))
 IDLE_ACTION = (*IDLE, 0, 0)
@@ -57,3 +60,16 @@ class BedwarsFeatures:
                 *_visible_equipment(own.weapon, own.armor), float(own.movement.sneaking), float(own.blocking),
                 *_visible_equipment(other.weapon, other.armor), float(other.sneaking), float(other.blocking),
                 *self.recent)
+
+
+class History(BedwarsFeatures):
+    """Retain the exact v3 two-action history alongside the new client features."""
+
+    def __init__(self):
+        super().__init__()
+        self.previous_controls = (0.,) * 7
+
+    def encode(self, observation):
+        current = super().encode(observation)
+        older, self.previous_controls = self.previous_controls, current[23:30]
+        return (*current, *older, 0.)

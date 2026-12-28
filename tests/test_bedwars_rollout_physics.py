@@ -1,0 +1,93 @@
+from random import Random
+import unittest
+
+try:
+    import torch
+except ImportError:
+    torch = None
+
+
+@unittest.skipIf(torch is None, "optional Torch environment")
+class RolloutMultiprocessingTests(unittest.TestCase):
+    def setUp(self):
+        self.previous_threads = torch.get_num_threads()
+        torch.set_num_threads(1)
+        self.addCleanup(torch.set_num_threads, self.previous_threads)
+
+    def test_snapshot_and_rollout_match_across_worker_counts_and_ppo_updates(self):
+        from learning.action_study import FeedForward
+        from learning.bedwars_rollout import Rollouts, load_snapshot, policy_snapshot
+        from learning.bedwars_train import FEATURES, SIZES
+        from learning.curriculum_env import HEADS
+        from learning.pilot import optimize
+
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(511)
+            policy = FeedForward(SIZES, input_features=FEATURES, temperatures=(1.,) * len(SIZES))
+            old = FeedForward(HEADS, temperatures=(1.,) * len(HEADS))
+            historical = policy_snapshot(old, (1.,) * len(HEADS))
+            snapshot = policy_snapshot(policy, (1.,) * len(SIZES))
+            with torch.no_grad():
+                policy.logits.bias[0] = 100.
+
+            def jobs_for(rng):
+                yield rng.randrange(1 << 50), 0, "Fixed", "rehearsal", (75, 75), 40, "still"
+                yield rng.randrange(1 << 50), 1, "FrozenV3", "approach", (40, 150), 60, "learner_in"
+
+            results = []
+            for workers in (1, 2, 3):
+                rng = Random(94)
+                torch.manual_seed(711)
+                torch_state = torch.get_rng_state()
+                rollouts = Rollouts(workers, (historical, historical))
+                try:
+                    episodes, _ = rollouts.collect(snapshot, rng, jobs_for, 740, lambda: None)
+                    self.assertTrue(torch.equal(torch_state, torch.get_rng_state()))
+                    # The same persistent workers must load the next snapshot.
+                    changed = policy_snapshot(policy, (1.,) * len(SIZES))
+                    next_episodes, _ = rollouts.collect(changed, rng, jobs_for, 50, lambda: None)
+                finally:
+                    rollouts.close()
+                expected_rng = Random(94)
+                for _ in range((len(episodes) + len(next_episodes)) // 2):
+                    list(jobs_for(expected_rng))
+                self.assertEqual(rng.getstate(), expected_rng.getstate())
+                self.assertGreater(len(episodes), 2)
+                self.assertGreaterEqual(sum(e.ticks for e in episodes), 740)
+                self.assertTrue(any(d.choices[0] != 0 for e in episodes for d in e.trajectory))
+                self.assertTrue(all(d.choices[0] == 0 for e in next_episodes for d in e.trajectory))
+
+                def scored(bouts):
+                    return [(e.row, e.actions, [(d.features, d.choices, d.log_prob, d.value, d.reward, d.active_heads)
+                                                for d in e.trajectory]) for e in bouts]
+
+                first = load_snapshot(snapshot).requires_grad_(True)
+                optimizer = torch.optim.Adam(first.parameters(), lr=3e-5)
+                optimize(first, optimizer, [e.trajectory for e in episodes])
+                results.append((scored(episodes), scored(next_episodes),
+                                tuple(first.state_dict().values())))
+            for result in results[1:]:
+                self.assertEqual(result[:2], results[0][:2])
+                for a, b in zip(result[2], results[0][2], strict=True):
+                    self.assertTrue(torch.equal(a, b))
+
+    def test_per_duel_sampling_is_independent_of_other_matches(self):
+        from learning.action_study import FeedForward
+        from learning.bedwars_rollout import SeededCollector
+        from learning.bedwars_train import FEATURES, SIZES
+
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(175)
+            model = FeedForward(SIZES, input_features=FEATURES)
+            one = (561, 0, "Max", "rehearsal", (75, 75), 40, "still")
+            other = (995, 1, "Easy", "approach", (40, 150), 60, "still")
+
+            def collect(jobs):
+                runner = SeededCollector(model, None, lambda: None, False,
+                                         training=True, sampled=True)
+                return next(m for m in runner.collect(jobs) if m.sample_seed == one[0])
+
+            a, b = collect([one]), collect([other, one])
+            self.assertEqual(a.result(), b.result())
+            self.assertEqual(a.actions, b.actions)
+            self.assertEqual([d.choices for d in a.trajectory], [d.choices for d in b.trajectory])

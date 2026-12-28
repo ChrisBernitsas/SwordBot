@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+from contextlib import ExitStack
 import json
 from math import isfinite
 import os
@@ -12,13 +13,9 @@ from statistics import mean
 import subprocess
 from time import monotonic
 
-from learning.bedwars_space import ACTION_NAMES, OBSERVATION_SIZE, SCHEMA, BedwarsFeatures, decode, head_sizes
-from learning.engagement_benchmark import DISTANCES, HASHES, MOTION, RETENTION, frozen_weights, rival_for
+from learning.bedwars_space import ACTION_NAMES, LOADOUT, OBSERVATION_SIZE, SCHEMA, History, head_sizes
+from learning.engagement_benchmark import DISTANCES, HASHES, MOTION, RETENTION, frozen_weights
 from learning.feedforward_train import Budget, Stopped, event, launch_worker, show_progress, show_status, write_json
-from learning.pilot_env import LoadoutOptions, scenario
-from physics.damage import Weapon
-from physics.duel import TargetingYaw
-from physics.equipment import BEDWARS_ARMOR
 
 MODULE = "learning.bedwars_train"
 WEIGHTS = Path("out/engagement-baselines")
@@ -27,8 +24,6 @@ CHECKPOINT_SECONDS = 900
 SEED, TRAIN_BASE, DEV, FINAL = 7182, 1 << 61, 182_100_000, 182_300_000
 RETENTION_DEV = RETENTION[:2]
 STYLES = ("Easy", "Medium", "Grounded", "OpeningCrit", "Max", "Fixed", "CatchableRetreat")
-LOADOUT = LoadoutOptions(BEDWARS_ARMOR, (12., 20.),
-                         weapon_choices=(Weapon.WOOD_SWORD, Weapon.STONE_SWORD, Weapon.IRON_SWORD, Weapon.DIAMOND_SWORD))
 SIZES = head_sizes()
 FEATURES = OBSERVATION_SIZE + 8
 ROLLOUT = 4096
@@ -44,19 +39,6 @@ PROFILES = {
     "current": ((30, 55, 15), .8, (0., -3., 0., -4., -3.2, -4.)),
     "gentle": ((40, 50, 10), .9, (0., -4.5, 0., -5.4, -4.7, -5.4)),
 }
-
-
-class History(BedwarsFeatures):
-    """Retain the exact v3 two-action history alongside the new client features."""
-
-    def __init__(self):
-        super().__init__()
-        self.previous_controls = (0.,) * 7
-
-    def encode(self, observation):
-        current = super().encode(observation)
-        older, self.previous_controls = self.previous_controls, current[23:30]
-        return (*current, *older, 0.)
 
 
 def transplant(checkpoint, profile="current"):
@@ -183,11 +165,19 @@ def promotion(rows, baseline, *, approach_styles=PROMOTION_APPROACH):
     return results
 
 
-def train(root, compare, profile, historical, audit_only=False):
+def train(root, compare, profile, historical, audit_only=False, rollout_workers=None):
+    with ExitStack() as resources:
+        return _train(root, compare, profile, historical, audit_only, rollout_workers, resources)
+
+
+def _train(root, compare, profile, historical, audit_only, rollout_workers, resources):
     import torch
-    from learning.action_study import FeedForward, StudyCollector
+    from learning.action_study import FeedForward
     from learning.curriculum import optimize, summary
-    from learning.curriculum_env import HEADS, Match
+    from learning.bedwars_rollout import (
+        COHORT_SIZE, ExpandedCollector, ReferenceCollector, Rollouts, collect_legacy, policy_snapshot,
+    )
+    from learning.curriculum_env import HEADS
     from learning.pilot import GAE, GAMMA
 
     started = monotonic()
@@ -205,6 +195,14 @@ def train(root, compare, profile, historical, audit_only=False):
     legacy, policy = transplant(checkpoints["v3"], profile)
     v4 = FeedForward(HEADS, temperatures=checkpoints["v4"]["temperatures"])
     v4.load_state_dict(checkpoints["v4"]["policy"])
+    historical_models = (legacy, v4) if historical else ()
+    temperatures = (*checkpoints["v3"]["temperatures"], 1., 1.)
+    rollouts = None
+    if rollout_workers is not None and not audit_only:
+        historical_snapshots = tuple(policy_snapshot(model, checkpoints[version]["temperatures"])
+                                     for model, version in zip(historical_models, ("v3", "v4")))
+        rollouts = Rollouts(rollout_workers, historical_snapshots)
+        resources.callback(rollouts.close)
     optimizer = torch.optim.Adam(policy.parameters(), lr=LR, eps=1e-5)
     ticks = updates = 0
     new_counts = Counter()
@@ -218,64 +216,6 @@ def train(root, compare, profile, historical, audit_only=False):
 
     def phase(name):
         write_json(root / "status.json", dict(state="running", phase=name, pid=os.getpid()))
-
-    class Historical:
-        def __init__(self, style, seed):
-            from learning.curriculum_env import Features
-            self.model = legacy if style == "FrozenV3" else v4
-            self.features = Features()
-            self.older = (0.,) * 7
-            self.random = torch.Generator().manual_seed(seed)
-
-        @torch.no_grad()
-        def act(self, observation):
-            from learning.curriculum_env import controls
-            values = self.features.encode(observation)
-            logits, _, _ = self.model(torch.tensor((*values, *self.older, 0.)), None)
-            self.older = values[-7:]
-            choices = tuple(torch.multinomial(h.softmax(-1), 1, generator=self.random).item()
-                            for h in logits.split(HEADS))
-            self.features.last_action = choices
-            return controls(observation, choices)
-
-    class DuelMatch(Match):
-        def __init__(self, job):
-            seed, side, style, band, caps, yaw, momentum = job
-            distance = DISTANCES["close" if band == "rehearsal" else band][0]
-            kwargs = {}
-            if band != "rehearsal":
-                kwargs = dict(loadouts=(LOADOUT, LOADOUT), role_rtt_caps=caps)
-            scheduler, opponent_seeds, self.rtt = scenario(
-                seed, bool(side), caps[0], TargetingYaw.BODY, half_separation=tuple(x / 2 for x in distance),
-                yaw_offset=yaw, approach_motion=MOTION[momentum], **kwargs)
-            rival = Historical(style, opponent_seeds[1]) if style.startswith("Frozen") else rival_for(style, opponent_seeds[1])
-            super().__init__(scheduler, side, getattr(rival, "act", rival), seed)
-            self.band, self.style = band, style
-
-        def result(self):
-            return dict(**super().result(), band=self.band, style=self.style, rtt=self.rtt,
-                        starting_health=self.starting_health)
-
-    class ReferenceCollector(StudyCollector):
-        make_match = staticmethod(DuelMatch)
-
-    class ExpandedCollector(ReferenceCollector):
-        @staticmethod
-        def make_match(job):
-            match = DuelMatch(job)
-            match.features = History()
-            match.actions = [Counter() for _ in SIZES]
-            return match
-
-        def encode(self, match, observation):
-            return match.features.encode(observation)
-
-        def execute(self, match, observation, picked):
-            return tuple(picked)
-
-        def apply_controls(self, match, observation, executed):
-            match.features.record(executed)
-            return decode(observation, executed)
 
     def evaluate(label, model, *, final=False, comparison=False):
         rows = []
@@ -305,7 +245,7 @@ def train(root, compare, profile, historical, audit_only=False):
                                          .clamp_max(p.shape[1] - 1) for p, u in zip(probabilities, uniforms)], dim=1)
                     return picks.tolist(), [0.] * len(active), [None] * len(active)
 
-            collector = PairedCollector(model, gen, check, False, sampled=sampled)
+            collector = PairedCollector(model, gen, check, False, sampled=sampled, historical_models=historical_models)
             for match in collector.collect(evaluation_jobs(final, compare=comparison, historical=historical,
                                                           audit=audit_only)):
                 rows.append(dict(**match.result(), mode=mode))
@@ -321,25 +261,32 @@ def train(root, compare, profile, historical, audit_only=False):
     def save(name):
         path = root / name
         temporary = path.with_suffix(".pt.tmp")
-        torch.save(dict(schema=SCHEMA, heads=SIZES, features=FEATURES, temperatures=(*checkpoints["v3"]["temperatures"], 1., 1.),
+        torch.save(dict(schema=SCHEMA, heads=SIZES, features=FEATURES, temperatures=temperatures,
                         policy=policy.state_dict(), optimizer=optimizer.state_dict(), ticks=ticks, updates=updates,
-                        seed=SEED, profile=profile, rng=rng.getstate(), sampler=sampler.get_state(), torch_rng=torch.get_rng_state()),
+                        seed=SEED, profile=profile, rng=rng.getstate(), sampler=sampler.get_state(), torch_rng=torch.get_rng_state(),
+                        rollout_sampler="cohort_v1" if rollouts is None else "per_duel_v1"),
                    temporary)
         temporary.replace(path)
 
     def update():
         nonlocal ticks, updates
         start = monotonic()
-        collector = ExpandedCollector(policy, sampler, check, False, training=True, sampled=True)
-        bouts, steps = [], 0
-        while steps < ROLLOUT:
-            batch = collector.collect(training_jobs(rng, 6, profile=profile, historical=historical))
-            bouts.extend(batch)
-            steps += sum(m.ticks for m in batch)
+
+        def jobs_for(source):
+            return training_jobs(source, COHORT_SIZE, profile=profile, historical=historical)
+
+        if rollouts is None:
+            bouts, rollout_profile = collect_legacy(policy, sampler, rng, jobs_for, ROLLOUT, check, historical_models)
+        else:
+            bouts, rollout_profile = rollouts.collect(policy_snapshot(policy, temperatures), rng, jobs_for, ROLLOUT, check)
+        steps = sum(m.ticks for m in bouts)
         check()
+        collection_seconds = monotonic() - start
+        optimize_started = monotonic()
         audit = defaultdict(list)
         optimize(policy, optimizer, [m.trajectory for m in bouts], audit=audit,
                  gamma=GAMMA, gae_lambda=GAE, entropy_weight=.004)
+        optimize_seconds = monotonic() - optimize_started
         stats = {k: mean(v) for k, v in audit.items()}
         if not all(isfinite(x) for x in stats.values()) or not all(torch.isfinite(p).all() for p in policy.parameters()):
             raise FloatingPointError("nonfinite PPO update")
@@ -354,7 +301,8 @@ def train(root, compare, profile, historical, audit_only=False):
             new_counts.update({f"{name}/{k}": n for k, n in counts.items()})
         save(f"{profile}-latest.pt" if compare else "latest.pt")
         event(root, "update", phase=profile, ticks=ticks, update=updates,
-              ticks_per_second=round(steps / (monotonic() - start)), ppo=stats, **report)
+              ticks_per_second=round(steps / (monotonic() - start)), collection_seconds=collection_seconds,
+              ppo_seconds=optimize_seconds, rollout_profile=rollout_profile, ppo=stats, **report)
     write_json(root / "manifest.json", dict(
         commit=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
         torch=str(torch.__version__), baseline_hashes=HASHES, seed=SEED, dev=DEV, final=FINAL,
@@ -362,9 +310,10 @@ def train(root, compare, profile, historical, audit_only=False):
         comparison=compare, archive_audit=audit_only,
         profiles=PROFILES, chosen_profile=profile, historical_fraction=.15 if historical else 0.,
         schema=SCHEMA, heads=SIZES, features=FEATURES, loadouts=dict(health=LOADOUT.health,
-        weapons=[w.value for w in LOADOUT.weapon_choices], armor_profiles=len(BEDWARS_ARMOR)),
+        weapons=[w.value for w in LOADOUT.weapon_choices], armor_profiles=len(LOADOUT.armor)),
         max_attack_presses=1, lr=LR, gamma=GAMMA, gae=GAE, entropy=.004, checkpoint_seconds=interval,
-        patience=PATIENCE, tolerance=TOLERANCE, min_delta=MIN_DELTA, promotion_pairs=PROMOTION_PAIRS))
+        patience=PATIENCE, tolerance=TOLERANCE, min_delta=MIN_DELTA, promotion_pairs=PROMOTION_PAIRS,
+        rollout_workers=rollout_workers, rollout_sampler="cohort_v1" if rollouts is None else "per_duel_v1"))
     if audit_only:
         phase("archive_audit")
         archive = Path("out/bedwars-smoke-v1/latest.pt")
@@ -477,7 +426,7 @@ def train(root, compare, profile, historical, audit_only=False):
     return reason
 
 
-def worker(root, compare, profile, historical, fd, audit_only=False):
+def worker(root, compare, profile, historical, fd, audit_only=False, rollout_workers=None):
     os.fstat(fd)
 
     def stop(*_):
@@ -487,7 +436,7 @@ def worker(root, compare, profile, historical, fd, audit_only=False):
     signal.signal(signal.SIGINT, stop)
     state = "finished"
     try:
-        reason = train(root, compare, profile, historical, audit_only)
+        reason = train(root, compare, profile, historical, audit_only, rollout_workers)
     except Stopped:
         state, reason = "stopped", "requested"
     except Budget:
@@ -509,12 +458,15 @@ def main():
     mode.add_argument("--audit", action="store_true")
     parser.add_argument("--profile", choices=tuple(PROFILES), default="gentle")
     parser.add_argument("--historical", action="store_true")
+    parser.add_argument("--rollout-workers", type=int, help="opt in to per-duel sampling with 1–8 rollout workers")
     parser.add_argument("--lock-fd", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
     root = args.output.resolve()
     out = Path("out").resolve()
     if root == out or not root.is_relative_to(out):
         parser.error("choose a new run directory under out/")
+    if args.rollout_workers is not None and not 1 <= args.rollout_workers <= 8:
+        parser.error("--rollout-workers must be from 1 to 8")
     if args.command == "start":
         for name in HASHES:
             frozen_weights(name, WEIGHTS)
@@ -536,9 +488,11 @@ def main():
                 parser.error("use the profile recommended by the completed bedwars-comparison-v2 run")
             if args.historical:
                 options.append("--historical")
+        if args.rollout_workers is not None:
+            options.extend(("--rollout-workers", str(args.rollout_workers)))
         launch_worker(root, MODULE, options)
     elif args.command == "_worker":
-        worker(root, args.compare, args.profile, args.historical, args.lock_fd, args.audit)
+        worker(root, args.compare, args.profile, args.historical, args.lock_fd, args.audit, args.rollout_workers)
     elif args.command == "progress":
         show_progress(root)
     else:
