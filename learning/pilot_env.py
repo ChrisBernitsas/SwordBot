@@ -23,6 +23,7 @@ class LoadoutOptions:
     armor: tuple[Armor, ...] = (FULL_DIAMOND,)
     health: tuple[float, float] = (20., 20.)
     weapon: Weapon = Weapon.DIAMOND_SWORD
+    weapon_choices: tuple[Weapon, ...] = ()
 
     def __post_init__(self):
         low, high = self.health
@@ -30,6 +31,8 @@ class LoadoutOptions:
             raise ValueError("loadout requires at least one armor profile")
         if not 0 < low <= high <= 20 or not isinstance(self.weapon, Weapon):
             raise ValueError("loadout requires starting health in (0, 20] and a valid weapon")
+        if not all(isinstance(weapon, Weapon) for weapon in self.weapon_choices):
+            raise ValueError("loadout weapon choices must be known weapons")
 
 
 class Features:
@@ -102,7 +105,7 @@ class Match:
 
 def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4), yaw_offset=15,
              approach_motion=((0., 0.), (0., 0.)), yaw_bias=(0., 0.), max_ticks=MAX_TICKS,
-             loadouts=(LoadoutOptions(), LoadoutOptions())):
+             loadouts=(LoadoutOptions(), LoadoutOptions()), role_rtt_caps=None):
     seeds = Random(seed)
     geometry, transport, clocks = (Random(seeds.getrandbits(64)) for _ in range(3))
     aim_seeds = tuple(seeds.getrandbits(48) for _ in range(2))
@@ -116,7 +119,9 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
     equipment = []
     for loadout in loadouts:
         rng = Random(seeds.getrandbits(64))
-        equipment.append((rng.choice(loadout.armor), rng.uniform(*loadout.health), loadout.weapon))
+        armor, health = rng.choice(loadout.armor), rng.uniform(*loadout.health)
+        weapon = rng.choice(loadout.weapon_choices) if loadout.weapon_choices else loadout.weapon
+        equipment.append((armor, health, weapon))
     # Positive radial motion is toward the other spawn. Positive lateral
     # motion is to the left of that bearing, regardless of initial facing.
     velocity = []
@@ -131,8 +136,11 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
         for i, (sign, (armor, health, weapon)) in enumerate(zip((-1, 1), equipment))
     )
     links = []
-    for _ in range(2):
-        rtt = transport.randrange(max_rtt_ms * MS_NS + 1)
+    caps = (max_rtt_ms, max_rtt_ms) if role_rtt_caps is None else role_rtt_caps
+    if len(caps) != 2 or any(type(cap) is not int or cap < 0 for cap in caps):
+        raise ValueError("expected two nonnegative role RTT caps in milliseconds")
+    for cap in caps:
+        rtt = transport.randrange(cap * MS_NS + 1)
         outgoing = int(rtt * transport.uniform(.3, .7))
         incoming = rtt - outgoing
         links.append(LinkTiming(outgoing, incoming, min(3 * MS_NS, outgoing), min(3 * MS_NS, incoming)))

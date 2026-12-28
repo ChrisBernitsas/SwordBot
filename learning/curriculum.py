@@ -101,6 +101,11 @@ class Collector:
     def execute(self, match, observation, picked):
         return tuple(picked)
 
+    def apply_controls(self, match, observation, executed):
+        action = controls(observation, executed)
+        match.features.last_action = executed
+        return action
+
     make_match = staticmethod(new_match)
 
     @torch.no_grad()
@@ -141,8 +146,7 @@ class Collector:
             for i, ((match, exchange), observation, picked) in enumerate(zip(active, observations, choices)):
                 start = perf_counter()
                 executed = self.execute(match, observation, picked)
-                action = controls(observation, executed)
-                match.features.last_action = executed
+                action = self.apply_controls(match, observation, executed)
                 for histogram, index in zip(match.actions, executed):
                     histogram[index] += 1
                 match.taps += action.attack_presses
