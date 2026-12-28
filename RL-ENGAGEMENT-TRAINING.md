@@ -21,3 +21,26 @@ out/rl-venv/bin/python -B -m learning.engagement_train stop
 ```
 
 The optional `wait` command blocks on the process lock and prints the report after completion. It does not poll. Read `REPORT.md` for the final comparison or `result.json` for every style and distance cell, including knockback and re-entry results. `progress.jsonl` preserves the realized starting mix, learning curve, and PPO diagnostics. A requested stop preserves the last completed PPO update. A smoke run uses `start --smoke --output out/engagement-smoke-example`.
+
+## Completed run
+
+The standalone process finished in about 24 minutes end to end. It collected **4,196,266 server ticks** in **1,199.2 active training seconds** over 686 PPO updates. The realized distance mix was 7,510 close, 12,495 approach and 5,027 long starts (30.0%, 49.9% and 20.1%). Max and Fixed accounted for 3,738 of 25,032 bouts. The selected checkpoint came from update 104, at 635,048 ticks and 181.3 active seconds. Every later checkpoint failed at least one development retention check. The final suite completed 464 duels per policy and mode, for 2,784 blinded evaluations. Original and frozen checkpoint hashes still match.
+
+| Sampled at 7–10 blocks | Frozen v3 | Frozen v4 | Selected v3 continuation |
+|---|---:|---:|---:|
+| Grounded wins | 20/48 | 23/48 | 19/48 |
+| OpeningCrit wins | 15/48 | 12/48 | 20/48 |
+| Alternate retreat wins | 46/48 | 33/48 | 41/48 |
+| Sustained closure windows | 1/560 | 0/681 | 1/679 |
+| Opener taps out of range | 26.3% | 20.1% | 26.6% |
+| Mean opener aim recovery | 4.2 decisions | 15.9 decisions | 4.1 decisions |
+| Opening damage margin | −0.11 HP | −0.19 HP | −0.21 HP |
+| Max / Fixed / Counterstep wins | 45 / 36 / 47 of 48 | 46 / 28 / 45 of 48 | 40 / 35 / 42 of 48 |
+
+Greedy play improved from 6 to 14 Grounded wins and from 10 to 22 OpeningCrit wins. It won more against Max and Fixed (48 and 44, up from 46 and 36) and lost two Counterstep wins (46, down from 48), passing all three greedy retention gates. Greedy out-of-range opener taps increased from 18.8% to 24.2%, and opening damage margin fell from +0.02 HP to −0.25 HP. On the alternate retreat, greedy sustained closures improved from 0/450 to 8/518 windows. The selected sampled policy closed more individual qualifying ticks (104/4,586 versus 67/3,824), but neither sustained closure nor retreat win rate improved. Sampled re-entry damage margin was about −0.05 HP per window for both v3 policies. Median horizontal re-entry wire velocity was 0.882 dealt and 0.883 received for the continuation.
+
+**The combined gate failed.** The selected checkpoint met the sampled aim, opener-win and opening-damage tolerances. It failed the pursuit and attack-selectivity improvement thresholds and the sampled Max and Counterstep retention gates. Later development snapshots showed a tradeoff. At update 686, average sampled out-of-range opener taps on development seeds fell from 27.5% to 14.8%, while sampled Max and Fixed wins fell from 23/24 and 18/24 to 17/24 and 12/24. Those later snapshots were excluded before the held-out suite.
+
+Keep frozen v3 as the sampled baseline. Before spending another training budget, measure the sustained-closure ceiling for a direct sprint pursuer on the alternate retreats. Only one sustained closure occurred in each sampled v3 policy's test, even though the retreat includes a walk interval. This matters both for scenario calibration and for interpreting pursuit gains. A subsequent bounded comparison can test earlier stops and more close-range rehearsal against the current 15% mixture. Keep greedy and sampled gates, and use a fresh final seed set.
+
+The original run, all checkpoints and per-duel results remain in `out/engagement-training-v1/`. The end-to-end smoke check and the regression suite passed. No further training was started.
