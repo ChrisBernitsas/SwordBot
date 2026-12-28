@@ -85,7 +85,8 @@ class Match:
     rtt_ms: tuple[float, float]
 
 
-def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4), yaw_offset=15):
+def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4), yaw_offset=15,
+             approach_motion=((0., 0.), (0., 0.))):
     seeds = Random(seed)
     geometry, transport, clocks = (Random(seeds.getrandbits(64)) for _ in range(3))
     aim_seeds = tuple(seeds.getrandbits(48) for _ in range(2))
@@ -95,10 +96,17 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
     x, z = stride * cos(angle), stride * sin(angle)
     yaw = degrees(atan2(-x, z))
     armor = PlayerDamageState(armor_points=20)
+    # Positive radial motion is toward the other spawn. Positive lateral
+    # motion is to the left of that bearing, regardless of initial facing.
+    velocity = []
+    u, v = cos(angle), sin(angle)
+    for sign, (radial, lateral) in zip((1, -1), approach_motion, strict=True):
+        vx, vz = sign * (radial * u + lateral * v), sign * (radial * v - lateral * u)
+        velocity.append((vx or 0., -.0784, vz or 0.))
     setups = (
-        PlayerSetup(ClientMovement((-x, 4, -z), (0, -.0784, 0), True),
+        PlayerSetup(ClientMovement((-x, 4, -z), velocity[0], True),
                     armor, Weapon.DIAMOND_SWORD, yaw + geometry.uniform(-yaw_offset, yaw_offset)),
-        PlayerSetup(ClientMovement((x, 4, z), (0, -.0784, 0), True),
+        PlayerSetup(ClientMovement((x, 4, z), velocity[1], True),
                     armor, Weapon.DIAMOND_SWORD, yaw + 180 + geometry.uniform(-yaw_offset, yaw_offset)),
     )
     links = []

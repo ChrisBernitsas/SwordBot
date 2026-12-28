@@ -101,6 +101,8 @@ class Collector:
     def execute(self, match, observation, picked):
         return tuple(picked)
 
+    make_match = staticmethod(new_match)
+
     @torch.no_grad()
     def collect(self, jobs):
         jobs = iter(jobs)
@@ -111,7 +113,7 @@ class Collector:
                 job = next(jobs, None)
                 if job is None:
                     break
-                match = new_match(job)
+                match = self.make_match(job)
                 match.hidden = torch.zeros(WIDTH)
                 exchange = self.advance(match)
                 if exchange is None:
