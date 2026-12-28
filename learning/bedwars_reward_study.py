@@ -88,18 +88,20 @@ class Arm:
         temporary.replace(path)
 
 
-def train_update(arm, pool, temperatures, cohorts, check, stream, *, planner=None):
+def train_update(arm, pool, temperatures, cohorts, check, stream, *, planner=None, archived=None, retention=None):
     snapshot = policy_snapshot(arm.model, temperatures)
     if planner is None:
         planner = partial(training_jobs, count=COHORT_SIZE, potential_scale=arm.scale)
-    bouts, _ = pool.collect(snapshot, arm.rng, planner, None, check, cohorts=cohorts)
+    bouts, _ = pool.collect(snapshot, arm.rng, planner, None, check, cohorts=cohorts, archived=archived)
     rows = [match.result() for match in bouts]
     for episode, row in zip(bouts, rows, strict=True):
         assert_return(row, [decision.reward for decision in episode.trajectory])
+    if retention is not None:
+        retention = retention(rows)
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(arm.seed * 1_000_003 + arm.updates)
         optimize(arm.model, arm.optimizer, [b.trajectory for b in bouts], gamma=REWARD_GAMMA,
-                 gae_lambda=GAE, entropy_weight=.004)
+                 gae_lambda=GAE, entropy_weight=.004, retention=retention)
     arm.updates += 1
     for row in rows:
         stream.write(json.dumps(dict(row, arm=arm.label, update=arm.updates)) + "\n")

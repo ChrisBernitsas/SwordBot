@@ -33,7 +33,7 @@ TRAIN_POOLS = {"scripted": tuple(TRAIN_STYLES), "replacement": tuple(TRAIN_STYLE
                "historical": HISTORICAL, "rehearsal": REHEARSAL}
 
 
-def training_plan(seed, update, *, self_play, focus_rehearsal=None):
+def training_plan(seed, update, *, self_play, focus_rehearsal=None, historical=None, scripted=None):
     # Fractional historical/rehearsal counts balance over each five-update block.
     fifth = ((update + 1) * BOUTS // 5) - (update * BOUTS // 5)
     schedule = (["historical"] * fifth + ["rehearsal"] * fifth + ["replacement"] * (BOUTS // 4)
@@ -55,7 +55,13 @@ def training_plan(seed, update, *, self_play, focus_rehearsal=None):
         for _ in range(COHORT_SIZE):
             index, (stratum, seat) = next(planned)
             episode_seed = TRAIN_SEED_BASE + rng.randrange(1 << 52)
-            opponent = Random(episode_seed ^ 0x29A63F).choice(TRAIN_POOLS[stratum])
+            rival_rng = Random(episode_seed ^ 0x29A63F)
+            if stratum == "historical" and historical is not None:
+                opponent = rival_rng.choices(tuple(historical), tuple(historical.values()))[0]
+            elif stratum == "scripted" and scripted is not None:
+                opponent = rival_rng.choice(scripted)
+            else:
+                opponent = rival_rng.choice(TRAIN_POOLS[stratum])
             if stratum == "replacement" and self_play:
                 stratum, opponent = "self-play", CURRENT
             elif stratum == "replacement":

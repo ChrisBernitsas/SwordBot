@@ -56,11 +56,11 @@ class Historical:
 
 
 class DuelMatch(Match):
-    def __init__(self, job, historical_models=(), current_rival=None):
+    def __init__(self, job, historical_models=(), current_rival=None, archived=None):
         self.behavior = None
         self.mixed = job if isinstance(job, MixedJob) else None
         if self.mixed is not None:
-            self.init_mixed(job, historical_models, current_rival)
+            self.init_mixed(job, historical_models, current_rival, archived)
             return
         seed, side, style, band, caps, yaw, momentum = job
         distance = DISTANCES["close" if band == "rehearsal" else band][0]
@@ -77,7 +77,7 @@ class DuelMatch(Match):
         super().__init__(scheduler, side, getattr(rival, "act", rival), seed)
         self.band, self.style = band, style
 
-    def init_mixed(self, job, historical_models, current_rival):
+    def init_mixed(self, job, historical_models, current_rival, archived):
         distance = tuple(d / 2 for d in DISTANCE_BANDS[job.band])
         scheduler, seeds, self.rtt = scenario(job.seed, bool(job.side), 0, TargetingYaw.BODY,
             half_separation=distance, yaw_offset=job.yaw, loadouts=job.loadouts(), role_rtt_ranges=job.rtt,
@@ -86,6 +86,8 @@ class DuelMatch(Match):
             if current_rival is None:
                 raise ValueError("Current-policy matchup requires a frozen opponent snapshot")
             opponent = Historical(current_rival, seeds[1], sampled=job.rival_sampled)
+        elif archived is not None and job.rival in archived:
+            opponent = Historical(archived[job.rival], seeds[1], sampled=job.rival_sampled)
         elif job.rival in HISTORICAL:
             opponent = Historical(historical_models[HISTORICAL.index(job.rival)], seeds[1],
                                   sampled=job.rival_sampled)
@@ -162,13 +164,14 @@ class DuelMatch(Match):
 
 class ReferenceCollector(StudyCollector):
     def __init__(self, policy, generator, check, joint, *, training=False, sampled=False, historical_models=(),
-                 current_rival=None):
+                 current_rival=None, archived=None):
         super().__init__(policy, generator, check, joint, training=training, sampled=sampled)
         self.historical_models = historical_models
         self.current_rival = current_rival
+        self.archived = archived
 
     def make_match(self, job):
-        return DuelMatch(job, self.historical_models, self.current_rival)
+        return DuelMatch(job, self.historical_models, self.current_rival, self.archived)
 
     def apply_controls(self, match, observation, executed):
         return match.record_input(super().apply_controls(match, observation, executed))
@@ -282,16 +285,26 @@ class CohortRunner:
     def __init__(self, historical=()):
         self.historical = tuple(map(load_snapshot, historical))
         self.snapshot = self.policy = None
+        self.archived = {}
 
     def set_policy(self, snapshot):
         if snapshot != self.snapshot:
             self.policy = load_snapshot(snapshot)
             self.snapshot = snapshot
 
-    def collect(self, snapshot, jobs, check):
+    def collect(self, snapshot, jobs, check, archived=None):
         self.set_policy(snapshot)
+        models = {}
+        for label, data in (archived or {}).items():
+            cached = self.archived.pop(label, None)
+            if cached is None or cached[0] != data:
+                cached = (data, load_snapshot(data))
+            self.archived[label] = cached
+            models[label] = cached[1]
+        while len(self.archived) > 16:
+            del self.archived[next(iter(self.archived))]
         collector = SeededCollector(self.policy, None, check, False, training=True, sampled=True,
-                                    historical_models=self.historical, current_rival=self.policy)
+                                    historical_models=self.historical, current_rival=self.policy, archived=models)
         episodes = []
         for match in collector.collect(jobs):
             # FeedForward forwards the same all-zero hidden state. Omit the repeated
@@ -321,8 +334,8 @@ def _no_check():
     pass
 
 
-def _collect_on_worker(snapshot, jobs):
-    return _worker_runner.collect(snapshot, jobs, _no_check)
+def _collect_on_worker(snapshot, jobs, archived):
+    return _worker_runner.collect(snapshot, jobs, _no_check, archived)
 
 
 def _evaluate_on_worker(snapshot, jobs, sampled, rival_snapshot):
@@ -337,6 +350,16 @@ def _result(future, check):
         except TimeoutError:
             if future.done():
                 return future.result()
+
+
+def select_archived(jobs, archived):
+    if not archived:
+        return None
+    selected = {}
+    for job in jobs:
+        if isinstance(job, MixedJob) and job.stratum == "historical":
+            selected[job.rival] = archived[job.rival]
+    return selected
 
 
 class Rollouts:
@@ -367,7 +390,7 @@ class Rollouts:
                 for future in futures:
                     yield from _result(future, check)
 
-    def collect(self, snapshot, scenario_rng, jobs_for, target, check, *, cohorts=None):
+    def collect(self, snapshot, scenario_rng, jobs_for, target, check, *, cohorts=None, archived=None):
         if (cohorts is None) == (target is None) or (cohorts if cohorts is not None else target) < 1:
             raise ValueError("specify a positive tick target or cohort count")
         planner = Random()
@@ -378,13 +401,17 @@ class Rollouts:
             while (completed < cohorts if cohorts is not None else ticks < target):
                 check()
                 if self.pool is None:
-                    batch, stats = self.local.collect(snapshot, tuple(jobs_for(planner)), check)
+                    jobs = tuple(jobs_for(planner))
+                    selected = select_archived(jobs, archived)
+                    batch, stats = self.local.collect(snapshot, jobs, check, selected)
                     state = planner.getstate()
                 else:
                     capacity = self.workers if cohorts is None else min(self.workers, cohorts - completed)
                     while len(pending) < capacity:
                         jobs = tuple(jobs_for(planner))
-                        pending.append((self.pool.submit(_collect_on_worker, snapshot, jobs), planner.getstate()))
+                        selected = select_archived(jobs, archived)
+                        pending.append((self.pool.submit(_collect_on_worker, snapshot, jobs, selected),
+                                        planner.getstate()))
                     future, state = pending[0]
                     batch, stats = _result(future, check)
                     pending.popleft()

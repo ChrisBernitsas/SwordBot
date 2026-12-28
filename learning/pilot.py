@@ -100,11 +100,11 @@ class Controller:
         return action
 
 
-def optimize(policy, optimizer, episodes, *, audit=None, gamma=GAMMA, gae_lambda=GAE, entropy_weight=ENTROPY):
+def optimize(policy, optimizer, episodes, *, audit=None, gamma=GAMMA, gae_lambda=GAE, entropy_weight=ENTROPY, retention=None):
     # Trajectories terminate at true duel endpoints. A chunk carries the hidden
     # state that preceded it and never crosses a reset.
     samples = []
-    for episode in episodes:
+    for episode_index, episode in enumerate(episodes):
         advantage, next_value = 0.0, 0.0
         advantages = []
         for step in reversed(episode):
@@ -114,15 +114,15 @@ def optimize(policy, optimizer, episodes, *, audit=None, gamma=GAMMA, gae_lambda
         advantages.reverse()
         for offset in range(0, len(episode), CHUNK):
             path = episode[offset:offset + CHUNK]
-            samples.append((path, advantages[offset:offset + CHUNK]))
+            samples.append((path, advantages[offset:offset + CHUNK], episode_index))
     shape = (len(samples), CHUNK)
     features = torch.zeros((*shape, policy.encoder[0].in_features))
     choices = torch.zeros((*shape, len(policy.heads)), dtype=torch.long)
-    hidden = torch.stack([path[0].hidden for path, _ in samples])
+    hidden = torch.stack([path[0].hidden for path, _, _ in samples])
     old_log_probs, advantages, returns = (torch.zeros(shape) for _ in range(3))
     mask = torch.zeros(shape, dtype=torch.bool)
     active = torch.ones((*shape, len(policy.heads)), dtype=torch.bool)
-    for i, (path, gae) in enumerate(samples):
+    for i, (path, gae, _) in enumerate(samples):
         n = len(path)
         mask[i, :n] = True
         features[i, :n] = torch.tensor([step.features for step in path])
@@ -137,6 +137,9 @@ def optimize(policy, optimizer, episodes, *, audit=None, gamma=GAMMA, gae_lambda
         audit["raw_advantage_mean"].append(valid.mean().item())
         audit["raw_advantage_sd"].append(valid.std(unbiased=False).item())
     advantages = (advantages - valid.mean()) / valid.std(unbiased=False).clamp_min(1e-6)
+    if retention is not None:
+        eligible, extra_loss = retention
+        retain = torch.tensor([eligible[i] for _, _, i in samples])
     for _ in range(EPOCHS):
         for ids in torch.randperm(len(samples)).split(32):
             logits, values, _ = policy(features[ids], hidden[ids].unsqueeze(0))
@@ -149,6 +152,10 @@ def optimize(policy, optimizer, episodes, *, audit=None, gamma=GAMMA, gae_lambda
             surrogate = torch.minimum(ratio * adv, clipped)
             valid = mask[ids]
             loss = (-surrogate + .5 * (values - returns[ids]).square() - entropy_weight * entropy)[valid].mean()
+            if retention is not None:
+                use = valid & retain[ids, None]
+                if use.any():
+                    loss = loss + extra_loss(features[ids][use], logits[use])
             optimizer.zero_grad()
             loss.backward()
             norm = nn.utils.clip_grad_norm_(policy.parameters(), .5)
