@@ -122,6 +122,78 @@ class RolloutMultiprocessingTests(unittest.TestCase):
         self.assertAlmostEqual(max(partial_returns), POTENTIAL_SCALE * match.dealt / match.initial_total)
         self.assertAlmostEqual(match.reward, -1.)
 
+    def test_league_plan_replaces_only_scripted_bouts_and_preserves_seats(self):
+        from collections import Counter
+        from dataclasses import replace
+
+        from learning.bedwars_league import COHORTS, SEEDS, head_to_head, panel, training_plan
+        from learning.bedwars_mixed import evaluation_jobs
+
+        counts = []
+        for self_play in (False, True):
+            rng = Random(SEEDS[0])
+            batches = []
+            for update in range(5):
+                plan = training_plan(SEEDS[0], update, self_play=self_play)
+                jobs = [job for _ in range(COHORTS) for job in plan(rng)]
+                self.assertEqual(Counter(j.side for j in jobs), {0: 24, 1: 24})
+                batches.extend(jobs)
+            counts.append(batches)
+        a, b = counts
+        self.assertEqual(Counter(j.stratum for j in a), dict(scripted=144, historical=48, rehearsal=48))
+        self.assertEqual(Counter(j.stratum for j in b),
+                         {"scripted": 84, "self-play": 60, "historical": 48, "rehearsal": 48})
+        for one, other in zip(a, b, strict=True):
+            if other.stratum == "self-play":
+                self.assertEqual(one.stratum, "scripted")
+                self.assertEqual(one, replace(other, stratum="scripted", rival=one.rival))
+            else:
+                self.assertEqual(one, other)
+        final = {j.seed for j in evaluation_jobs(final=True)}
+        self.assertTrue(final.isdisjoint(j.seed for jobs in (panel(), head_to_head()) for j in jobs))
+
+    def test_current_policy_collects_with_the_same_snapshot_on_one_or_two_workers(self):
+        from learning.action_study import FeedForward
+        from learning.bedwars_mixed import MixedJob
+        from learning.bedwars_rollout import CURRENT, Rollouts, policy_snapshot
+        from learning.bedwars_train import FEATURES, SIZES
+        from learning.curriculum_env import HEADS
+
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(81)
+            learner = FeedForward(SIZES, input_features=FEATURES)
+            rival = FeedForward(SIZES, input_features=FEATURES)
+            with torch.no_grad():
+                for tensor in rival.parameters():
+                    tensor.zero_()
+                # Make the evaluation override take forward, jump and attack actions.
+                offsets = (0, *[sum(SIZES[:i]) for i in range(1, len(SIZES))])
+                for index in (2, 4, 6):
+                    rival.logits.bias[offsets[index] + 1] = 100
+            original = policy_snapshot(learner, None)
+            override = policy_snapshot(rival, None)
+            legacy = policy_snapshot(FeedForward(HEADS), None)
+        job = MixedJob(819, 0, CURRENT, "self-play", "close", ("mixed", "diamond"),
+                       ((0, 0), (0, 0)), 0, record_behavior=True)
+        results = []
+        for workers in (1, 2):
+            pool = Rollouts(workers)
+            try:
+                episodes, _ = pool.collect(original, Random(32), lambda _: (job,), None, lambda: None, cohorts=2)
+                self.assertEqual(len(episodes), 2)
+                self.assertGreater(episodes[0].row["behavior"]["decisions"], 0)
+                actual = [(e.row, [(d.choices, d.reward) for d in e.trajectory]) for e in episodes]
+                # Run explicit archived-vs-current style evaluation with both snapshot sources.
+                normal = list(pool.evaluate(original, (job,), False, lambda: None, rival_snapshot=original))
+                changed = list(pool.evaluate(original, (job,), False, lambda: None, rival_snapshot=override))
+                self.assertNotEqual(normal, changed)
+                reference = list(pool.evaluate(legacy, (job,), False, lambda: None, rival_snapshot=original))
+                self.assertEqual(reference[0]["behavior"]["use_held"], 0)
+                results.append((actual, normal, changed, reference))
+            finally:
+                pool.close()
+        self.assertEqual(*results)
+
     def test_benchmark_recommendation_requires_parity_and_two_confirmed_speedups(self):
         from learning.rollout_benchmark import recommendation
 

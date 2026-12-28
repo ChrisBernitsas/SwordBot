@@ -75,21 +75,23 @@ class Arm:
     def label(self):
         return f"{self.name}-{self.seed}"
 
-    def save(self, directory, temperatures):
+    def save(self, directory, temperatures, **metadata):
         path = directory / f"{self.label}-{self.updates:04d}.pt"
         if path.exists():
             return
         temporary = path.with_suffix(".pending")
-        torch.save(dict(policy=self.model.state_dict(), optimizer=self.optimizer.state_dict(),
-                        temperatures=temperatures, rng=self.rng.getstate(), updates=self.updates,
-                        seed=self.seed, reward=self.name, gamma=REWARD_GAMMA, potential_scale=self.scale),
-                   temporary)
+        state = dict(policy=self.model.state_dict(), optimizer=self.optimizer.state_dict(),
+                     temperatures=temperatures, rng=self.rng.getstate(), updates=self.updates,
+                     seed=self.seed, reward=self.name, gamma=REWARD_GAMMA, potential_scale=self.scale)
+        state.update(metadata)
+        torch.save(state, temporary)
         temporary.replace(path)
 
 
-def train_update(arm, pool, temperatures, cohorts, check, stream):
+def train_update(arm, pool, temperatures, cohorts, check, stream, *, planner=None):
     snapshot = policy_snapshot(arm.model, temperatures)
-    planner = partial(training_jobs, count=COHORT_SIZE, potential_scale=arm.scale)
+    if planner is None:
+        planner = partial(training_jobs, count=COHORT_SIZE, potential_scale=arm.scale)
     bouts, _ = pool.collect(snapshot, arm.rng, planner, None, check, cohorts=cohorts)
     rows = [match.result() for match in bouts]
     for episode, row in zip(bouts, rows, strict=True):

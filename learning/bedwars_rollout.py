@@ -16,16 +16,21 @@ from learning.curriculum_env import HEADS, Features, Match, controls
 from learning.engagement_benchmark import DISTANCES, MOTION, rival_for
 from learning.pilot import Decision, WIDTH
 from learning.pilot_env import scenario
-from learning.scripted_population import HOLDOUT_STYLES, TRAIN_STYLES, SparringOpponent
+from learning.scripted_population import HOLDOUT_STYLES, PILOT_STYLES, TRAIN_STYLES, SparringOpponent
 from physics.duel import TargetingYaw
+from physics.scheduler import SprintAction, Stage
+
+MIXED_SCRIPTS = {**TRAIN_STYLES, **HOLDOUT_STYLES, **PILOT_STYLES}
+CURRENT = "CurrentPolicy"
 
 COHORT_SIZE = 6
 SIZES = head_sizes()
 
 
 class Historical:
-    def __init__(self, model, seed):
+    def __init__(self, model, seed, *, sampled=True):
         self.model = model
+        self.sampled = sampled
         self.expanded = model.heads == SIZES
         self.features = History() if self.expanded else Features()
         self.older = (0.,) * 7
@@ -37,8 +42,11 @@ class Historical:
         if not self.expanded:
             values, self.older = (*values, *self.older, 0.), values[-7:]
         logits, _, _ = self.model(torch.tensor(values), None)
-        choices = tuple(torch.multinomial(h.softmax(-1), 1, generator=self.random).item()
-                        for h in logits.split(self.model.heads))
+        heads = logits.split(self.model.heads)
+        if self.sampled:
+            choices = tuple(torch.multinomial(h.softmax(-1), 1, generator=self.random).item() for h in heads)
+        else:
+            choices = tuple(head.argmax().item() for head in heads)
         if self.expanded:
             self.features.record(choices)
             return decode(observation, choices)
@@ -47,10 +55,11 @@ class Historical:
 
 
 class DuelMatch(Match):
-    def __init__(self, job, historical_models=()):
+    def __init__(self, job, historical_models=(), current_rival=None):
+        self.behavior = None
         self.mixed = job if isinstance(job, MixedJob) else None
         if self.mixed is not None:
-            self.init_mixed(job, historical_models)
+            self.init_mixed(job, historical_models, current_rival)
             return
         seed, side, style, band, caps, yaw, momentum = job
         distance = DISTANCES["close" if band == "rehearsal" else band][0]
@@ -67,20 +76,67 @@ class DuelMatch(Match):
         super().__init__(scheduler, side, getattr(rival, "act", rival), seed)
         self.band, self.style = band, style
 
-    def init_mixed(self, job, historical_models):
+    def init_mixed(self, job, historical_models, current_rival):
         distance = tuple(d / 2 for d in DISTANCE_BANDS[job.band])
         scheduler, seeds, self.rtt = scenario(job.seed, bool(job.side), 0, TargetingYaw.BODY,
             half_separation=distance, yaw_offset=job.yaw, loadouts=job.loadouts(), role_rtt_ranges=job.rtt)
-        if job.rival in HISTORICAL:
-            opponent = Historical(historical_models[HISTORICAL.index(job.rival)], seeds[1])
-        elif job.rival in TRAIN_STYLES or job.rival in HOLDOUT_STYLES:
-            styles = HOLDOUT_STYLES if job.rival in HOLDOUT_STYLES else TRAIN_STYLES
-            opponent = SparringOpponent(styles[job.rival], seeds[1])
+        if job.rival == CURRENT:
+            if current_rival is None:
+                raise ValueError("Current-policy matchup requires a frozen opponent snapshot")
+            opponent = Historical(current_rival, seeds[1], sampled=job.rival_sampled)
+        elif job.rival in HISTORICAL:
+            opponent = Historical(historical_models[HISTORICAL.index(job.rival)], seeds[1],
+                                  sampled=job.rival_sampled)
+        elif job.rival in MIXED_SCRIPTS:
+            opponent = SparringOpponent(MIXED_SCRIPTS[job.rival], seeds[1])
         else:
             opponent = rival_for(job.rival, seeds[1])
         super().__init__(scheduler, job.side, getattr(opponent, "act", opponent), job.seed)
         self.band, self.style = job.band, job.rival
         self.initial_total = sum(self.starting_health)
+        if job.record_behavior:
+            self.behavior = Counter()
+            self.last_tap = None
+            own, rival = scheduler.duel.server[self.player], scheduler.duel.server[1 - self.player]
+            self.armor_points = own.damage.armor_points, rival.damage.armor_points
+            self.weapons = own.weapon.name, rival.weapon.name
+
+    def record_input(self, action):
+        if self.behavior is None:
+            return action
+        b = self.behavior
+        movement = action.movement
+        use_held = bool(action.right_click and action.right_click.held)
+        b.update(decisions=1, left=movement.left, right=movement.right, forward=movement.forward,
+                 backward=movement.back, jump_key=movement.jump, sneak_key=movement.sneak,
+                 use_held=use_held, attack_while_use_held=bool(action.attack_presses and use_held))
+        if action.attack_presses:
+            if self.last_tap is not None:
+                b["tap_gap_ticks"] += b["decisions"] - self.last_tap
+                b["tap_gaps"] += 1
+            self.last_tap = b["decisions"]
+        return action
+
+    def finish_tick(self, frame, shaping):
+        super().finish_tick(frame, shaping)
+        if self.behavior is None:
+            return
+        b = self.behavior
+        for tick in frame.clients:
+            if tick.player == self.player:
+                movement = tick.state.movement
+                takeoff = movement.jump_ticks == 10
+                b.update(client_ticks=1, blocked_ticks=tick.state.blocking, takeoffs=takeoff,
+                         sprint_takeoffs=takeoff and movement.sprinting, sprint_ticks=movement.sprinting)
+        for hit in frame.server.attacks:
+            if hit.intent.attacker == self.player and hit.damage.accepted:
+                b.update(critical_hits=hit.damage.critical_eligible, sprint_hits=hit.damage.sprint_bonus,
+                         overrides=not hit.damage.base_knockback)
+                b.setdefault("first_hit_tick", frame.server.tick)
+        for event in frame.packets:
+            if (event.stage is Stage.GENERATED and event.packet.player == self.player
+                    and isinstance(event.packet.payload, SprintAction)):
+                b["sprint_starts" if event.packet.payload.active else "sprint_stops"] += 1
 
     def step_reward(self, dealt, received, own_health, shaping):
         if self.mixed is not None:
@@ -93,16 +149,23 @@ class DuelMatch(Match):
                       starting_health=self.starting_health)
         if self.mixed is not None:
             result.update(stratum=self.mixed.stratum, armor=self.mixed.armor)
+        if self.behavior is not None:
+            result.update(behavior=dict(self.behavior), armor_points=self.armor_points, weapons=self.weapons)
         return result
 
 
 class ReferenceCollector(StudyCollector):
-    def __init__(self, policy, generator, check, joint, *, training=False, sampled=False, historical_models=()):
+    def __init__(self, policy, generator, check, joint, *, training=False, sampled=False, historical_models=(),
+                 current_rival=None):
         super().__init__(policy, generator, check, joint, training=training, sampled=sampled)
         self.historical_models = historical_models
+        self.current_rival = current_rival
 
     def make_match(self, job):
-        return DuelMatch(job, self.historical_models)
+        return DuelMatch(job, self.historical_models, self.current_rival)
+
+    def apply_controls(self, match, observation, executed):
+        return match.record_input(super().apply_controls(match, observation, executed))
 
 
 class ExpandedCollector(ReferenceCollector):
@@ -120,7 +183,7 @@ class ExpandedCollector(ReferenceCollector):
 
     def apply_controls(self, match, observation, executed):
         match.features.record(executed)
-        return decode(observation, executed)
+        return match.record_input(decode(observation, executed))
 
 
 def collect_legacy(policy, sampler, rng, jobs_for, target, check, historical_models=()):
@@ -222,7 +285,7 @@ class CohortRunner:
     def collect(self, snapshot, jobs, check):
         self.set_policy(snapshot)
         collector = SeededCollector(self.policy, None, check, False, training=True, sampled=True,
-                                    historical_models=self.historical)
+                                    historical_models=self.historical, current_rival=self.policy)
         episodes = []
         for match in collector.collect(jobs):
             # FeedForward forwards the same all-zero hidden state. Omit the repeated
@@ -232,11 +295,12 @@ class CohortRunner:
         return episodes, dict(collector.profile)
 
 
-    def evaluate(self, snapshot, jobs, sampled, check):
+    def evaluate(self, snapshot, jobs, sampled, check, rival_snapshot=None):
         self.set_policy(snapshot)
         collector_type = SeededCollector if self.policy.heads == SIZES else SeededReferenceCollector
         collector = collector_type(self.policy, None, check, False, sampled=sampled,
-                                   historical_models=self.historical)
+                                   historical_models=self.historical,
+                                   current_rival=load_snapshot(rival_snapshot) if rival_snapshot else None)
         return [match.result() for match in collector.collect(jobs)]
 
 
@@ -255,8 +319,8 @@ def _collect_on_worker(snapshot, jobs):
     return _worker_runner.collect(snapshot, jobs, _no_check)
 
 
-def _evaluate_on_worker(snapshot, jobs, sampled):
-    return _worker_runner.evaluate(snapshot, jobs, sampled, _no_check)
+def _evaluate_on_worker(snapshot, jobs, sampled, rival_snapshot):
+    return _worker_runner.evaluate(snapshot, jobs, sampled, _no_check, rival_snapshot)
 
 
 def _result(future, check):
@@ -285,15 +349,15 @@ class Rollouts:
         if self.pool is not None:
             self.pool.shutdown(wait=True, cancel_futures=True)
 
-    def evaluate(self, snapshot, jobs, sampled, check):
+    def evaluate(self, snapshot, jobs, sampled, check, *, rival_snapshot=None):
         for start in range(0, len(jobs), self.workers * COHORT_SIZE):
             cohorts = [jobs[i:i + COHORT_SIZE] for i in range(
                 start, min(len(jobs), start + self.workers * COHORT_SIZE), COHORT_SIZE)]
             check()
             if self.pool is None:
-                yield from self.local.evaluate(snapshot, cohorts[0], sampled, check)
+                yield from self.local.evaluate(snapshot, cohorts[0], sampled, check, rival_snapshot)
             else:
-                futures = [self.pool.submit(_evaluate_on_worker, snapshot, cohort, sampled) for cohort in cohorts]
+                futures = [self.pool.submit(_evaluate_on_worker, snapshot, cohort, sampled, rival_snapshot) for cohort in cohorts]
                 for future in futures:
                     yield from _result(future, check)
 

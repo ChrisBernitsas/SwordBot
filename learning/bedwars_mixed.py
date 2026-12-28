@@ -41,6 +41,8 @@ class MixedJob:
     yaw: int
     hp: tuple[tuple[float, float], tuple[float, float]] = ((12., 20.), (12., 20.))
     potential_scale: float = 0.
+    record_behavior: bool = False
+    rival_sampled: bool = True
 
     def loadouts(self):
         if self.stratum == "anchor":
@@ -50,22 +52,25 @@ class MixedJob:
                      for armor, hp in zip(self.armor, self.hp, strict=True))
 
 
+def mixed_job(seed, side, stratum, rival, *, potential_scale=0., record_behavior=False):
+    geometry = Random(seed ^ 0xAD6EB3)
+    conditions = Random(seed ^ 0xDC4814)
+    band = "close" if stratum == "rehearsal" else geometry.choices(tuple(DISTANCE_BANDS), (15, 70, 15))[0]
+    armor = tuple(conditions.choices(("mixed", "diamond"), (65, 35), k=2))
+    latency = conditions.choices(RTT_RANGES, (45, 23, 23, 9))[0]
+    return MixedJob(seed, side, rival, stratum, band, armor, latency, geometry.choice((20, 60, 100)),
+                    potential_scale=potential_scale, record_behavior=record_behavior)
+
+
 def training_jobs(rng, count, *, potential_scale=0.):
     """An episode seed owns separate streams for kit, geometry and rival selection."""
     for _ in range(count):
         seed = TRAIN_SEED_BASE + rng.randrange(1 << 52)
         side = rng.randrange(2)
         opponents = Random(seed ^ 0x29A63F)
-        geometry = Random(seed ^ 0xAD6EB3)
-        conditions = Random(seed ^ 0xDC4814)
         stratum = opponents.choices(("scripted", "historical", "rehearsal"), (65, 15, 20))[0]
         pool = {"scripted": tuple(TRAIN_STYLES), "historical": HISTORICAL, "rehearsal": REHEARSAL}[stratum]
-        rival = opponents.choice(pool)
-        band = "close" if stratum == "rehearsal" else geometry.choices(tuple(DISTANCE_BANDS), (15, 70, 15))[0]
-        armor = tuple(conditions.choices(("mixed", "diamond"), (65, 35), k=2))
-        latency = conditions.choices(RTT_RANGES, (45, 23, 23, 9))[0]
-        yield MixedJob(seed, side, rival, stratum, band, armor, latency, geometry.choice((20, 60, 100)),
-                       potential_scale=potential_scale)
+        yield mixed_job(seed, side, stratum, opponents.choice(pool), potential_scale=potential_scale)
 
 
 def evaluation_jobs(*, final=True):

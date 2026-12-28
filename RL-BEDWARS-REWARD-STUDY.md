@@ -77,6 +77,8 @@ Both arms retained much of the greedy close-range performance and regressed in s
 
 ## First league experiment
 
+The [matched league pilot](RL-BEDWARS-LEAGUE-PILOT.md) evaluates this mixture on an independent development bank.
+
 Run a small matched league pilot after review. Compare **25% sampled current-policy self-play, 20% historical, 35% scripted, and 20% close rehearsal** against a control that assigns the current-policy share to scripts. Start each arm from the same V3 transplant. Keep reward A, the expanded actions, scenario randomization, and PPO settings fixed. Within each PPO update, use an immutable rollout snapshot for both the learner and its current-policy rival. Score learner trajectories with independent per-duel random streams and swap seats between matched scenarios. Treat a timeout as a failure from either seat.
 
 Split the historical share between frozen V3, the distinct 36M approach specialist, and an older league snapshot once available. Keep the two original references permanently in the pool. Keep armor, sword, health and latency draws independent of opponent family. Use the known scripts for diversity and preserve separate close Max/Fixed rehearsal across kits. Leave distillation out so the added current-policy share is the variable under test.

@@ -61,6 +61,16 @@ HOLDOUT_STYLES = {
 }
 
 
+PILOT_STYLES = {
+    "WideCounter": SparringStyle(reaction_ticks=2, yaw_limit=31, spacing=(2.6, 3.25),
+                                 strafe_ticks=6, sprint_reset=2, block_ticks=2),
+    "AirReentry": SparringStyle(critical_opening=6.1, sprint_jump_range=7.2, retreat_ticks=11,
+                                retreat_cooldown=18, strafe_ticks=12, tap_interval=4),
+    "PatientBlock": SparringStyle(reaction_ticks=3, yaw_limit=34, aim_noise=.07, hurt_gate=2,
+                                   spacing=(2.15, 2.7), jump_reset=True, block_ticks=5),
+}
+
+
 def wrap(degrees_):
     return (degrees_ + 180) % 360 - 180
 
