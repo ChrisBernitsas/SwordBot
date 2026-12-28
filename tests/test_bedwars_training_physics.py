@@ -1,8 +1,11 @@
 import unittest
+from collections import Counter
 from random import Random
 
 from learning.bedwars_space import OBSERVATION_SIZE
-from learning.bedwars_train import FEATURES, LOADOUT, History, evaluation_jobs, training_jobs
+from learning.bedwars_train import (
+    FEATURES, LOADOUT, PROMOTION_PAIRS, History, evaluation_jobs, paired_interval, training_jobs,
+)
 from learning.curriculum_env import Features
 from learning.pilot_env import scenario
 from physics.duel import TargetingYaw
@@ -28,7 +31,32 @@ class BedwarsTrainingTests(unittest.TestCase):
         train = {job[0] for job in training_jobs(Random(92), 500)}
         dev = {job[0] for job in evaluation_jobs(False)}
         final = {job[0] for job in evaluation_jobs(True)}
-        self.assertFalse((train & dev) | (train & final) | (dev & final))
+        comparison = {job[0] for job in evaluation_jobs(False, compare=True)}
+        audit = {job[0] for job in evaluation_jobs(True, audit=True)}
+        splits = (train, dev, final, comparison, audit)
+        self.assertEqual(len(set.union(*splits)), sum(map(len, splits)))
+
+    def test_promotion_cells_have_mirrored_pairs_and_reject_thin_evidence(self):
+        jobs = list(evaluation_jobs(True))
+        cells = Counter((style, band) for _, _, style, band, *_ in jobs)
+        self.assertTrue(all(count >= 96 for count in cells.values()))
+        self.assertIn(("HeldoutRetreat", "approach"), cells)
+        old = [dict(seed=seed, side=side, style=style, band=band, mode="sampled", win=0)
+               for seed, side, style, band, *_ in jobs if style == "Fixed"]
+        new = [dict(row, win=row["side"]) for row in old]
+        interval = paired_interval(new, old, lambda r: r["win"])
+        self.assertEqual(interval, dict(estimate=.5, low=.5, high=.5, duels=2 * PROMOTION_PAIRS,
+                                        seeds=PROMOTION_PAIRS))
+        with self.assertRaises(ValueError):
+            paired_interval(new[:12], old[:12], lambda r: r["win"])
+
+    def test_historical_opponents_are_opt_in_and_a_minority(self):
+        current = list(training_jobs(Random(92), 2000))
+        historical = list(training_jobs(Random(92), 2000, profile="gentle", historical=True))
+        self.assertFalse(any(job[2].startswith("Frozen") for job in current))
+        counts = Counter(job[2] for job in historical)
+        self.assertTrue(counts["FrozenV3"] and counts["FrozenV4"])
+        self.assertTrue(240 <= counts["FrozenV3"] + counts["FrozenV4"] <= 360)
 
     def test_legacy_recent_action_history_and_transplant(self):
         try:
