@@ -14,6 +14,7 @@ from learning.bedwars_mixed import DISTANCE_BANDS, HISTORICAL, MixedJob, referen
 from learning.bedwars_space import LOADOUT, OBSERVATION_SIZE, History, decode, head_sizes
 from learning.curriculum_env import HEADS, Features, Match, controls
 from learning.engagement_benchmark import DISTANCES, MOTION, rival_for
+from learning.league_critic import critic_features
 from learning.pilot import Decision, WIDTH
 from learning.pilot_env import scenario
 from learning.scripted_population import HOLDOUT_STYLES, PILOT_STYLES, TRAIN_STYLES, SparringOpponent
@@ -231,6 +232,17 @@ class SeededCollector(SeededSampling, ExpandedCollector):
     pass
 
 
+class CriticCollector(SeededCollector):
+    def make_match(self, job):
+        match = super().make_match(job)
+        match.critic_inputs = []
+        return match
+
+    def encode(self, match, observation):
+        match.critic_inputs.append(critic_features(match))
+        return super().encode(match, observation)
+
+
 class SeededReferenceCollector(SeededSampling, ReferenceCollector):
     pass
 
@@ -242,6 +254,7 @@ class Episode:
     row: dict
     actions: list
     trajectory: list
+    critic_inputs: list | None = None
 
     @property
     def ticks(self):
@@ -292,7 +305,7 @@ class CohortRunner:
             self.policy = load_snapshot(snapshot)
             self.snapshot = snapshot
 
-    def collect(self, snapshot, jobs, check, archived=None):
+    def collect(self, snapshot, jobs, check, archived=None, with_critic=False):
         self.set_policy(snapshot)
         models = {}
         for label, data in (archived or {}).items():
@@ -303,14 +316,15 @@ class CohortRunner:
             models[label] = cached[1]
         while len(self.archived) > 16:
             del self.archived[next(iter(self.archived))]
-        collector = SeededCollector(self.policy, None, check, False, training=True, sampled=True,
-                                    historical_models=self.historical, current_rival=self.policy, archived=models)
+        collector_type = CriticCollector if with_critic else SeededCollector
+        collector = collector_type(self.policy, None, check, False, training=True, sampled=True,
+                                   historical_models=self.historical, current_rival=self.policy, archived=models)
         episodes = []
         for match in collector.collect(jobs):
             # FeedForward forwards the same all-zero hidden state. Omit the repeated
             # tensors from IPC and restore them before the existing PPO updater.
             path = [(d.features, d.choices, d.log_prob, d.value, d.reward) for d in match.trajectory]
-            episodes.append(Episode(match.result(), match.actions, path))
+            episodes.append(Episode(match.result(), match.actions, path, getattr(match, "critic_inputs", None)))
         return episodes, dict(collector.profile)
 
 
@@ -334,8 +348,8 @@ def _no_check():
     pass
 
 
-def _collect_on_worker(snapshot, jobs, archived):
-    return _worker_runner.collect(snapshot, jobs, _no_check, archived)
+def _collect_on_worker(snapshot, jobs, archived, with_critic):
+    return _worker_runner.collect(snapshot, jobs, _no_check, archived, with_critic)
 
 
 def _evaluate_on_worker(snapshot, jobs, sampled, rival_snapshot):
@@ -390,7 +404,7 @@ class Rollouts:
                 for future in futures:
                     yield from _result(future, check)
 
-    def collect(self, snapshot, scenario_rng, jobs_for, target, check, *, cohorts=None, archived=None):
+    def collect(self, snapshot, scenario_rng, jobs_for, target, check, *, cohorts=None, archived=None, with_critic=False):
         if (cohorts is None) == (target is None) or (cohorts if cohorts is not None else target) < 1:
             raise ValueError("specify a positive tick target or cohort count")
         planner = Random()
@@ -403,14 +417,14 @@ class Rollouts:
                 if self.pool is None:
                     jobs = tuple(jobs_for(planner))
                     selected = select_archived(jobs, archived)
-                    batch, stats = self.local.collect(snapshot, jobs, check, selected)
+                    batch, stats = self.local.collect(snapshot, jobs, check, selected, with_critic)
                     state = planner.getstate()
                 else:
                     capacity = self.workers if cohorts is None else min(self.workers, cohorts - completed)
                     while len(pending) < capacity:
                         jobs = tuple(jobs_for(planner))
                         selected = select_archived(jobs, archived)
-                        pending.append((self.pool.submit(_collect_on_worker, snapshot, jobs, selected),
+                        pending.append((self.pool.submit(_collect_on_worker, snapshot, jobs, selected, with_critic),
                                         planner.getstate()))
                     future, state = pending[0]
                     batch, stats = _result(future, check)

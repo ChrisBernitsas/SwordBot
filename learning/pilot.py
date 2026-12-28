@@ -100,18 +100,38 @@ class Controller:
         return action
 
 
-def optimize(policy, optimizer, episodes, *, audit=None, gamma=GAMMA, gae_lambda=GAE, entropy_weight=ENTROPY, retention=None):
+def balanced_batches(order, count):
+    """Partition shuffled valid decisions into batches that differ by at most one."""
+    return order.tensor_split(min(count, len(order)))
+
+
+def lambda_returns(episode, gamma, gae_lambda):
+    advantage, next_value = 0.0, 0.0
+    advantages = []
+    for step in reversed(episode):
+        advantage = step.reward + gamma * next_value - step.value + gamma * gae_lambda * advantage
+        advantages.append(advantage)
+        next_value = step.value
+    return advantages[::-1]
+
+
+def optimize(policy, optimizer, episodes, *, audit=None, gamma=GAMMA, gae_lambda=GAE, entropy_weight=ENTROPY,
+             retention=None, balance_feedforward=False, privileged=None):
+    if privileged is not None and not balance_feedforward:
+        raise ValueError("The separate league critic requires the feed-forward batch path")
+    if balance_feedforward:
+        from learning.action_study import FeedForward
+
+        if not isinstance(policy, FeedForward):
+            raise ValueError("Balanced decision shuffling requires a feed-forward policy")
+        return optimize_feedforward(policy, optimizer, episodes, gamma=gamma, gae_lambda=gae_lambda,
+                                    entropy_weight=entropy_weight, audit=audit, retention=retention,
+                                    privileged=privileged)
     # Trajectories terminate at true duel endpoints. A chunk carries the hidden
     # state that preceded it and never crosses a reset.
     samples = []
     for episode_index, episode in enumerate(episodes):
-        advantage, next_value = 0.0, 0.0
-        advantages = []
-        for step in reversed(episode):
-            advantage = step.reward + gamma * next_value - step.value + gamma * gae_lambda * advantage
-            advantages.append(advantage)
-            next_value = step.value
-        advantages.reverse()
+        advantages = lambda_returns(episode, gamma, gae_lambda)
         for offset in range(0, len(episode), CHUNK):
             path = episode[offset:offset + CHUNK]
             samples.append((path, advantages[offset:offset + CHUNK], episode_index))
@@ -160,6 +180,7 @@ def optimize(policy, optimizer, episodes, *, audit=None, gamma=GAMMA, gae_lambda
             loss.backward()
             norm = nn.utils.clip_grad_norm_(policy.parameters(), .5)
             if audit is not None:
+                audit.setdefault("batch_decisions", []).append(valid.sum().item())
                 audit["grad_norm"].append(norm.item())
                 audit["actor_grad_norm"].append(policy.logits.weight.grad.norm().item())
                 audit["ratio_outside_clip"].append(((ratio - 1).abs() > CLIP)[valid].float().mean().item())
@@ -168,6 +189,74 @@ def optimize(policy, optimizer, episodes, *, audit=None, gamma=GAMMA, gae_lambda
                 audit["entropy"].append(entropy[valid].mean().item())
                 audit["value_loss"].append((values - returns[ids]).square()[valid].mean().item())
             optimizer.step()
+
+
+def optimize_feedforward(policy, optimizer, episodes, *, gamma, gae_lambda, entropy_weight,
+                         audit, retention, privileged):
+    """Keep the legacy step count, balancing shuffled decisions instead of padded chunks."""
+    from math import ceil
+
+    steps = [d for episode in episodes for d in episode]
+    x = torch.tensor([d.features for d in steps])
+    choices = torch.tensor([d.choices for d in steps])
+    old = torch.tensor([d.log_prob for d in steps])
+    advantages = torch.tensor([a for episode in episodes for a in lambda_returns(episode, gamma, gae_lambda)])
+    target = advantages + torch.tensor([d.value for d in steps])
+    if audit is not None:
+        audit["raw_advantage_mean"].append(advantages.mean().item())
+        audit["raw_advantage_sd"].append(advantages.std(unbiased=False).item())
+    advantages = (advantages - advantages.mean()) / advantages.std(unbiased=False).clamp_min(1e-6)
+    if retention is not None:
+        eligible, extra_loss = retention
+        retain = torch.tensor([take for take, episode in zip(eligible, episodes, strict=True) for _ in episode])
+    if privileged is not None:
+        critic, critic_optimizer, sequences = privileged
+        extra = torch.tensor([row for sequence in sequences for row in sequence])
+    active = None if all(d.active_heads is None for d in steps) else torch.tensor(
+        [d.active_heads if d.active_heads is not None else (True,) * len(policy.heads) for d in steps])
+    count = ceil(sum(ceil(len(episode) / CHUNK) for episode in episodes) / 32)
+    for _ in range(EPOCHS):
+        for ids in balanced_batches(torch.randperm(len(steps)), count):
+            logits, values, _ = policy(x[ids], None)
+            heads = [torch.distributions.Categorical(logits=h) for h in logits.split(policy.heads, dim=-1)]
+            log_prob = torch.stack([head.log_prob(choices[ids, i]) for i, head in enumerate(heads)], dim=-1)
+            entropy = torch.stack([head.entropy() for head in heads], dim=-1)
+            if active is not None:
+                log_prob, entropy = log_prob * active[ids], entropy * active[ids]
+            log_prob, entropy = log_prob.sum(-1), entropy.sum(-1)
+            ratio = (log_prob - old[ids]).exp()
+            adv = advantages[ids]
+            clipped = ratio.clamp(1 - CLIP, 1 + CLIP) * adv
+            surrogate = torch.minimum(ratio * adv, clipped)
+            actor_loss = (-surrogate - entropy_weight * entropy).mean()
+            if retention is not None:
+                use = retain[ids]
+                if use.any():
+                    actor_loss = actor_loss + extra_loss(x[ids][use], logits[use])
+            if privileged is not None:
+                values = critic(x[ids], extra[ids])
+            value_loss = (values - target[ids]).square().mean()
+            optimizer.zero_grad()
+            if privileged is not None:
+                critic_optimizer.zero_grad()
+                actor_loss.backward()
+                (.5 * value_loss).backward()
+                nn.utils.clip_grad_norm_(critic.parameters(), .5)
+            else:
+                (actor_loss + .5 * value_loss).backward()
+            norm = nn.utils.clip_grad_norm_(policy.parameters(), .5)
+            if audit is not None:
+                audit.setdefault("batch_decisions", []).append(len(ids))
+                audit["grad_norm"].append(norm.item())
+                audit["actor_grad_norm"].append(policy.logits.weight.grad.norm().item())
+                audit["ratio_outside_clip"].append(((ratio - 1).abs() > CLIP).float().mean().item())
+                audit["surrogate_clipped"].append((ratio * adv > clipped).float().mean().item())
+                audit["approx_kl"].append(((ratio - 1) - (log_prob - old[ids])).mean().item())
+                audit["entropy"].append(entropy.mean().item())
+                audit["value_loss"].append(value_loss.item())
+            optimizer.step()
+            if privileged is not None:
+                critic_optimizer.step()
 
 
 def evaluate(factory, opponent, seed_start, pairs, check_budget, *, high_latency=False, stock=False):
