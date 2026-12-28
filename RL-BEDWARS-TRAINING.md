@@ -59,6 +59,20 @@ out/rl-venv/bin/python -B -m learning.bedwars_train start --audit --historical -
 
 Both arms ran 22 finite PPO updates. Median update throughput was 3,181 and 3,052 simulator ticks/s respectively. The gentler configuration reduced initial sampled disruption and showed weaker improvement over this budget. The current configuration passed the continuation screen with a +0.0435 composite gain and a −0.0440 gap to frozen V3. Sampled approach damage margin improved from +0.65 to +1.90 HP. These are results from one training seed and a small screening bank. They support an eight-hour investigation of the current profile and do not qualify either model for promotion.
 
+### Archive result
+
+The read-only audit evaluated the original smoke's last checkpoint and frozen V3/V4 on a separate seed bank with 128 duels per matchup and inference mode. Sampled win counts are below. Intervals are paired seed-bootstrap differences between the archived checkpoint and frozen V3.
+
+| Matchup | V3 sampled | Original smoke latest sampled | Win-rate difference and 95% interval |
+|---|---:|---:|---:|
+| Fixed | 88/128 | 88/128 | 0.0 pp [−15.6, +15.6] |
+| Counterstep | 124/128 | 118/128 | −4.7 pp [−12.5, +3.1] |
+| Max | 114/128 | 106/128 | −6.3 pp [−17.2, +4.7] |
+
+Greedy Counterstep was 128/128 for the original smoke checkpoint and 126/128 for V3. The larger suite did not reproduce the small-cell Fixed gain or the greedy Counterstep drop. On expanded approach, the original checkpoint's score difference was +0.038 greedy and −0.054 sampled, with both intervals crossing zero. The larger audit supports preserving the candidate for research and leaves promotion unearned.
+
+The frozen opponents exposed different behavior from the scripted suite. V4 greedy timed out 28/128 times against frozen sampled V3 and 6/128 against frozen sampled V4, with zero timeouts in either sampled matchup. This supports evaluating and optionally training against historical policies as a minority of the mix. The two checkpoint styles share training ancestry, and the scripted mixture is the controlled starting point for the first overnight run. A reduced-budget integration check exercised historical sparring, checkpoint selection, stagnation stopping, and final reporting.
+
 ## Terminal commands
 
 From the SwordBot root. The detached worker starts from frozen V3 and uses a fresh output directory. The command below uses the scripted mixture tested in the comparison. Add `--historical` to activate the optional frozen sparring mixture as a separate experiment.
