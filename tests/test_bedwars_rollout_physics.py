@@ -91,3 +91,20 @@ class RolloutMultiprocessingTests(unittest.TestCase):
             self.assertEqual(a.result(), b.result())
             self.assertEqual(a.actions, b.actions)
             self.assertEqual([d.choices for d in a.trajectory], [d.choices for d in b.trajectory])
+
+    def test_benchmark_recommendation_requires_parity_and_two_confirmed_speedups(self):
+        from learning.rollout_benchmark import recommendation
+
+        def row(seconds, digest="seeded"):
+            return dict(ticks=400, total_seconds=seconds, outcomes={"win": 1}, policy_sha256=digest)
+
+        first = {0: row(4, "legacy"), 1: row(4), 2: row(2.1), 4: row(1.8), 6: row(1.4),
+                 8: row(1.3, "diverged")}
+        repeat = {0: row(4, "legacy"), 4: row(1.9), 6: row(2.1)}
+        verdict = recommendation(first, repeat.__getitem__)
+        self.assertEqual(verdict["recommended_workers"], 4)
+        self.assertEqual(verdict["rejected"], {2: "below_2x", 6: "confirmation_below_2x",
+                                             8: "rollout_or_policy_mismatch"})
+        first[4] = row(2.2)
+        verdict = recommendation(first, repeat.__getitem__)
+        self.assertEqual(verdict["recommended_workers"], 0)

@@ -30,3 +30,17 @@ cd "$HOME/Desktop/Bedwars AI/SwordBot-rollout-mp"
 Use the end-to-end ticks per wall second to compare configurations. The report also includes collection wall time, PPO wall time and accepted-cohort stage timings. Stage times sum across workers and may exceed wall time. The wall timings include any lookahead drain and process overhead. To check timing sensitivity, repeat with `--workers 4 2 1 0`.
 
 To opt in on a subsequent Bedwars run, add `--rollout-workers N` to the training command and choose a fresh output directory. A new worktree needs its own local copies of frozen V3/V4 and the comparison verdict if using the long-run launcher. The benchmark above only needs read access to frozen V3.
+
+## Overnight switch preflight
+
+This worktree has verified local copies of frozen V3/V4 and the continuation verdict for the `current` profile. The transplanted starting tensors and temperatures match the serial run's saved initialization. The scenario generator, scripted mixture, optimizer configuration, eight-hour cap and checkpoint cadence match the serial run. Leave `--historical` unset. The alternate collector uses per-duel action sampling, so a fresh rollout is reproducible across multiprocessing counts and uses a different random sequence from the legacy sampler.
+
+After the serial worker reaches `stopped`, screen the full worker grid and confirm any qualifying result. The selector requires matching deterministic ticks, outcomes and final policy hashes against the one-worker collector, and at least 2× end-to-end speed over worker count 0 on both measurements.
+
+```sh
+../SwordBot/out/rl-venv/bin/python -B -m learning.rollout_benchmark \
+  --v3 out/engagement-baselines/v3.pt --workers 0 1 2 4 6 8 \
+  --updates 6 --recommend | tee out/rollout-switch-benchmark.jsonl
+```
+
+The final JSON row reports `recommended_workers`. Zero means keep the serial configuration. The current standalone launcher does not resume a stopped run in place. It leaves that run's latest checkpoint, periodic checkpoints, and logs available in its original output directory.
