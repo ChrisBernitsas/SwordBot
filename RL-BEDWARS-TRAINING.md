@@ -8,6 +8,10 @@ Sword, armor and start HP are sampled independently per role on expanded starts.
 
 V3's encoder, seven old logits, output temperatures and value transfer directly. The newly added input columns start at zero. Greedy sneak and use start idle. Sampled training can explore all new actions with low initial probabilities. The frozen V3/V4 SHA-256 checks run at startup. A 24-bout comparison of transplanted and original V3 on identical choices with the two added controls idle found identical simulator ticks, packets and outcomes across 1,310 decisions. Maximum original-head logit and value differences were 1.91e-6 and 1.94e-7. This does not imply equality when the added actions are sampled, or after updates.
 
+```sh
+PYTHONPATH=. out/rl-venv/bin/python -B tests/bedwars_transfer_parity.py
+```
+
 ## Selection and limits
 
 The worker saves initial, latest, selected and periodic checkpoints using atomic rename, plus progress JSONL and evaluation JSON. Development conditions are fixed and distinct from train seeds. Promotion requires improvement of at least 0.015 on the development approach score and retention of Max and Fixed in both inference modes. Retention checks compare win and timeout rates within 12.5 percentage points and mean HP margin within 3 HP of V3. If no candidate qualifies, the transferred initialization remains selected. Final seeds are evaluated after selection, against frozen V3/V4, latest and selected. They add Counterstep, jumping critical openers and catchable retreats and never drive promotion.
