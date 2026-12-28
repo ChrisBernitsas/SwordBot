@@ -108,6 +108,12 @@ class Collector:
 
     make_match = staticmethod(new_match)
 
+    def infer(self, features, hidden, observations, active):
+        logits, estimates, updated = self.policy(features, hidden)
+        heads = [head.squeeze(1) for head in logits.split(self.head_sizes, dim=-1)]
+        choices, probabilities, masks = self.decide(heads, observations, hidden, updated, active)
+        return choices, probabilities, masks, estimates, updated
+
     @torch.no_grad()
     def collect(self, jobs):
         jobs = iter(jobs)
@@ -135,9 +141,7 @@ class Collector:
             start = perf_counter()
             features = torch.tensor(values, dtype=torch.float32).unsqueeze(1)
             hidden = torch.stack([match.hidden for match, _ in active]).unsqueeze(0)
-            logits, estimates, updated = self.policy(features, hidden)
-            heads = [head.squeeze(1) for head in logits.split(self.head_sizes, dim=-1)]
-            choices, probabilities, masks = self.decide(heads, observations, hidden, updated, active)
+            choices, probabilities, masks, estimates, updated = self.infer(features, hidden, observations, active)
             self.profile["inference_seconds"] += perf_counter() - start
             self.profile["inference_batches"] += 1
             self.profile["decisions"] += len(active)

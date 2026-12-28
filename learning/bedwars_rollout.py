@@ -14,6 +14,7 @@ from learning.bedwars_mixed import DISTANCE_BANDS, HISTORICAL, MixedJob, referen
 from learning.bedwars_space import LOADOUT, OBSERVATION_SIZE, History, decode, head_sizes
 from learning.curriculum_env import HEADS, Features, Match, controls
 from learning.engagement_benchmark import DISTANCES, MOTION, rival_for
+from learning.league_architecture import LeagueActor
 from learning.league_critic import critic_features
 from learning.pilot import Decision, WIDTH
 from learning.pilot_env import scenario
@@ -37,18 +38,25 @@ class Historical:
         self.features = History() if self.expanded else Features()
         self.older = (0.,) * 7
         self.random = torch.Generator().manual_seed(seed)
+        self.hidden = None
 
     @torch.no_grad()
     def act(self, observation):
         values = self.features.encode(observation)
         if not self.expanded:
             values, self.older = (*values, *self.older, 0.), values[-7:]
-        logits, _, _ = self.model(torch.tensor(values), None)
-        heads = logits.split(self.model.heads)
-        if self.sampled:
-            choices = tuple(torch.multinomial(h.softmax(-1), 1, generator=self.random).item() for h in heads)
+        if isinstance(self.model, LeagueActor):
+            state, self.hidden = self.model.encode_sequence(torch.tensor([[values]]), self.hidden)
+            uniforms = (torch.rand((1, len(self.model.heads)), dtype=torch.float64, generator=self.random)
+                        if self.sampled else None)
+            choices = tuple(self.model.choose(state[:, 0], uniforms)[0][0].tolist())
         else:
-            choices = tuple(head.argmax().item() for head in heads)
+            logits, _, _ = self.model(torch.tensor(values), None)
+            heads = logits.split(self.model.heads)
+            if self.sampled:
+                choices = tuple(torch.multinomial(h.softmax(-1), 1, generator=self.random).item() for h in heads)
+            else:
+                choices = tuple(head.argmax().item() for head in heads)
         if self.expanded:
             self.features.record(choices)
             return decode(observation, choices)
@@ -243,6 +251,38 @@ class CriticCollector(SeededCollector):
         return super().encode(match, observation)
 
 
+class ArchitectureCollector(SeededCollector):
+    def infer(self, features, hidden, observations, active):
+        state, updated = self.policy.encode_sequence(features, hidden)
+        uniforms = (torch.tensor([[match.action_rng.random() for _ in self.policy.heads]
+                                  for match, _ in active], dtype=torch.float64) if self.sampled else None)
+        choices, terms = self.policy.choose(state[:, 0], uniforms)
+        return (choices.tolist(), terms.sum(-1).tolist(), [None] * len(active),
+                self.policy.value(state).squeeze(-1), updated)
+
+    def apply_controls(self, match, observation, executed):
+        previous = getattr(match, "previous_architecture_controls", None)
+        if match.behavior is not None:
+            _, _, forward, strafe, jump, sprint, attack, sneak, use = executed
+            match.behavior.update(forward_strafe=forward == 1 and strafe != 0,
+                                  sprint_request=sprint, sprint_without_forward=sprint and forward != 1,
+                                  sprint_jump_request=sprint and jump,
+                                  jump_grounded=jump and observation.own.movement.on_ground,
+                                  tap_while_blocking=attack and observation.own.blocking,
+                                  transition=previous is not None)
+            if previous is not None:
+                match.behavior.update(locomotion_switch=any(previous[i] != executed[i] for i in (2, 3, 4, 5, 7)),
+                                      sprint_request_switch=previous[5] != sprint,
+                                      attack_switch=previous[6] != attack,
+                                      use_switch=previous[8] != use)
+        match.previous_architecture_controls = executed
+        return super().apply_controls(match, observation, executed)
+
+
+class ArchitectureCriticCollector(ArchitectureCollector, CriticCollector):
+    pass
+
+
 class SeededReferenceCollector(SeededSampling, ReferenceCollector):
     pass
 
@@ -266,7 +306,10 @@ class Episode:
 
 def policy_snapshot(model, temperatures):
     buffer = BytesIO()
-    torch.save((model.heads, model.encoder[0].in_features, temperatures, model.state_dict()), buffer)
+    state = (model.heads, model.encoder[0].in_features, temperatures, model.state_dict())
+    if isinstance(model, LeagueActor):
+        state += (model.architecture,)
+    torch.save(state, buffer)
     return buffer.getvalue()
 
 
@@ -286,10 +329,16 @@ def mixed_reference_snapshots():
 
 
 def load_snapshot(snapshot):
-    heads, features, temperatures, weights = torch.load(BytesIO(snapshot), map_location="cpu", weights_only=True)
+    heads, features, temperatures, weights, *architecture = torch.load(
+        BytesIO(snapshot), map_location="cpu", weights_only=True)
     # Constructing a worker or serial snapshot must not advance the PPO shuffle RNG.
     with torch.random.fork_rng(devices=[]):
-        model = FeedForward(heads, input_features=features, temperatures=temperatures)
+        if architecture:
+            recurrent, conditional = architecture[0]
+            model = LeagueActor(heads, input_features=features, temperatures=temperatures,
+                                recurrent=recurrent, conditional=conditional)
+        else:
+            model = FeedForward(heads, input_features=features, temperatures=temperatures)
     model.load_state_dict(weights)
     return model.eval().requires_grad_(False)
 
@@ -316,13 +365,16 @@ class CohortRunner:
             models[label] = cached[1]
         while len(self.archived) > 16:
             del self.archived[next(iter(self.archived))]
-        collector_type = CriticCollector if with_critic else SeededCollector
+        if isinstance(self.policy, LeagueActor):
+            collector_type = ArchitectureCriticCollector if with_critic else ArchitectureCollector
+        else:
+            collector_type = CriticCollector if with_critic else SeededCollector
         collector = collector_type(self.policy, None, check, False, training=True, sampled=True,
                                    historical_models=self.historical, current_rival=self.policy, archived=models)
         episodes = []
         for match in collector.collect(jobs):
-            # FeedForward forwards the same all-zero hidden state. Omit the repeated
-            # tensors from IPC and restore them before the existing PPO updater.
+            # Feed-forward PPO uses a zero placeholder. League recurrence replays the
+            # client-visible decision sequence, so hidden tensors need no IPC either.
             path = [(d.features, d.choices, d.log_prob, d.value, d.reward) for d in match.trajectory]
             episodes.append(Episode(match.result(), match.actions, path, getattr(match, "critic_inputs", None)))
         return episodes, dict(collector.profile)
@@ -330,7 +382,10 @@ class CohortRunner:
 
     def evaluate(self, snapshot, jobs, sampled, check, rival_snapshot=None):
         self.set_policy(snapshot)
-        collector_type = SeededCollector if self.policy.heads == SIZES else SeededReferenceCollector
+        if isinstance(self.policy, LeagueActor):
+            collector_type = ArchitectureCollector
+        else:
+            collector_type = SeededCollector if self.policy.heads == SIZES else SeededReferenceCollector
         collector = collector_type(self.policy, None, check, False, sampled=sampled,
                                    historical_models=self.historical,
                                    current_rival=load_snapshot(rival_snapshot) if rival_snapshot else None)
