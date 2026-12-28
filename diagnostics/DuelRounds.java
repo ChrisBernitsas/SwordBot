@@ -12,7 +12,7 @@ import net.minecraft.server.MinecraftServer;
 /** Optional two-player round control on the server thread of the loopback diagnostics server. */
 final class DuelRounds extends i {
     private static final String CHANNEL = "SwordBotRound";
-    private static final String USAGE = "/round start [distance] [fixed|easy|medium|hard|max], /round reset, /round stop, /round status";
+    private static final String USAGE = "/round start [distance] [fixed|easy|medium|hard|max|v3-greedy|v3-sampled|v4-greedy|v4-sampled], /round reset, /round stop, /round status";
     private static final int COUNTDOWN = 100;
     private static final double X = -443.5, Y = 4, Z = -618.5;
     private static final String[] ARMOR = {"diamond_boots", "diamond_leggings", "diamond_chestplate", "diamond_helmet"};
@@ -104,7 +104,7 @@ final class DuelRounds extends i {
                     if (!Double.isFinite(requested) || requested < 1.5 || requested > 24) {
                         throw new IllegalArgumentException("Choose a starting distance from 1.5 to 24 blocks.");
                     }
-                    if (!selected.matches("fixed|easy|medium|hard|max")) throw new IllegalArgumentException(USAGE);
+                    if (!selected.matches("fixed|easy|medium|hard|max|v[34]-(greedy|sampled)")) throw new IllegalArgumentException(USAGE);
                     prepare(requested, selected);
                     return;
                 default: throw new IllegalArgumentException(USAGE);

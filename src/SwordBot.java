@@ -1,6 +1,10 @@
 package com.example;
 
+import java.io.IOException;
+import java.util.Random;
+
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.network.NetworkPlayerInfo;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.client.gui.GuiGameOver;
 import net.minecraft.client.gui.GuiIngameMenu;
@@ -31,6 +35,10 @@ public class SwordBot {
     private boolean roundManaged;
     private boolean roundPause;
     private int activeRound = -1;
+    private final Random policyRandom = new Random();
+    private TrainedPolicy policy;
+    private String policyName;
+    private boolean sampled, policyReset;
 
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
@@ -80,6 +88,8 @@ public class SwordBot {
         if (managed != roundManaged) {
             roundManaged = managed;
             activeRound = -1;
+            policyName = null;
+            policy = null;
             if (managed) {
                 if (enabled) disable(null);
                 roundPause = mc.gameSettings.pauseOnLostFocus;
@@ -120,6 +130,12 @@ public class SwordBot {
         if (mc.currentScreen != null || target == null) {
             releaseAll();
             activeBrain().reset();
+            if (policy != null) resetPolicy();
+            return;
+        }
+        if (policyName != null) {
+            if (policy != null && managed && rounds.onLoopback()) playPolicy(me, target, recorder);
+            else releaseAll();
             return;
         }
 
@@ -149,6 +165,21 @@ public class SwordBot {
     }
 
     private void selectRoundOpponent(String name) {
+        policyName = null;
+        policy = null;
+        if (name.matches("v[34]-(greedy|sampled)")) {
+            policyName = name.substring(0, 2);
+            sampled = name.endsWith("-sampled");
+            try {
+                policy = TrainedPolicy.load(SwordBot.class.getResourceAsStream(
+                        "/assets/swordbot/policies/" + policyName + ".bin"));
+                resetPolicy();
+            } catch (IOException error) {
+                say(error.getMessage());
+                System.err.println("[SwordBot] " + error.getMessage());
+            }
+            return;
+        }
         fixedRule = "fixed".equals(name);
         if (fixedRule) return;
         for (int i = 0; i < BotBrain.LEVELS.length; i++) {
@@ -157,6 +188,50 @@ public class SwordBot {
                 return;
             }
         }
+    }
+
+    private void resetPolicy() {
+        policy.reset();
+        policyReset = true;
+    }
+
+    private void playPolicy(EntityPlayerSP own, EntityPlayer target, Recorder recorder) {
+        double[] input = {own.posX, own.posY, own.posZ, own.motionX, own.motionY, own.motionZ,
+                own.rotationYaw, own.rotationPitch, own.getHealth(), own.hurtTime,
+                own.onGround ? 1 : 0, own.isSprinting() ? 1 : 0,
+                target.posX, target.posY, target.posZ, target.rotationYaw, target.hurtTime,
+                target.onGround ? 1 : 0, target.isSprinting() ? 1 : 0};
+        if (policy.features == 40) {
+            input = java.util.Arrays.copyOf(input, 21);
+            input[19] = ping(own);
+            input[20] = ping(target);
+        }
+        float[] features = policy.encode(input);
+        double[] draws = null;
+        if (sampled) {
+            draws = new double[TrainedPolicy.HEADS];
+            for (int i = 0; i < draws.length; i++) draws[i] = policyRandom.nextDouble();
+        }
+        int[] a = policy.choose(policy.logits(features), draws);
+        policy.remember(a);
+        recorder.policyDecision(policyName, policyReset, input, features, draws, a);
+        policyReset = false;
+
+        // The policy was trained at sensitivity .5 (one mouse count = .15 degrees).
+        own.setAngles(policy.yaw[a[0]], -policy.pitch[a[1]]);
+        GameSettings keys = mc.gameSettings;
+        hold(keys.keyBindForward, a[2] == 1);
+        hold(keys.keyBindBack, a[2] == 2);
+        hold(keys.keyBindRight, a[3] == 1);
+        hold(keys.keyBindLeft, a[3] == 2);
+        hold(keys.keyBindJump, a[4] == 1);
+        hold(keys.keyBindSprint, a[5] == 1);
+        if (a[6] == 1) KeyBinding.onTick(keys.keyBindAttack.getKeyCode());
+    }
+
+    private int ping(EntityPlayer player) {
+        NetworkPlayerInfo info = mc.getNetHandler().getPlayerInfo(player.getUniqueID());
+        return info == null ? 0 : Math.max(0, info.getResponseTime());
     }
 
     private BotBrain activeBrain() {

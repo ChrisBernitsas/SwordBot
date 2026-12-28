@@ -31,6 +31,7 @@ final class RoundClient {
     private int retryTicks;
 
     boolean managesBot() { return managed && bot; }
+    boolean onLoopback() { return socket != null && Recorder.isLabSocket(socket); }
     boolean fighting() { return fighting; }
     String opponent() { return opponent; }
     int roundId() { return roundId; }

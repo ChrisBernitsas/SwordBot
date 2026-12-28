@@ -90,4 +90,68 @@ The manager requires exactly the two configured loopback players in the Overworl
 
 Both recorders start automatically if needed, keep writing across rounds when the channel and world remain usable, and create a new file with a `round_resume` marker if a managed capture is interrupted. Existing files stay in place. Use the session and round IDs to join `round_ready`, `round_start`, `round_end`, and `round_stop` markers across both clients and the server trace. Pressing **J** during managed play interrupts that file and recording resumes automatically. Use `/round stop` before closing the games to flush the final client markers. If a client has already disconnected, use the server trace for its terminal marker.
 
+### Trained v3 and v4 rounds
+
+Use the same managed launcher with the local Torch environment and `--trained` to bundle
+`out/harder-v3/best.pt` and `out/harder-v4/best.pt` into OneClient's bot JAR.
+Close both games and stop any old server before running this in the SwordBot repository:
+
+```sh
+printf 'Lunar Minecraft account name: '; read -r HUMAN
+printf 'OneClient Minecraft account name: '; read -r BOT
+out/rl-venv/bin/python -B -m diagnostics.fixed_duel --trained --launch --rounds "$HUMAN" "$BOT"
+```
+
+Join `127.0.0.1:25565` on both accounts in 1.8.9. If Lunar opens at its launcher,
+select 1.8.9 Forge and launch the game there. Leave OneClient on the gameplay screen.
+Switch to Lunar and start rounds there. The manager resets health, equipment and positions,
+starts both recorders, then enables the bot after the five-second countdown.
+
+```text
+/round start 4 v3-greedy
+/round start 4 v3-sampled
+/round start 4 v4-greedy
+/round start 4 v4-sampled
+```
+
+Start within the trained range of **2.6–6 blocks**. Use the same distance for mode
+comparisons, and use `/round reset` to repeat a condition. After those trials,
+try `/round start 8 v4-sampled`, `/round start 12 v4-sampled`, or
+`/round start 16 v4-sampled`. Swap in any of the four policy names.
+Use `/round status` for results and `/round stop` to flush the client recordings.
+Then type `stop` in the server console to close the server trace. Note both client
+recording paths from chat and the `recordings/duel.*/server.jsonl` path from the
+server console. Existing files and round markers are preserved.
+
+The policy runs only for the designated managed bot on the verified loopback connection.
+The seven output heads use the checkpoint temperatures. Movement, aim and the one-tap
+decision enter the existing client control path without scripted aim or hit overrides.
+OneClient records pre-action observations, encoded features, choices and the sampled
+uniform draws as `policy_decision` alongside the normal ticks and packets. To audit a new
+round beginning with its recorded history reset, run:
+
+```sh
+out/rl-venv/bin/python -B -m diagnostics.trained_policy "/path/to/oneclient-recording.jsonl"
+```
+
+The Java and Torch parity test replays recorded OneClient state from 27 earlier managed
+rounds through both policies and both modes. All 10,800 head-choice vectors matched,
+with maximum feature difference below 0.00000011 and logit difference below 0.0000024.
+Sampling uses matched uniform draws and each policy's categorical probabilities. Java
+does not reproduce the PyTorch random-number stream. These are recording-replay and
+server integration checks. Use the audit command on the first v3/v4 live recordings
+to verify the pre-action capture also matches Python.
+
+```sh
+PYTHONPATH=. out/rl-venv/bin/python -B tests/trained_policy_parity.py
+```
+
+Checkpoint export reads the MLP widths from the tensors. The 38-feature policies
+use the original mouse bins. A future 40-feature model can declare
+`live_schema.features = "core38-own-rtt-opponent-rtt"`, explicit `yaw_counts` and
+`pitch_counts`, and positive `yaw_divisor`, `pitch_divisor`, and `ping_divisor`.
+This schema uses both tab-list RTT estimates in the appended inputs, with zero
+for an unavailable estimate. Verify the actual future checkpoint's feature order
+and normalization before bundling it.
+
 Run the optional server integration check with `python3 -B tests/fixed_rounds_local.py`. It uses a disposable vanilla world and a separate loopback port.

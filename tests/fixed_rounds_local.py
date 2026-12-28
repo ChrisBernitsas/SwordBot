@@ -143,10 +143,12 @@ def duel(server, port, trace, log, players):
 
     human.command("reset")
     assert human.wait_for("round_ready")["distance"] == 7
-    human.command("start 10 easy")
+    assert bot.wait_for("round_ready")["distance"] == 7
+    human.command("start 10 v4-sampled")
     aborted = human.wait_for("round_end")
     assert (aborted["reason"], aborted["duration_ticks"], aborted["wins"]) == ("reset", 0, 1)
-    assert human.wait_for("round_ready")["opponent"] == "easy"
+    assert human.wait_for("round_ready")["opponent"] == "v4-sampled"
+    assert bot.wait_for("round_ready")["opponent"] == "v4-sampled"
     second = human.wait_for("round_start")
     console(f"kill {HUMAN}")
     loss = human.wait_for("round_end")
@@ -154,8 +156,9 @@ def duel(server, port, trace, log, players):
     human.wait_for("respawn")
     human.command("stop")
     assert human.wait_for("round_stop")["losses"] == 1
-    human.command("start")
-    assert human.wait_for("round_ready")["round_id"] == 4
+    human.command("start 4 v3-greedy")
+    ready = human.wait_for("round_ready")
+    assert (ready["round_id"], ready["distance"], ready["opponent"]) == (4, 4, "v3-greedy")
     console("stop")
     assert server.wait(timeout=20) == 0
 

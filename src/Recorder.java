@@ -186,6 +186,16 @@ public class Recorder {
         if (events != null) events.add(type, ",\"tick\":" + tick + ",\"round\":" + state);
     }
 
+    void policyDecision(String version, boolean reset, double[] input, float[] features,
+                        double[] draws, int[] choices) {
+        if (events == null) return;
+        events.add("policy_decision", ",\"tick\":" + tick + ",\"policy\":\"" + version + "\""
+                + ",\"reset\":" + reset + ",\"input\":" + java.util.Arrays.toString(input)
+                + ",\"features\":" + java.util.Arrays.toString(features) + ",\"choices\":"
+                + java.util.Arrays.toString(choices)
+                + (draws == null ? "" : ",\"draws\":" + java.util.Arrays.toString(draws)));
+    }
+
     static Recorder instance() { return instance; }
 
     boolean recording() { return out != null; }
