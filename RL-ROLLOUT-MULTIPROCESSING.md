@@ -1,5 +1,7 @@
 # Phase 1 parallel rollout collection
 
+The [completed eight-worker overnight review](RL-BEDWARS-OVERNIGHT-MP-RESULTS.md) reports sustained throughput, held-out performance and behavioral replays.
+
 The Bedwars PPO collector advances the authoritative Python scheduler to each learner input boundary. It batches observations from up to six independent duels in a cohort. Depending on the player clocks, one server tick can produce zero or several learner decisions. PPO consumes whole duel trajectories and runs in the parent after collection reaches 4,096 server ticks with the last complete cohort included. Scripted and historical opponents keep their existing observation-only control paths.
 
 The legacy single-process collector shares a Torch sampler across active duels. Its samples depend on which bouts are still in the batch. It remains the default when the worker flag is omitted. The optional path seeds a separate learner stream from each duel's scenario seed. Geometry, clocks, packet jitter, simulator mechanics and opponents already use isolated scenario or opponent state. These changes apply to Bedwars rollout collection. Evaluation and other trainers retain their existing behavior.
