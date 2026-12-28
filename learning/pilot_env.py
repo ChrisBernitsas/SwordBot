@@ -6,6 +6,7 @@ from random import Random
 
 from physics.damage import PlayerDamageState, Weapon
 from physics.duel import AttackIntent, Duel, DuelConfig, Observation, PlayerSetup, TargetingYaw
+from physics.equipment import Armor, FULL_DIAMOND
 from physics.movement import ClientMovement
 from physics.scheduler import ArmSwing, DuelScheduler, Stage
 from physics.scripted import ScriptedOpponent
@@ -15,6 +16,20 @@ SCHEMA = 1
 FEATURES = 30
 HEADS = (3, 4, 3)
 MAX_TICKS = 360
+
+
+@dataclass(frozen=True)
+class LoadoutOptions:
+    armor: tuple[Armor, ...] = (FULL_DIAMOND,)
+    health: tuple[float, float] = (20., 20.)
+    weapon: Weapon = Weapon.DIAMOND_SWORD
+
+    def __post_init__(self):
+        low, high = self.health
+        if not self.armor or not all(isinstance(profile, Armor) for profile in self.armor):
+            raise ValueError("loadout requires at least one armor profile")
+        if not 0 < low <= high <= 20 or not isinstance(self.weapon, Weapon):
+            raise ValueError("loadout requires starting health in (0, 20] and a valid weapon")
 
 
 class Features:
@@ -86,7 +101,8 @@ class Match:
 
 
 def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4), yaw_offset=15,
-             approach_motion=((0., 0.), (0., 0.)), yaw_bias=(0., 0.), max_ticks=MAX_TICKS):
+             approach_motion=((0., 0.), (0., 0.)), yaw_bias=(0., 0.), max_ticks=MAX_TICKS,
+             loadouts=(LoadoutOptions(), LoadoutOptions())):
     seeds = Random(seed)
     geometry, transport, clocks = (Random(seeds.getrandbits(64)) for _ in range(3))
     aim_seeds = tuple(seeds.getrandbits(48) for _ in range(2))
@@ -95,7 +111,12 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
     stride = geometry.uniform(*half_separation)
     x, z = stride * cos(angle), stride * sin(angle)
     yaw = degrees(atan2(-x, z))
-    armor = PlayerDamageState(armor_points=20)
+    if len(loadouts) != 2 or any(not isinstance(loadout, LoadoutOptions) for loadout in loadouts):
+        raise ValueError("expected loadout options for each player")
+    equipment = []
+    for loadout in loadouts:
+        rng = Random(seeds.getrandbits(64))
+        equipment.append((rng.choice(loadout.armor), rng.uniform(*loadout.health), loadout.weapon))
     # Positive radial motion is toward the other spawn. Positive lateral
     # motion is to the left of that bearing, regardless of initial facing.
     velocity = []
@@ -103,11 +124,11 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
     for sign, (radial, lateral) in zip((1, -1), approach_motion, strict=True):
         vx, vz = sign * (radial * u + lateral * v), sign * (radial * v - lateral * u)
         velocity.append((vx or 0., -.0784, vz or 0.))
-    setups = (
-        PlayerSetup(ClientMovement((-x, 4, -z), velocity[0], True),
-                    armor, Weapon.DIAMOND_SWORD, yaw + geometry.uniform(-yaw_offset, yaw_offset) + yaw_bias[0]),
-        PlayerSetup(ClientMovement((x, 4, z), velocity[1], True),
-                    armor, Weapon.DIAMOND_SWORD, yaw + 180 + geometry.uniform(-yaw_offset, yaw_offset) + yaw_bias[1]),
+    setups = tuple(
+        PlayerSetup(ClientMovement((sign * x, 4, sign * z), velocity[i], True),
+                    PlayerDamageState(health=health), weapon,
+                    yaw + i * 180 + geometry.uniform(-yaw_offset, yaw_offset) + yaw_bias[i], armor=armor)
+        for i, (sign, (armor, health, weapon)) in enumerate(zip((-1, 1), equipment))
     )
     links = []
     for _ in range(2):
@@ -130,6 +151,7 @@ def play(seed, flipped, opponent_level, learner_factory, *, max_rtt_ms=75, targe
          opponent_factory=None, scenario_options=None):
     scheduler, aim_seeds, rtt_ms = scenario(seed, flipped, max_rtt_ms, targeting, **(scenario_options or {}))
     learner = int(flipped)
+    starting_own, starting_rival = (scheduler.duel.server[i].damage.health for i in (learner, 1 - learner))
     controller = learner_factory(aim_seeds[0])
     opponent = (ScriptedOpponent(opponent_level, seed=aim_seeds[1]) if opponent_factory is None
                 else opponent_factory(aim_seeds[1]))
@@ -141,7 +163,8 @@ def play(seed, flipped, opponent_level, learner_factory, *, max_rtt_ms=75, targe
         if player != learner:
             return opponent.act(observation)
         action = controller.act(observation)
-        if action.attack_presses not in (0, 1) or action.attack_held or action.block or action.weapon is not None:
+        if (action.attack_presses not in (0, 1) or action.attack_held or action.block or action.weapon is not None
+                or action.right_click is not None or action.movement.sneak):
             raise ValueError("expected a scoped single-tap pilot action")
         taps += action.attack_presses
         return action
@@ -162,7 +185,7 @@ def play(seed, flipped, opponent_level, learner_factory, *, max_rtt_ms=75, targe
                 hits += event.damage.accepted
 
         own, rival = (scheduler.duel.server[i].damage.health for i in (learner, 1 - learner))
-        dealt, received = 20 - rival, 20 - own
+        dealt, received = starting_rival - rival, starting_own - own
         outcome = frame.server.outcome
         score = .5 if not outcome or outcome.winner is None else float(outcome.winner == learner)
         if on_reward is not None:

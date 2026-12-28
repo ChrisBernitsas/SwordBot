@@ -13,7 +13,9 @@ from physics.damage import (
     MeleeAttacker, MeleeResult, PlayerDamageState, Weapon, attack_damage, resolve_melee_attempt,
     tick_hurt_animation, tick_hurt_resistance,
 )
+from physics.equipment import Armor
 from physics.geometry import player_bounds
+from physics.item_use import RightClick, step_item_use
 from physics.knockback import WireVelocity, add_sprint_knockback, encode_velocity_packet, melee_knockback
 from physics.movement import ClientMovement, FlatGround, MovementInput, apply_velocity_packet, jump_motion, step_movement
 from physics.targeting import ClientTarget, ClientView, pick_player
@@ -29,6 +31,14 @@ class DuelAction:
     block: bool = False
     weapon: Optional[Weapon] = None
     use_released: Optional[bool] = None
+    right_click: Optional[RightClick] = None
+
+
+@dataclass(frozen=True)
+class PreparedInput:
+    attack: AttackTick
+    use_starts: int
+    use_released: bool
 
 
 @dataclass(frozen=True)
@@ -55,6 +65,7 @@ class PlayerSetup:
     pitch: float = 0.0
     fall_distance: float = 0.0
     server_velocity: Optional[Vec3] = None
+    armor: Optional[Armor] = None
 
 
 @dataclass(frozen=True)
@@ -69,6 +80,9 @@ class ClientState:
     miss_counter: int = 0
     reported_sprinting: bool = False
     head_yaw: Optional[float] = None
+    armor: Optional[Armor] = None
+    reported_sneaking: bool = False
+    right_click_delay: int = 0
 
 
 @dataclass(frozen=True)
@@ -87,6 +101,8 @@ class ServerState:
     airborne_dirty: bool = False
     active_use_weapon: Optional[Weapon] = None
     visible_weapon: Optional[Weapon] = None
+    armor: Optional[Armor] = None
+    sneaking: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,6 +116,8 @@ class OpponentView:
     blocking: bool
     hurt_time: int
     head_yaw: Optional[float] = None
+    armor: Optional[Armor] = None
+    sneaking: bool = False
 
 
 @dataclass(frozen=True)
@@ -136,6 +154,7 @@ class MovementReport:
     yaw: float
     pitch: float
     sprint_change: Optional[bool]
+    sneak_change: Optional[bool] = None
 
 
 class EndReason(Enum):
@@ -196,6 +215,8 @@ class Duel:
                 raise ValueError("initial players must be alive, above the floor and have valid armor")
             if setup.damage.blocking and setup.weapon is Weapon.EMPTY_HAND:
                 raise ValueError("initial blocking requires a sword")
+        setups = tuple(replace(p, damage=replace(p.damage, armor_points=p.armor.points))
+                       if p.armor is not None else p for p in setups)
         self._config = config
         self._world = FlatGround(config.floor_height, config.slipperiness)
         self._rng = random.Random(seed)
@@ -203,7 +224,8 @@ class Duel:
         self._outcome: Optional[Outcome] = None
         self._clients = [
             ClientState(p.movement, p.damage.health, p.weapon, p.yaw, p.pitch,
-                        p.damage.blocking, p.damage.hurt_time, reported_sprinting=p.movement.sprinting, head_yaw=p.yaw)
+                        p.damage.blocking, p.damage.hurt_time, reported_sprinting=p.movement.sprinting,
+                        head_yaw=p.yaw, armor=p.armor, reported_sneaking=p.movement.sneaking)
             for p in setups
         ]
         self._server = [
@@ -211,7 +233,8 @@ class Duel:
                         p.movement.velocity if p.server_velocity is None else p.server_velocity,
                         p.movement.on_ground, p.yaw, p.pitch, p.movement.sprinting,
                         p.fall_distance, p.weapon, p.damage, attack_damage(p.weapon), head_yaw=p.yaw,
-                        active_use_weapon=p.weapon if p.damage.blocking else None, visible_weapon=p.weapon)
+                        active_use_weapon=p.weapon if p.damage.blocking else None, visible_weapon=p.weapon,
+                        armor=p.armor, sneaking=p.movement.sneaking)
             for p in setups
         ]
 
@@ -236,6 +259,7 @@ class Duel:
         return Observation(self._clients[player], OpponentView(
             other.feet, other.yaw, other.pitch, other.on_ground, other.sprinting,
             other.weapon, other.damage.blocking, self._clients[opponent].hurt_time,
+            armor=other.armor, sneaking=other.sneaking,
         ))
 
     def step(self, first: DuelAction = DuelAction(), second: DuelAction = DuelAction()) -> TickResult:
@@ -263,14 +287,23 @@ class Duel:
             player = event.player
             if isinstance(event, ClientInput):
                 previous = self._clients[player]
-                click = self._prepare_input(player, event.action, self.observe(player).opponent)
+                explicit = event.action.right_click is not None
+                prepared = self._prepare_input(player, event.action, self.observe(player).opponent,
+                                               mapped_client=explicit)
+                click = prepared.attack
                 current = self._clients[player]
-                self._select_weapon(player, current.weapon if click.attempts else previous.weapon)
-                self._set_server_block(player, current.blocking)
+                self._select_weapon(player, current.weapon if (click.attempts or prepared.use_starts
+                                                                 or prepared.use_released) else previous.weapon)
+                if not explicit or prepared.use_released:
+                    self._set_server_block(player, current.blocking)
                 for target in click.attempts:
+                    if explicit:
+                        self._predict_client_attack(player)
                     hit = self._resolve_attack(AttackIntent(player, target))
                     ordered.append(hit)
                     self._deliver_attack(hit)
+                if explicit and prepared.use_starts:
+                    self._set_server_block(player, True, mapped_client=True)
             elif not self._server[player].damage.dead:
                 report = self._move_client(player, event.movement)
                 ordered.append(report)
@@ -295,34 +328,44 @@ class Duel:
 
     def _prepare_input(
         self, player: int, action: DuelAction, opponent: OpponentView, *, mapped_client: bool = False,
-    ) -> AttackTick:
+    ) -> PreparedInput:
         client = self._clients[player]
         yaw = client.yaw if action.yaw is None else action.yaw
         pitch = client.pitch if action.pitch is None else action.pitch
         weapon = client.weapon if action.weapon is None else action.weapon
-        released = releases_use(action)
         continuing_use = client.blocking and weapon is client.weapon
-        blocking = weapon is not Weapon.EMPTY_HAND and (
-            not released if continuing_use else action.block
-        )
-        if mapped_client and client.blocking:
-            # The use-input branch drains clicks even when polling changed the slot.
-            blocking = continuing_use and not released
+        delay = client.right_click_delay - 1 if client.right_click_delay else 0
+        active_at_dispatch = client.blocking if mapped_client or action.right_click is not None else continuing_use
+        if action.right_click is not None:
+            use = step_item_use(action.right_click, client.right_click_delay, active=client.blocking,
+                                same_slot=continuing_use, sword=weapon is not Weapon.EMPTY_HAND)
+            blocking, delay, starts, released = use.blocking, use.delay, use.starts, use.released
+        else:
+            released = not action.block if action.use_released is None else action.use_released
+            blocking = weapon is not Weapon.EMPTY_HAND and (
+                not released if continuing_use else action.block
+            )
+            if mapped_client and client.blocking:
+                # The use-input branch drains clicks even when polling changed the slot.
+                blocking = continuing_use and not released
+            starts = int(blocking and not client.blocking)
+            released = client.blocking and (released if mapped_client else not blocking)
         pick_yaw = yaw
         if mapped_client and self._config.targeting_yaw == TargetingYaw.HEAD and client.head_yaw is not None:
             pick_yaw = client.head_yaw
         pick = pick_player(
-            ClientView(client.movement.position, pick_yaw, pitch),
+            ClientView(client.movement.position, pick_yaw, pitch, client.movement.eye_height),
             ClientTarget(1 - player, player_bounds(opponent.feet)),
             floor_height=self._config.floor_height,
         )
         click = step_attack_input(
             client.miss_counter, pick, queued_presses=action.attack_presses, held=action.attack_held,
-            using_item=client.blocking if mapped_client else continuing_use,
+            using_item=active_at_dispatch,
         )
         self._clients[player] = replace(client, yaw=yaw, pitch=pitch, weapon=weapon, blocking=blocking,
-                                        hurt_time=max(0, client.hurt_time - 1), miss_counter=click.miss_counter)
-        return click
+                                        hurt_time=max(0, client.hurt_time - 1), miss_counter=click.miss_counter,
+                                        right_click_delay=delay)
+        return PreparedInput(click, starts, released)
 
     def _predict_client_attack(self, player: int) -> None:
         # EntityOtherPlayerMP.attackEntityFrom returns true regardless of server admission.
@@ -402,8 +445,12 @@ class Duel:
                                  yaw=state.yaw, using_item=state.blocking)
         sprint = movement.sprinting
         sprint_change = sprint if sprint != state.reported_sprinting else None
-        self._clients[player] = replace(state, movement=movement, reported_sprinting=sprint, head_yaw=state.yaw)
-        return MovementReport(player, movement.position, movement.on_ground, state.yaw, state.pitch, sprint_change)
+        sneak = movement.sneaking
+        sneak_change = sneak if sneak != state.reported_sneaking else None
+        self._clients[player] = replace(state, movement=movement, reported_sprinting=sprint, head_yaw=state.yaw,
+                                        reported_sneaking=sneak)
+        return MovementReport(player, movement.position, movement.on_ground, state.yaw, state.pitch,
+                              sprint_change, sneak_change)
 
     def _accept_movement(self, report: MovementReport) -> None:
         player = report.player
@@ -414,15 +461,14 @@ class Duel:
         )
 
 
-def releases_use(action: DuelAction) -> bool:
-    return not action.block if action.use_released is None else action.use_released
-
-
 def validate_action(action: DuelAction) -> None:
     if not isinstance(action.attack_presses, int) or action.attack_presses < 0:
         raise ValueError("attack presses must be a nonnegative integer")
     if action.weapon is not None and not isinstance(action.weapon, Weapon):
         raise ValueError("weapon must be a supported Weapon")
+    if action.right_click is not None and (not isinstance(action.right_click, RightClick)
+                                           or action.block or action.use_released is not None):
+        raise ValueError("use RightClick input or the legacy block/release controls")
     if action.yaw is not None and not math.isfinite(action.yaw):
         raise ValueError("yaw must be finite")
     if action.pitch is not None and not -90 <= action.pitch <= 90:
@@ -434,6 +480,7 @@ def apply_server_movement(
 ) -> Tuple[ServerState, ServerState]:
     """Apply one trusted vanilla-style report for ordinary flat Survival play."""
     sprint = state.sprinting if report.sprint_change is None else report.sprint_change
+    sneak = state.sneaking if report.sneak_change is None else report.sneak_change
     # onUpdateEntity runs at the old pose and refreshes equipment attributes.
     travel = step_movement(
         ClientMovement(state.feet, state.velocity, state.on_ground, sprint_ticks=int(sprint)),
@@ -466,7 +513,7 @@ def apply_server_movement(
         yaw=report.yaw, pitch=report.pitch, sprinting=sprint, fall_distance=fall_distance,
         damage=damage, attack_attribute=attack_damage(state.weapon), head_yaw=state.yaw,
         airborne_dirty=state.airborne_dirty or jumped or pushed,
-        active_use_weapon=active_use, visible_weapon=state.weapon,
+        active_use_weapon=active_use, visible_weapon=state.weapon, sneaking=sneak,
     )
     return state, replace(neighbor, velocity=other_velocity,
                           airborne_dirty=neighbor.airborne_dirty or other_velocity != neighbor.velocity)

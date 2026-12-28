@@ -44,6 +44,7 @@ class RemoteFlags:
     sprinting: bool
     blocking: bool
     weapon: Weapon
+    sneaking: bool = False
 
 
 @dataclass(frozen=True)
@@ -64,7 +65,8 @@ class PlayerTracker:
 
     @staticmethod
     def flags_at(state: ServerState) -> RemoteFlags:
-        return RemoteFlags(state.sprinting, state.damage.blocking, state.visible_weapon or state.weapon)
+        return RemoteFlags(state.sprinting, state.damage.blocking, state.visible_weapon or state.weapon,
+                           state.sneaking)
 
     def tick(self, state: ServerState) -> tuple:
         age = self.age
@@ -114,6 +116,7 @@ class RemotePlayer:
             angle_from_wire(angle_wire(state.pitch)), state.on_ground, flags.sprinting,
             flags.weapon, flags.blocking, state.damage.hurt_time,
             angle_from_wire(angle_wire(state.yaw if state.head_yaw is None else state.head_yaw)),
+            armor=state.armor, sneaking=flags.sneaking,
         )
         self._target = self.view.feet, self.view.yaw, self.view.pitch
         self._remaining = 0
@@ -134,7 +137,8 @@ class RemotePlayer:
 
     def apply_flags(self, packet: RemoteFlags) -> None:
         self._blocking = packet.blocking
-        self.view = replace(self.view, sprinting=packet.sprinting, weapon=packet.weapon)
+        self.view = replace(self.view, sprinting=packet.sprinting, weapon=packet.weapon,
+                            sneaking=packet.sneaking)
 
     def apply_head(self, packet: RemoteHead) -> None:
         self.view = replace(self.view, head_yaw=angle_from_wire(packet.yaw))

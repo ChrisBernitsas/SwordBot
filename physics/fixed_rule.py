@@ -10,7 +10,7 @@ from physics.targeting import ClientTarget, ClientView, PickKind, pick_player
 
 def has_pick(observation, yaw, pitch, *, floor_height=4):
     target = ClientTarget(1, player_bounds(observation.opponent.feet))
-    view = ClientView(observation.own.movement.position, yaw, pitch)
+    view = ClientView(observation.own.movement.position, yaw, pitch, observation.own.movement.eye_height)
     return pick_player(view, target, floor_height=floor_height).kind is PickKind.ENTITY
 
 

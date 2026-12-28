@@ -37,6 +37,15 @@ The bounded `Trial` plans in `diagnostics/experiments.py` specify pose, cache, i
 | Isolated hits and sword block | Reset to the positions above between hits. A punches B once while standing still. Reset, then A sprints toward B and punches once before contact. Reset, then A uses an unenchanted iron sword while B holds right-click with a sword for one second before the hit. Release right-click after impact. Repeat the iron-sword hit with B's sword out and right-click released. |
 | Closely spaced and opposed attacks | From the reset positions, A double-clicks with empty hands, releases attack, then waits a second and clicks again if still in reach. Reset, then A punches, immediately switches to an iron sword and clicks again. Repeat a few times if needed to capture both early and late follow-ups. Finally, with a human on each client and empty hands, count down and both click once. Try up to five times, repositioning and waiting for resistance to expire each time. Only attempts in the same server tick count as simultaneous evidence. |
 
+## Bedwars block-hit control
+
+Use the localhost setup and current lab recorder on both 1.8.9 clients. This single trial measures whether left clicks are drained while blocking or on the release tick, and whether attacking from idle can dispatch C02 before C08.
+
+1. Give A an unenchanted iron sword, leave B idle and unarmored, and use the two-block marks above. Both recorders should be on. Keep A focused and aim at B's chest.
+2. Hold right-click for about one second. While still holding it, tap left-click once. Then release right-click and tap left-click as close to the release as possible. Record which attempt appeared to hit.
+3. Reset both positions from the console, heal B with `effect <B> 6 1 3 true`, and wait two seconds. Refocus A and wait for its crosshair to settle. From an unblocked state tap left-click and press and hold right-click nearly together. Release after half a second.
+4. Keep both recordings through up to three repetitions of steps 2–3, restoring positions and health between attempts. Stop both recorders with J and shut down the trace server normally. Preserve all three raw logs. Group by recorded tick boundaries and report attack/use edges, C0A, C02, C08, C07 and the authoritative damage result for each attempt.
+
 Heal between windows if needed, and keep healing and teleporting outside comparison windows. If you only have one human operator, complete the other windows and leave the opposed-input trial pending.
 
 ## Replay and interpretation

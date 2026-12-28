@@ -1,5 +1,7 @@
 # Minecraft 1.8.9 physics
 
+The [flat-ground Bedwars action notes](../BEDWARS-ACTIONS.md) describe sneak, right-button and sword-use timing, optional attack bursts, damage mitigation, unenchanted loadouts and the validation boundary.
+
 ## Melee knockback
 
 `melee_knockback` takes the attacker and target positions, the target’s pre-hit velocity, and the attacker’s yaw and sprint state. It returns the target velocity at the point the server constructs the velocity packet. Positions are in blocks, velocity in blocks per tick, and yaw in degrees. Use `encode_velocity_packet` for the signed wire components and `decode_velocity_packet` for the velocity a client receives.

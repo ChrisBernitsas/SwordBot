@@ -14,19 +14,30 @@ import net.minecraft.client.multiplayer.PlayerControllerMP;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.network.NetHandlerPlayClient;
 import net.minecraft.client.renderer.EntityRenderer;
+import net.minecraft.client.settings.GameSettings;
+import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityTrackerEntry;
+import net.minecraft.entity.EnumCreatureAttribute;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.enchantment.Enchantment;
+import net.minecraft.enchantment.EnchantmentHelper;
 import net.minecraft.network.play.server.S14PacketEntity;
 import net.minecraft.network.play.server.S18PacketEntityTeleport;
 import net.minecraft.init.Bootstrap;
+import net.minecraft.init.Items;
 import net.minecraft.item.Item;
+import net.minecraft.item.ItemArmor.ArmorMaterial;
+import net.minecraft.item.ItemStack;
 import net.minecraft.network.Packet;
 import net.minecraft.profiler.Profiler;
 import net.minecraft.scoreboard.Scoreboard;
 import net.minecraft.stats.StatFileWriter;
 import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.BlockPos;
+import net.minecraft.util.DamageSource;
 import net.minecraft.util.MovingObjectPosition;
+import net.minecraft.util.MovementInputFromOptions;
 import net.minecraft.util.Vec3;
 import net.minecraft.world.World;
 import net.minecraft.world.WorldProviderSurface;
@@ -153,6 +164,8 @@ public final class ClientFidelityOracle {
         OneEntityWorld receiver = (OneEntityWorld) unsafe.allocateInstance(OneEntityWorld.class);
         receiver.remote = remote;
         checkTargeting(unsafe, mc, client, controller, connection, receiver, remote);
+        checkBedwarsInputs(mc, client, controller, connection);
+        checkBedwarsDamage(world);
         field(Minecraft.class, "mcThread").set(mc, Thread.currentThread());
         field(NetHandlerPlayClient.class, "clientWorldController").set(connection, receiver);
         remote.setPosition(0, 4, 0);
@@ -259,10 +272,110 @@ public final class ClientFidelityOracle {
         if (picked != entity) throw new AssertionError("Expected entity pick: " + entity);
     }
 
+    private static void checkBedwarsInputs(Minecraft mc, EntityPlayerSP client,
+            PlayerControllerMP controller, ClientConnection connection) throws Exception {
+        GameSettings settings = new GameSettings();
+        MovementInputFromOptions input = new MovementInputFromOptions(settings);
+        client.movementInput = input;
+        KeyBinding.setKeyBindState(settings.keyBindForward.getKeyCode(), true);
+        KeyBinding.setKeyBindState(settings.keyBindLeft.getKeyCode(), true);
+        KeyBinding.setKeyBindState(settings.keyBindSneak.getKeyCode(), true);
+        KeyBinding.setKeyBindState(settings.keyBindJump.getKeyCode(), true);
+        input.updatePlayerMoveState();
+        if (input.moveForward != .3f || input.moveStrafe != .3f || !input.jump
+                || client.getEyeHeight() != 1.62f - .08f) {
+            throw new AssertionError("Mapped sneak axes, jump or eye height changed");
+        }
+        Method walking = EntityPlayerSP.class.getDeclaredMethod("onUpdateWalkingPlayer");
+        walking.setAccessible(true);
+        connection.packets.clear();
+        walking.invoke(client);
+        checkWire(connection, "C0BPacketEntityAction", "C04PacketPlayerPosition");
+        KeyBinding.setKeyBindState(settings.keyBindSneak.getKeyCode(), false);
+        input.updatePlayerMoveState();
+        if (input.moveForward != 1 || client.getEyeHeight() != 1.62f) {
+            throw new AssertionError("Mapped sneak release did not restore input and eye height");
+        }
+
+        Method use = Minecraft.class.getDeclaredMethod("rightClickMouse");
+        use.setAccessible(true);
+        int slot = client.inventory.currentItem + 1;
+        client.inventory.currentItem = slot;
+        client.inventory.mainInventory[slot] = new ItemStack(Items.iron_sword);
+        mc.objectMouseOver = new MovingObjectPosition(MovingObjectPosition.MovingObjectType.MISS,
+                new Vec3(0, 5, 4), null, BlockPos.ORIGIN);
+        connection.packets.clear();
+        use.invoke(mc);
+        checkWire(connection, "C09PacketHeldItemChange", "C08PacketPlayerBlockPlacement");
+        if (!client.isBlocking() || field(Minecraft.class, "rightClickDelayTimer").getInt(mc) != 4) {
+            throw new AssertionError("Mapped sword use did not set block or use delay");
+        }
+        connection.packets.clear();
+        controller.onStoppedUsingItem(client);
+        checkWire(connection, "C07PacketPlayerDigging");
+        if (client.isUsingItem()) throw new AssertionError("Mapped use release left active item");
+        int[][] points = {{1, 3, 2, 1}, {2, 5, 4, 1}, {2, 6, 5, 2}, {3, 8, 6, 3}};
+        ArmorMaterial[] materials = {ArmorMaterial.LEATHER, ArmorMaterial.CHAIN,
+                ArmorMaterial.IRON, ArmorMaterial.DIAMOND};
+        for (int i = 0; i < materials.length; i++) {
+            for (int slotIndex = 0; slotIndex < 4; slotIndex++) {
+                if (materials[i].getDamageReductionAmount(slotIndex) != points[i][slotIndex]) {
+                    throw new AssertionError("Mapped armor points differ");
+                }
+            }
+        }
+        System.out.println("bedwars: sneak axes, eye height and packet, sword use/release and cooldown, armor slot points");
+    }
+
     private static void checkWire(ClientConnection connection, String... expected) {
         List<String> names = new ArrayList<>();
         for (String row : connection.packets) names.add(row.substring(0, row.indexOf(':')));
         if (!names.equals(java.util.Arrays.asList(expected))) throw new AssertionError(names);
+    }
+
+    private static void checkBedwarsDamage(FlatWorld world) throws Exception {
+        EntityPlayer defender = new EntityPlayer(world, profile(3)) {
+            @Override public boolean isSpectator() { return false; }
+            @Override public boolean isOnLadder() { return false; }
+        };
+        EntityPlayer attacker = new EntityPlayer(world, profile(4)) {
+            @Override public boolean isSpectator() { return false; }
+        };
+        DamageSource melee = DamageSource.causePlayerDamage(attacker);
+        Method damage = EntityPlayer.class.getDeclaredMethod("damageEntity", DamageSource.class, float.class);
+        damage.setAccessible(true);
+        defender.inventory.armorInventory[3] = new ItemStack(Items.leather_helmet);
+        defender.inventory.armorInventory[2] = new ItemStack(Items.leather_chestplate);
+        defender.inventory.armorInventory[1] = new ItemStack(Items.iron_leggings);
+        defender.inventory.armorInventory[0] = new ItemStack(Items.iron_boots);
+        ItemStack sword = new ItemStack(Items.iron_sword);
+        defender.inventory.mainInventory[0] = sword;
+        for (boolean blocking : new boolean[]{false, true}) {
+            if (blocking) defender.setItemInUse(sword, sword.getMaxItemUseDuration());
+            defender.setHealth(20);
+            damage.invoke(defender, melee, 7f);
+            float expected = 20 - (blocking ? 4 : 7) * 14 / 25f;
+            if (Math.abs(defender.getHealth() - expected) > 1e-6) {
+                throw new AssertionError("Mapped armor and block mitigation " + defender.getHealth());
+            }
+        }
+
+        // Establish the enchantment helpers independently of the simulator.
+        ItemStack enchanted = new ItemStack(Items.iron_sword);
+        enchanted.addEnchantment(Enchantment.sharpness, 1);
+        enchanted.addEnchantment(Enchantment.knockback, 2);
+        attacker.inventory.mainInventory[0] = enchanted;
+        if (EnchantmentHelper.getModifierForCreature(enchanted, EnumCreatureAttribute.UNDEFINED) != 1.25f
+                || EnchantmentHelper.getKnockbackModifier(attacker) != 2) {
+            throw new AssertionError("Mapped Sharpness or Knockback level differs");
+        }
+        int[] epf = {1, 2, 3, 5};
+        for (int level = 1; level <= 4; level++) {
+            if (Enchantment.protection.calcModifierDamage(level, melee) != epf[level - 1]) {
+                throw new AssertionError("Mapped Protection EPF differs");
+            }
+        }
+        System.out.println("bedwars damage: mixed armor/block, Sharpness I, Knockback II and raw Protection EPF");
     }
 
     private static Field field(Class<?> owner, String name) throws Exception {

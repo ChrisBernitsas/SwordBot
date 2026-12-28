@@ -31,10 +31,10 @@ EXTRA_IDLE = (0.,) * 8
 
 
 class FeedForward(nn.Module):
-    def __init__(self, heads, *, temperatures=None):
+    def __init__(self, heads, *, temperatures=None, input_features=SIZE):
         super().__init__()
         self.heads = heads
-        self.encoder = nn.Sequential(nn.Linear(SIZE, 72), nn.Tanh(), nn.Linear(72, 64), nn.Tanh())
+        self.encoder = nn.Sequential(nn.Linear(input_features, 72), nn.Tanh(), nn.Linear(72, 64), nn.Tanh())
         self.logits = nn.Linear(64, sum(heads))
         self.value = nn.Linear(64, 1)
         scales = None

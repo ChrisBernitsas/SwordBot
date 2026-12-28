@@ -16,4 +16,8 @@ Treat client-visible observations as partial and time-dependent. Skills should h
 4. Develop curriculum and population-based self-play with historical policies and specialists. Randomize latency independently for each side and retain controlled mirrored evaluations.
 5. Transfer validated combat components to Bedwars Bot at stable interfaces. Expand the mechanic and tactical curriculum in stages.
 
+## Flat-ground Bedwars expansion
+
+The [first action and equipment stage](BEDWARS-ACTIONS.md) adds sneak, right-button press/hold/release, opt-in attack counts, unenchanted loadouts and independent starting HP. The next validation window focuses on live release-and-click timing. Stock targeting and the full-diamond V3/V4 baseline stay available for regression. Then validate enchantments against the mapped runtime and targeted localhost controls before enabling them in training. Later equipment and terrain stages can extend the same controls and client-visible observations as more right-click actions become meaningful.
+
 The existing scripted control path remains singleplayer and localhost only. Automated experiments run on controlled infrastructure.

@@ -11,7 +11,7 @@ from physics._math import Vec3, float32
 from physics.damage import Weapon
 from physics.duel import (
     AttackIntent, ClientState, Duel, DuelAction, MovementReport, Observation, OpponentView,
-    TickResult, VelocityUpdate, releases_use, validate_action,
+    TickResult, VelocityUpdate, validate_action,
 )
 from physics.timing import ClientClock, LinkTiming, TICK_NS, TickClock, client_frames
 from physics.tracking import PlayerTracker, RemoteFlags, RemoteHead, RemotePlayer, RemotePose
@@ -29,6 +29,11 @@ class SwordUse:
 
 @dataclass(frozen=True)
 class SprintAction:
+    active: bool
+
+
+@dataclass(frozen=True)
+class SneakAction:
     active: bool
 
 
@@ -79,7 +84,7 @@ class HealthUpdate:
 
 
 Payload = Union[
-    SelectWeapon, SwordUse, SprintAction, ArmSwing, AttackIntent, PlayerMovementPacket,
+    SelectWeapon, SwordUse, SprintAction, SneakAction, ArmSwing, AttackIntent, PlayerMovementPacket,
     HurtUpdate, HealthUpdate, VelocityUpdate, OpponentView, RemotePose, RemoteFlags, RemoteHead, RemoteHurt,
 ]
 
@@ -261,11 +266,11 @@ class DuelScheduler:
         if prior.health <= 0:
             return
         self._sync_weapon(player, prior.weapon, now)
-        click = self.duel._prepare_input(player, action, self.observe(player).opponent,
-                                         mapped_client=self._mapped_client)
+        prepared = self.duel._prepare_input(player, action, self.observe(player).opponent,
+                                            mapped_client=self._mapped_client)
+        click = prepared.attack
         current = self.duel.clients[player]
-        released = releases_use(action) if self._mapped_client else not current.blocking
-        if prior.blocking and released:
+        if prepared.use_released:
             self._sync_weapon(player, current.weapon, now)
             self._send(Packet(player, True, SwordUse(False)), now)
         for index in range(click.swing_calls if self._mapped_client else len(click.attempts)):
@@ -276,12 +281,14 @@ class DuelScheduler:
                 self._send(Packet(player, True, AttackIntent(player, click.attempts[index])), now)
                 if self._mapped_client:
                     self.duel._predict_client_attack(player)
-        if current.blocking and not prior.blocking:
+        for _ in range(prepared.use_starts):
             self._sync_weapon(player, current.weapon, now)
             self._send(Packet(player, True, SwordUse(True)), now)
         report = self.duel._move_client(player, action.movement)
         if report.sprint_change is not None:
             self._send(Packet(player, True, SprintAction(report.sprint_change)), now)
+        if report.sneak_change is not None:
+            self._send(Packet(player, True, SneakAction(report.sneak_change)), now)
         self._send(Packet(player, True, self._reporters[player].packet_for(report)), now)
 
     def _sync_weapon(self, player: int, weapon: Weapon, now: int) -> None:
@@ -326,6 +333,8 @@ class DuelScheduler:
                                                 mapped_client=self._mapped_client)
                 elif isinstance(payload, SprintAction):
                     self.duel._server[player] = replace(state, sprinting=payload.active)
+                elif isinstance(payload, SneakAction):
+                    self.duel._server[player] = replace(state, sneaking=payload.active)
 
         result = self.duel._finish_tick(ordered)
         for player in self._client_order:
@@ -345,7 +354,8 @@ class DuelScheduler:
     def _server_view(self, player: int) -> OpponentView:
         state = self.duel.server[1 - player]
         return OpponentView(state.feet, state.yaw, state.pitch, state.on_ground, state.sprinting,
-                            state.weapon, state.damage.blocking, state.damage.hurt_time)
+                            state.weapon, state.damage.blocking, state.damage.hurt_time,
+                            armor=state.armor, sneaking=state.sneaking)
 
     def _apply_inbound(self, player: int, now: int) -> None:
         inbox = self._client_inboxes[player]

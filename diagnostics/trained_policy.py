@@ -95,8 +95,10 @@ def snapshot(me, motion, health, target):
 
 def reference_observation(a):
     from types import SimpleNamespace as N
+    from physics.movement import ClientMovement
 
-    return N(own=N(movement=N(position=a[0:3], velocity=a[3:6], on_ground=a[10], sprinting=a[11]),
+    return N(own=N(movement=ClientMovement(tuple(a[0:3]), tuple(a[3:6]), bool(a[10]),
+                                           sprint_ticks=int(a[11])),
                    yaw=a[6], pitch=a[7], health=a[8], hurt_time=a[9]),
              opponent=N(feet=a[12:15], yaw=a[15], hurt_time=a[16], on_ground=a[17], sprinting=a[18]))
 

@@ -27,7 +27,7 @@ def bearing(observation):
     own = observation.own
     dx, dy, dz = (b - a for a, b in zip(own.movement.position, observation.opponent.feet))
     distance = hypot(dx, dz)
-    eye = own.movement.position[1] + float32(1.62)
+    eye = own.movement.position[1] + own.movement.eye_height
     target_y = observation.opponent.feet[1]
     aim_y = min(max(eye, target_y + .4), target_y + 1.5)
     error = (degrees(atan2(-dx, dz)) - own.yaw + 180) % 360 - 180
@@ -140,6 +140,7 @@ class Match:
         self.trajectory = []
         self.actions = [Counter() for _ in HEADS]
         self.dealt = self.received = self.reward = 0.
+        self.starting_health = tuple(scheduler.duel.server[i].damage.health for i in (player, 1 - player))
         self.taps = self.requests = self.hits = 0
         self.potential = navigation_value(scheduler.observe(player))
         self.outcome = None
@@ -149,7 +150,7 @@ class Match:
         self.ticks = frame.server.tick
         self.outcome = frame.server.outcome
         own, other = (self.scheduler.duel.server[i].damage.health for i in (self.player, 1 - self.player))
-        dealt, received = 20 - other, 20 - own
+        dealt, received = self.starting_health[1] - other, self.starting_health[0] - own
         reward = reward_delta(dealt - self.dealt, received - self.received, self.outcome, self.player, own)
         if shaping:
             potential = 0 if self.outcome else navigation_value(self.scheduler.observe(self.player))

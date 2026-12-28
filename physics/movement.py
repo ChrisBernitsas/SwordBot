@@ -7,6 +7,9 @@ from typing import Optional, Protocol, Tuple
 from physics._math import Vec3, float32, sin_cos, travel_radians
 from physics.knockback import WireVelocity, decode_velocity_packet
 
+_STANDING_EYE = float32(1.62)
+_SNEAKING_EYE = float32(_STANDING_EYE - float32(0.08))
+
 
 @dataclass(frozen=True)
 class ClientMovement:
@@ -19,6 +22,11 @@ class ClientMovement:
     sprint_ticks: int = 0
     horizontal_collision: bool = False
     air_sprinting: Optional[bool] = None
+    sneaking: bool = False
+
+    @property
+    def eye_height(self) -> float:
+        return _SNEAKING_EYE if self.sneaking else _STANDING_EYE
 
     @property
     def sprinting(self) -> bool:
@@ -33,6 +41,7 @@ class MovementInput:
     right: bool = False
     jump: bool = False
     sprint: bool = False
+    sneak: bool = False
 
 
 @dataclass(frozen=True)
@@ -123,7 +132,7 @@ def step_movement(
     sprint_ticks = max(0, state.sprint_ticks - 1)
     if sprint_override is not None:
         sprint_ticks = 1 if sprint_override else 0
-    elif forward < 1 or state.horizontal_collision or using_item:
+    elif forward < 1 or state.horizontal_collision or using_item or controls.sneak:
         sprint_ticks = 0
     elif controls.sprint and sprint_ticks == 0:
         sprint_ticks = 600
@@ -149,7 +158,9 @@ def step_movement(
         air_sprinting = state.sprinting if state.air_sprinting is None else state.air_sprinting
         speed = float32(air + air * 0.3) if air_sprinting else air
 
-    input_scale = float32(0.2) if using_item else 1.0
+    input_scale = float32(0.3) if controls.sneak else 1.0
+    if using_item:
+        input_scale = float32(input_scale * float32(0.2))
     ax, az = _travel_acceleration(float32(strafe * input_scale * float32(0.98)),
                                   float32(forward * input_scale * float32(0.98)), speed, yaw)
     vx += ax
@@ -161,4 +172,5 @@ def step_movement(
     vz = 0.0 if moved.clipped_z else vz
     return ClientMovement(moved.position,
                           (vx * friction, (vy - 0.08) * float32(0.98), vz * friction),
-                          on_ground, jump_ticks, sprint_ticks, moved.clipped_x or moved.clipped_z)
+                          on_ground, jump_ticks, sprint_ticks, moved.clipped_x or moved.clipped_z,
+                          sneaking=controls.sneak)
