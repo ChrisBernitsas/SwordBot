@@ -22,7 +22,8 @@ def facing(observation, yaw_error, pitch_error):
 class RetreatOpponent:
     """Trade briefly, then sprint out and choose a re-entry from the visible gap."""
 
-    def __init__(self, seed):
+    def __init__(self, seed, *, walk_ticks=0):
+        self.walk_ticks = walk_ticks
         self.rng = Random(seed)
         self.phase = "approach"
         self.age = 0
@@ -58,7 +59,11 @@ class RetreatOpponent:
         yaw, pitch = facing(observation, yaw_error, pitch_error)
         aligned = abs((yaw_error + 180) % 360 - 180) <= 75
         tap = not retreating and has_pick(observation, yaw, pitch)
-        return DuelAction(MovementInput(forward=aligned, sprint=True), yaw, pitch, int(tap))
+        walking = retreating and self.walk_ticks > 0 and self.age <= self.walk_ticks
+        # Vanilla sprint can outlast release of the sprint key. One tick
+        # without forward removes the sprint latch before the walk interval.
+        forward = aligned and not (walking and self.age == 0)
+        return DuelAction(MovementInput(forward=forward, sprint=not walking), yaw, pitch, int(tap))
 
 
 class OpeningOpponent:

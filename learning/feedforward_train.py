@@ -53,10 +53,16 @@ def locked(handle):
 
 
 def launch(root, source, smoke):
-    if not root.parent.is_dir():
-        root.parent.mkdir(parents=True)
     if any(not (source / f"mlp-independent-{seed}" / "selected.pt").is_file() for seed in SEEDS):
         raise SystemExit(f"Missing original MLP checkpoints under {source}")
+    options = ["--source", str(source)]
+    if smoke:
+        options.append("--smoke")
+    launch_worker(root, "learning.feedforward_train", options)
+
+
+def launch_worker(root, module, options):
+    root.parent.mkdir(parents=True, exist_ok=True)
     root.mkdir(exist_ok=True)
     with (root / "run.lock").open("a") as lock:
         if locked(lock):
@@ -67,10 +73,8 @@ def launch(root, source, smoke):
         write_json(root / "status.json", {"state": "starting"})
         try:
             with (root / "console.log").open("a") as console:
-                command = [sys.executable, "-B", "-m", "learning.feedforward_train", "_worker",
-                           "--output", str(root), "--source", str(source), "--lock-fd", str(lock.fileno())]
-                if smoke:
-                    command.append("--smoke")
+                command = [sys.executable, "-B", "-m", module, "_worker",
+                           "--output", str(root), "--lock-fd", str(lock.fileno()), *options]
                 process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=console,
                                            stderr=subprocess.STDOUT, pass_fds=(lock.fileno(),),
                                            start_new_session=True)
@@ -370,13 +374,18 @@ def main():
         work(root, source, args.smoke, args.lock_fd)
     elif args.command == "progress":
         show_progress(root)
-    elif not (root / "run.lock").exists():
+    else:
+        show_status(root, stop=args.command == "stop")
+
+
+def show_status(root, *, stop=False):
+    if not (root / "run.lock").exists():
         print(json.dumps(status(root)))
     else:
         with (root / "run.lock").open("r") as lock:
             active = locked(lock)
             result = dict(status(root), running=active)
-            if args.command == "stop" and active and result["state"] in ("starting", "running"):
+            if stop and active and result["state"] in ("starting", "running"):
                 (root / "stop.request").touch()
                 result["stop_requested"] = True
             if not active and result["state"] in ("starting", "running"):

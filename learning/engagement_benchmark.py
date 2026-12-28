@@ -65,6 +65,12 @@ def frozen_weights(version, weights):
 def rival_for(style, seed):
     if style == "Retreat":
         return RetreatOpponent(seed)
+    if style in ("CatchableRetreat", "HeldoutRetreat"):
+        from random import Random
+
+        timing = Random(seed ^ 0x1386)
+        low, high = (10, 16) if style == "CatchableRetreat" else (6, 9)
+        return RetreatOpponent(seed, walk_ticks=timing.randint(low, high))
     if style in ("OpeningCrit", "Grounded"):
         return OpeningOpponent(seed, jump=style == "OpeningCrit")
     if style == "Fixed":
@@ -83,15 +89,18 @@ def gap_projection(previous, current):
 
 
 class Trial(Match):
-    def __init__(self, job):
+    def __init__(self, job, *, measured=True):
         seed, slot, style, band, distance, yaw, motion, max_rtt = job
         scheduler, seeds, rtt = scenario(seed, bool(slot), max_rtt, TargetingYaw.BODY,
                                          half_separation=tuple(d / 2 for d in distance),
                                          yaw_offset=yaw, approach_motion=MOTION[motion])
         self.opponent = rival_for(style, seeds[1])
         super().__init__(scheduler, slot, getattr(self.opponent, "act", self.opponent), seed)
+        self.measured = measured
         self.spec = dict(style=style, band=band, yaw_envelope=yaw, momentum=motion,
                          rtt_cap=max_rtt, rtt=rtt)
+        if not measured:
+            return
         self.pos = tuple(scheduler.duel.server[i].feet for i in (slot, 1 - slot))
         self.spec["starting_gap"] = gap_projection(self.pos, self.pos)[0]
         self.metrics = Counter()
@@ -106,6 +115,7 @@ class Trial(Match):
         self.phase = None
         self.first_hit = self.first_rival_hit = None
         self.engagement_hits = []
+        self.opening_hits = []
 
     def sample(self, obs, choices):
         _, dy, _, gap, yaw_error, pitch_error = bearing(obs)
@@ -131,6 +141,8 @@ class Trial(Match):
 
     def finish_tick(self, frame, shaping):
         super().finish_tick(frame, shaping)
+        if not self.measured:
+            return
         current = tuple(self.scheduler.duel.server[i].feet for i in (self.player, 1 - self.player))
         gap, us, them = gap_projection(self.pos, current)
         old_gap = gap_projection(self.pos, self.pos)[0]
@@ -171,12 +183,18 @@ class Trial(Match):
                 self.first_hit = hit
             if not own and self.first_rival_hit is None:
                 self.first_rival_hit = hit
+            if self.ticks < self.first_hit["tick"] + 10:
+                self.opening_hits.append(hit)
             if self.window is not None and self.window <= self.ticks < self.window + 10:
                 self.engagement_hits.append(hit)
 
     def result(self):
-        return dict(**super().result(), **self.spec, metrics=self.metrics, first_hit=self.first_hit, first_rival_hit=self.first_rival_hit,
-                    reentry_delays=self.reentry_delays, reentry_aim=self.reentry_aim, reentry_hits=self.engagement_hits)
+        result = dict(**super().result(), **self.spec)
+        if not self.measured:
+            return result
+        return dict(**result, metrics=self.metrics, first_hit=self.first_hit, first_rival_hit=self.first_rival_hit,
+                    reentry_delays=self.reentry_delays, reentry_aim=self.reentry_aim, reentry_hits=self.engagement_hits,
+                    opening_hits=self.opening_hits)
 
 
 def aggregate(rows):
