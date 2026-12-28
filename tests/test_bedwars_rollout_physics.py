@@ -152,6 +152,48 @@ class RolloutMultiprocessingTests(unittest.TestCase):
         final = {j.seed for j in evaluation_jobs(final=True)}
         self.assertTrue(final.isdisjoint(j.seed for jobs in (panel(), head_to_head()) for j in jobs))
 
+    def test_equipment_rehearsal_preserves_matched_health_and_realizes_the_intended_deficit(self):
+        from collections import Counter
+        from dataclasses import replace
+
+        from learning.bedwars_league import COHORTS, training_plan
+        from learning.bedwars_league_equipment import SEEDS, crossplay_jobs, development_panel, equip
+        from learning.bedwars_mixed import evaluation_jobs
+        from learning.bedwars_rollout import DuelMatch
+        from physics.damage import attack_damage
+
+        rng_a, rng_b = Random(SEEDS[0]), Random(SEEDS[0])
+        focused = Counter()
+        for update in range(5):
+            ordinary = training_plan(SEEDS[0], update, self_play=True)
+            equipped = training_plan(SEEDS[0], update, self_play=True, focus_rehearsal=equip)
+            for _ in range(COHORTS):
+                for plain, hard in zip(ordinary(rng_a), equipped(rng_b), strict=True):
+                    if hard.equipment_focus is None:
+                        self.assertEqual(plain, hard)
+                        continue
+                    focused[hard.equipment_focus] += 1
+                    self.assertEqual(plain.stratum, "rehearsal")
+                    self.assertEqual(plain, replace(hard, equipment_focus=None, equipment_override=None))
+                    a, b = DuelMatch(plain), DuelMatch(hard)
+                    self.assertEqual(a.starting_health, b.starting_health)
+                    self.assertEqual(a.rtt, b.rtt)
+                    for regular, targeted in zip(a.scheduler.duel.server, b.scheduler.duel.server, strict=True):
+                        self.assertEqual(regular.feet, targeted.feet)
+                    learner, rival = (b.scheduler.duel.server[p] for p in (hard.side, 1 - hard.side))
+                    delta = rival.damage.armor_points - learner.damage.armor_points
+                    if hard.equipment_focus == "severe":
+                        self.assertGreaterEqual(delta, 7)
+                        self.assertLess(attack_damage(learner.weapon), attack_damage(rival.weapon))
+                    else:
+                        low, high = (1, 3) if hard.equipment_focus == "mild" else (4, 6)
+                        self.assertTrue(low <= delta <= high)
+                        self.assertEqual(learner.weapon, rival.weapon)
+        self.assertEqual(sum(focused.values()), 24)
+        self.assertEqual(set(focused), {"mild", "moderate", "severe"})
+        final = {j.seed for j in evaluation_jobs(final=True)}
+        self.assertTrue(final.isdisjoint(j.seed for jobs in (development_panel(), crossplay_jobs()) for j in jobs))
+
     def test_current_policy_collects_with_the_same_snapshot_on_one_or_two_workers(self):
         from learning.action_study import FeedForward
         from learning.bedwars_mixed import MixedJob

@@ -9,7 +9,8 @@ from random import Random
 from learning.bedwars_space import LOADOUT
 from learning.pilot_env import LoadoutOptions
 from learning.scripted_population import HOLDOUT_STYLES, TRAIN_STYLES
-from physics.equipment import FULL_DIAMOND
+from physics.damage import Weapon
+from physics.equipment import FULL_DIAMOND, Armor
 
 TRAIN_SEED_BASE = 1 << 62
 DEV_SEED_BASE, FINAL_SEED_BASE = 190_000_000, 191_000_000
@@ -43,6 +44,8 @@ class MixedJob:
     potential_scale: float = 0.
     record_behavior: bool = False
     rival_sampled: bool = True
+    equipment_focus: str | None = None
+    equipment_override: tuple[tuple[Armor, Weapon], tuple[Armor, Weapon]] | None = None
 
     def loadouts(self):
         if self.stratum == "anchor":

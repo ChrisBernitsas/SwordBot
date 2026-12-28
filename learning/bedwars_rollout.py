@@ -18,6 +18,7 @@ from learning.pilot import Decision, WIDTH
 from learning.pilot_env import scenario
 from learning.scripted_population import HOLDOUT_STYLES, PILOT_STYLES, TRAIN_STYLES, SparringOpponent
 from physics.duel import TargetingYaw
+from physics.equipment import FULL_DIAMOND
 from physics.scheduler import SprintAction, Stage
 
 MIXED_SCRIPTS = {**TRAIN_STYLES, **HOLDOUT_STYLES, **PILOT_STYLES}
@@ -79,7 +80,8 @@ class DuelMatch(Match):
     def init_mixed(self, job, historical_models, current_rival):
         distance = tuple(d / 2 for d in DISTANCE_BANDS[job.band])
         scheduler, seeds, self.rtt = scenario(job.seed, bool(job.side), 0, TargetingYaw.BODY,
-            half_separation=distance, yaw_offset=job.yaw, loadouts=job.loadouts(), role_rtt_ranges=job.rtt)
+            half_separation=distance, yaw_offset=job.yaw, loadouts=job.loadouts(), role_rtt_ranges=job.rtt,
+            equipment_override=job.equipment_override)
         if job.rival == CURRENT:
             if current_rival is None:
                 raise ValueError("Current-policy matchup requires a frozen opponent snapshot")
@@ -149,6 +151,10 @@ class DuelMatch(Match):
                       starting_health=self.starting_health)
         if self.mixed is not None:
             result.update(stratum=self.mixed.stratum, armor=self.mixed.armor)
+        if self.mixed is not None and self.mixed.equipment_focus is not None:
+            own, other = self.mixed.equipment_override
+            result.update(equipment_focus=self.mixed.equipment_focus,
+                          armor=tuple("diamond" if armor == FULL_DIAMOND else "mixed" for armor, _ in (own, other)))
         if self.behavior is not None:
             result.update(behavior=dict(self.behavior), armor_points=self.armor_points, weapons=self.weapons)
         return result

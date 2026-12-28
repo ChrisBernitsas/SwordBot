@@ -105,7 +105,8 @@ class Match:
 
 def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4), yaw_offset=15,
              approach_motion=((0., 0.), (0., 0.)), yaw_bias=(0., 0.), max_ticks=MAX_TICKS,
-             loadouts=(LoadoutOptions(), LoadoutOptions()), role_rtt_caps=None, role_rtt_ranges=None):
+             loadouts=(LoadoutOptions(), LoadoutOptions()), role_rtt_caps=None, role_rtt_ranges=None,
+             equipment_override=None):
     seeds = Random(seed)
     geometry, transport, clocks = (Random(seeds.getrandbits(64)) for _ in range(3))
     aim_seeds = tuple(seeds.getrandbits(48) for _ in range(2))
@@ -122,6 +123,9 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
         armor, health = rng.choice(loadout.armor), rng.uniform(*loadout.health)
         weapon = rng.choice(loadout.weapon_choices) if loadout.weapon_choices else loadout.weapon
         equipment.append((armor, health, weapon))
+    if equipment_override is not None:
+        equipment = [(armor, original[1], weapon)
+                     for original, (armor, weapon) in zip(equipment, equipment_override, strict=True)]
     # Positive radial motion is toward the other spawn. Positive lateral
     # motion is to the left of that bearing, regardless of initial facing.
     velocity = []

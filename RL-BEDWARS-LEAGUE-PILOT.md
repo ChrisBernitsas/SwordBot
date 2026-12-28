@@ -137,6 +137,8 @@ Use B at the same 25% self-play share as the next bounded comparison baseline. R
 
 All 176 tests passed. The completed run retained 29 models including the common initialization and seven checkpoints for each arm/seed pair. Both archived reference hashes matched after the run.
 
+The [fresh-seed equipment pilot](RL-BEDWARS-LEAGUE-EQUIPMENT.md) followed this experiment with a severity-stratified comparison and an expanded cross-play matrix.
+
 ## Reproduce
 
 ```sh

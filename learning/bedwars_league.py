@@ -33,7 +33,7 @@ TRAIN_POOLS = {"scripted": tuple(TRAIN_STYLES), "replacement": tuple(TRAIN_STYLE
                "historical": HISTORICAL, "rehearsal": REHEARSAL}
 
 
-def training_plan(seed, update, *, self_play):
+def training_plan(seed, update, *, self_play, focus_rehearsal=None):
     # Fractional historical/rehearsal counts balance over each five-update block.
     fifth = ((update + 1) * BOUTS // 5) - (update * BOUTS // 5)
     schedule = (["historical"] * fifth + ["rehearsal"] * fifth + ["replacement"] * (BOUTS // 4)
@@ -42,19 +42,26 @@ def training_plan(seed, update, *, self_play):
     order = Random(seed * 1_000_003 + update)
     order.shuffle(schedule)
     order.shuffle(seats)
-    planned = iter(zip(schedule, seats, strict=True))
+    focus = set()
+    if focus_rehearsal is not None:
+        seen = update * BOUTS // 5
+        count = (seen + fifth) // 2 - seen // 2
+        eligible = [i for i, stratum in enumerate(schedule) if stratum == "rehearsal"]
+        focus = set(Random((seed * 1_000_003 + update) ^ 0x68A4).sample(eligible, count))
+    planned = enumerate(zip(schedule, seats, strict=True))
 
     def jobs(rng):
         batch = []
         for _ in range(COHORT_SIZE):
-            stratum, seat = next(planned)
+            index, (stratum, seat) = next(planned)
             episode_seed = TRAIN_SEED_BASE + rng.randrange(1 << 52)
             opponent = Random(episode_seed ^ 0x29A63F).choice(TRAIN_POOLS[stratum])
             if stratum == "replacement" and self_play:
                 stratum, opponent = "self-play", CURRENT
             elif stratum == "replacement":
                 stratum = "scripted"
-            batch.append(mixed_job(episode_seed, seat, stratum, opponent, record_behavior=True))
+            job = mixed_job(episode_seed, seat, stratum, opponent, record_behavior=True)
+            batch.append(focus_rehearsal(job) if index in focus else job)
         return batch
 
     return jobs
