@@ -10,38 +10,48 @@ from random import Random
 import torch
 
 from learning.action_study import FeedForward, StudyCollector
-from learning.bedwars_space import LOADOUT, History, decode, head_sizes
+from learning.bedwars_mixed import DISTANCE_BANDS, HISTORICAL, MixedJob, reference_paths, transition_reward
+from learning.bedwars_space import LOADOUT, OBSERVATION_SIZE, History, decode, head_sizes
 from learning.curriculum_env import HEADS, Features, Match, controls
 from learning.engagement_benchmark import DISTANCES, MOTION, rival_for
 from learning.pilot import Decision, WIDTH
 from learning.pilot_env import scenario
+from learning.scripted_population import HOLDOUT_STYLES, TRAIN_STYLES, SparringOpponent
 from physics.duel import TargetingYaw
 
 COHORT_SIZE = 6
 SIZES = head_sizes()
 
 
-
 class Historical:
     def __init__(self, model, seed):
         self.model = model
-        self.features = Features()
+        self.expanded = model.heads == SIZES
+        self.features = History() if self.expanded else Features()
         self.older = (0.,) * 7
         self.random = torch.Generator().manual_seed(seed)
 
     @torch.no_grad()
     def act(self, observation):
         values = self.features.encode(observation)
-        logits, _, _ = self.model(torch.tensor((*values, *self.older, 0.)), None)
-        self.older = values[-7:]
+        if not self.expanded:
+            values, self.older = (*values, *self.older, 0.), values[-7:]
+        logits, _, _ = self.model(torch.tensor(values), None)
         choices = tuple(torch.multinomial(h.softmax(-1), 1, generator=self.random).item()
-                        for h in logits.split(HEADS))
+                        for h in logits.split(self.model.heads))
+        if self.expanded:
+            self.features.record(choices)
+            return decode(observation, choices)
         self.features.last_action = choices
         return controls(observation, choices)
 
 
 class DuelMatch(Match):
     def __init__(self, job, historical_models=()):
+        self.mixed = job if isinstance(job, MixedJob) else None
+        if self.mixed is not None:
+            self.init_mixed(job, historical_models)
+            return
         seed, side, style, band, caps, yaw, momentum = job
         distance = DISTANCES["close" if band == "rehearsal" else band][0]
         kwargs = {}
@@ -57,9 +67,33 @@ class DuelMatch(Match):
         super().__init__(scheduler, side, getattr(rival, "act", rival), seed)
         self.band, self.style = band, style
 
+    def init_mixed(self, job, historical_models):
+        distance = tuple(d / 2 for d in DISTANCE_BANDS[job.band])
+        scheduler, seeds, self.rtt = scenario(job.seed, bool(job.side), 0, TargetingYaw.BODY,
+            half_separation=distance, yaw_offset=job.yaw, loadouts=job.loadouts(), role_rtt_ranges=job.rtt)
+        if job.rival in HISTORICAL:
+            opponent = Historical(historical_models[HISTORICAL.index(job.rival)], seeds[1])
+        elif job.rival in TRAIN_STYLES or job.rival in HOLDOUT_STYLES:
+            styles = HOLDOUT_STYLES if job.rival in HOLDOUT_STYLES else TRAIN_STYLES
+            opponent = SparringOpponent(styles[job.rival], seeds[1])
+        else:
+            opponent = rival_for(job.rival, seeds[1])
+        super().__init__(scheduler, job.side, getattr(opponent, "act", opponent), job.seed)
+        self.band, self.style = job.band, job.rival
+        self.initial_total = sum(self.starting_health)
+
+    def step_reward(self, dealt, received, own_health, shaping):
+        if self.mixed is not None:
+            return transition_reward(self.outcome, self.player, self.dealt - self.received, dealt - received,
+                                     self.initial_total, scale=self.mixed.potential_scale)
+        return super().step_reward(dealt, received, own_health, shaping)
+
     def result(self):
-        return dict(**super().result(), band=self.band, style=self.style, rtt=self.rtt,
-                    starting_health=self.starting_health)
+        result = dict(**super().result(), band=self.band, style=self.style, rtt=self.rtt,
+                      starting_health=self.starting_health)
+        if self.mixed is not None:
+            result.update(stratum=self.mixed.stratum, armor=self.mixed.armor)
+        return result
 
 
 class ReferenceCollector(StudyCollector):
@@ -139,6 +173,21 @@ def policy_snapshot(model, temperatures):
     buffer = BytesIO()
     torch.save((model.heads, model.encoder[0].in_features, temperatures, model.state_dict()), buffer)
     return buffer.getvalue()
+
+
+def mixed_reference_snapshots():
+    """Load the two hash-verified opponents in the order used by MixedJob."""
+    from learning.action_study import SIZE
+
+    snapshots = []
+    for path, heads, features in zip(reference_paths(), (HEADS, SIZES), (SIZE, OBSERVATION_SIZE + 8), strict=True):
+        state = torch.load(path, weights_only=True, map_location="cpu")
+        temperatures = state["temperatures"]
+        with torch.random.fork_rng(devices=[]):
+            model = FeedForward(heads, temperatures=temperatures, input_features=features)
+        model.load_state_dict(state["policy"])
+        snapshots.append(policy_snapshot(model, temperatures))
+    return tuple(snapshots)
 
 
 def load_snapshot(snapshot):

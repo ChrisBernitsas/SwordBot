@@ -105,7 +105,7 @@ class Match:
 
 def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4), yaw_offset=15,
              approach_motion=((0., 0.), (0., 0.)), yaw_bias=(0., 0.), max_ticks=MAX_TICKS,
-             loadouts=(LoadoutOptions(), LoadoutOptions()), role_rtt_caps=None):
+             loadouts=(LoadoutOptions(), LoadoutOptions()), role_rtt_caps=None, role_rtt_ranges=None):
     seeds = Random(seed)
     geometry, transport, clocks = (Random(seeds.getrandbits(64)) for _ in range(3))
     aim_seeds = tuple(seeds.getrandbits(48) for _ in range(2))
@@ -139,8 +139,12 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
     caps = (max_rtt_ms, max_rtt_ms) if role_rtt_caps is None else role_rtt_caps
     if len(caps) != 2 or any(type(cap) is not int or cap < 0 for cap in caps):
         raise ValueError("expected two nonnegative role RTT caps in milliseconds")
-    for cap in caps:
-        rtt = transport.randrange(cap * MS_NS + 1)
+    ranges = tuple((0, cap) for cap in caps) if role_rtt_ranges is None else role_rtt_ranges
+    if (len(ranges) != 2 or role_rtt_caps is not None and role_rtt_ranges is not None
+            or any(type(low) is not int or type(high) is not int or not 0 <= low <= high for low, high in ranges)):
+        raise ValueError("expected two ordered nonnegative role RTT ranges in milliseconds")
+    for low, high in ranges:
+        rtt = transport.randrange(low * MS_NS, high * MS_NS + 1)
         outgoing = int(rtt * transport.uniform(.3, .7))
         incoming = rtt - outgoing
         links.append(LinkTiming(outgoing, incoming, min(3 * MS_NS, outgoing), min(3 * MS_NS, incoming)))

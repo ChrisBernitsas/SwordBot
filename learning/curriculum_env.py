@@ -151,11 +151,7 @@ class Match:
         self.outcome = frame.server.outcome
         own, other = (self.scheduler.duel.server[i].damage.health for i in (self.player, 1 - self.player))
         dealt, received = self.starting_health[1] - other, self.starting_health[0] - own
-        reward = reward_delta(dealt - self.dealt, received - self.received, self.outcome, self.player, own)
-        if shaping:
-            potential = 0 if self.outcome else navigation_value(self.scheduler.observe(self.player))
-            reward += potential - self.potential
-            self.potential = potential
+        reward = self.step_reward(dealt, received, own, shaping)
         self.reward += reward
         if self.trajectory:
             self.trajectory[-1].reward += reward
@@ -164,6 +160,14 @@ class Match:
                              and event.stage is Stage.GENERATED and isinstance(event.packet.payload, AttackIntent)
                              for event in frame.packets)
         self.hits += sum(event.intent.attacker == self.player and event.damage.accepted for event in frame.server.attacks)
+
+    def step_reward(self, dealt, received, own_health, shaping):
+        reward = reward_delta(dealt - self.dealt, received - self.received, self.outcome, self.player, own_health)
+        if shaping:
+            potential = 0 if self.outcome else navigation_value(self.scheduler.observe(self.player))
+            reward += potential - self.potential
+            self.potential = potential
+        return reward
 
     def result(self):
         return dict(seed=self.sample_seed, side=self.player, ticks=self.ticks, dealt=self.dealt,
