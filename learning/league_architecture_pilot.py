@@ -2,6 +2,7 @@
 
 import argparse
 from dataclasses import replace
+from hashlib import file_digest
 import json
 from pathlib import Path
 from random import Random
@@ -18,7 +19,7 @@ from learning.bedwars_rollout import Rollouts, load_snapshot, policy_snapshot
 from learning.bedwars_train import FEATURES, LR, SIZES
 from learning.league_actor_lr import evaluation_bank
 from learning.league_architecture import LeagueActor
-from learning.league_coordination import actors, references
+from learning.league_coordination import actors, direct_bank, references
 from learning.league_coordination_probe import probe_bank
 from learning.league_critic import PrivilegedCritic
 from learning.league_critic_probe import initial_league
@@ -29,6 +30,14 @@ SEEDS = (69161, 71437)
 ARMS = {"A": (False, False), "B": (False, True), "C": (True, False), "D": (True, True)}
 START = "Dquarter-55261"
 ACTOR_LR = LR / 4
+REPLICATION_SEEDS = (81263, 85009, 89741)
+REPLICATION_ARCHIVE = {
+    "PriorIndependent": ("A-71437", "8ce9416ddd37a7e359a1e8f5d2f0d6b871a0d9fe0cd8c8c5bb58743201a497f8"),
+    "PriorRecurrentAR": ("D-69161", "570e37f0d00b40b4b2ee4870c3b887061719a879c3e8c83be347c93f2fc77bba"),
+}
+COMPETITIVE_GATE = dict(min_direct_points=2., min_positive_seeds=2, interval_lower_above=0.,
+                        min_novel_rival_points=0., min_vs_initializer_points=0.)
+
 
 
 def initialized(template, temperatures, recurrent, conditional):
@@ -47,6 +56,33 @@ def evaluation_jobs():
     banks = tuple(tuple(replace(j, seed=j.seed + 185_000) for j in group) for group in (script, monitor, direct))
     assert all(j.seed < FINAL_SEED_BASE for group in banks for j in group)
     return banks
+
+
+def replication_jobs():
+    scripts, monitor, _ = evaluation_jobs()
+    # Keep two geometry seeds for every distance, armor and asymmetric latency cell.
+    direct = tuple(replace(j, seed=j.seed + 270_000) for i, j in enumerate(direct_bank()) if (i // 2) % 4 < 2)
+    result = (tuple(replace(j, seed=j.seed + 70_000) for j in scripts),
+              tuple(replace(j, seed=j.seed + 70_000) for j in monitor), direct)
+    assert all(j.seed < FINAL_SEED_BASE for group in result for j in group)
+    return result
+
+
+def replication_references():
+    opponents = references()
+    for name, (label, expected) in REPLICATION_ARCHIVE.items():
+        path = Path("out/league-architecture-pilot-v1") / f"{label}-0100.pt"
+        with path.open("rb") as stream:
+            if file_digest(stream, "sha256").hexdigest() != expected:
+                raise ValueError(f"Archived opponent changed: {path}")
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        temperatures = state["temperatures"]
+        recurrent, conditional = state["architecture"]
+        actor = LeagueActor(SIZES, temperatures=temperatures, input_features=FEATURES,
+                            recurrent=recurrent, conditional=conditional)
+        actor.load_state_dict(state["policy"])
+        opponents[name] = policy_snapshot(actor, temperatures)
+    return opponents
 
 
 def score(pool, stream, snapshot, jobs, label, step, check, *, rival=None, name=None, phase="endpoint", reverse=False):
@@ -71,7 +107,7 @@ def frozen_source():
     return model, temperatures, digest
 
 
-def parity_fixture(pool, template, temperatures, archive, weights, check):
+def parity_fixture(pool, template, temperatures, archive, weights, check, arms=ARMS):
     """Use identical real simulator episodes to validate network initialization and rollout likelihood."""
     def collect(model):
         return pool.collect(policy_snapshot(model, temperatures), Random(1643),
@@ -88,7 +124,7 @@ def parity_fixture(pool, template, temperatures, archive, weights, check):
     rng = torch.Generator().manual_seed(115)
     alternate = torch.stack([torch.randint(s, (len(x),), generator=rng) for s in SIZES], -1)
     errors = {}
-    for name, arch in ARMS.items():
+    for name, arch in arms.items():
         model = initialized(template, temperatures, *arch)
         trials = collect(model)
         if [b.row for b in trials] != [b.row for b in bouts]:
@@ -117,7 +153,9 @@ def run(args):
     torch.use_deterministic_algorithms(True)
     template, temperatures, digest = frozen_source()
     _, archive, weights = initial_league()
-    rivals = references()
+    arms = {name: ARMS[name] for name in ("A", "B")} if args.replicate_ab else ARMS
+    seeds = REPLICATION_SEEDS if args.replicate_ab else SEEDS
+    rivals = replication_references() if args.replicate_ab else references()
 
     def check():
         if monotonic() >= limit - 5:
@@ -126,7 +164,7 @@ def run(args):
     if args.verify_only:
         pool = Rollouts(WORKERS)
         try:
-            print(json.dumps(parity_fixture(pool, template, temperatures, archive, weights, check)), flush=True)
+            print(json.dumps(parity_fixture(pool, template, temperatures, archive, weights, check, arms)), flush=True)
         finally:
             pool.close()
         return
@@ -134,14 +172,15 @@ def run(args):
     critic_state = torch.load(args.probe / "pretrained.pt", weights_only=True, map_location="cpu")
     output = args.output
     output.mkdir(parents=True, exist_ok=False)
-    log(output, "start", initializer=START, sha256=digest, seeds=SEEDS, architectures=ARMS, updates=args.updates,
-        workers=WORKERS, actor_lr=ACTOR_LR, critic_lr=LR, budget_seconds=args.seconds, final_holdout=False)
+    log(output, "start", initializer=START, sha256=digest, seeds=seeds, architectures=arms, updates=args.updates,
+        workers=WORKERS, actor_lr=ACTOR_LR, critic_lr=LR, budget_seconds=args.seconds, final_holdout=False,
+        direct_rivals=list(rivals), competitive_gate=COMPETITIVE_GATE if args.replicate_ab else None)
     anchor = initialized(template, temperatures, False, False).eval().requires_grad_(False)
     frozen = policy_snapshot(anchor, temperatures)
     teacher = load_snapshot(initial_league()[0])
     candidates = []
-    for seed in SEEDS:
-        for name, architecture in ARMS.items():
+    for seed in seeds:
+        for name, architecture in arms.items():
             torch.manual_seed(seed)
             actor = initialized(template, temperatures, *architecture)
             critic = PrivilegedCritic(FEATURES)
@@ -155,7 +194,9 @@ def run(args):
             a.save(output, temperatures, architecture=a.model.architecture, condition=a.name, reward="terminal",
                    privileged_critic=c.critic.state_dict(), critic_optimizer=c.critic_optimizer.state_dict())
 
-    panel, monitor, direct = evaluation_jobs()
+    panel, monitor, direct = replication_jobs() if args.replicate_ab else evaluation_jobs()
+    monitor_direct = tuple(j for i, j in enumerate(direct) if (i // 2) % 4 == (i // 8) % 4)
+
 
     def endpoint(stream, snapshot, label, step):
         score(pool, stream, snapshot, panel, label, step, check)
@@ -166,7 +207,7 @@ def run(args):
     pool = Rollouts(WORKERS)
     matched, complete = 0, False
     try:
-        errors = parity_fixture(pool, template, temperatures, archive, weights, check)
+        errors = parity_fixture(pool, template, temperatures, archive, weights, check, arms)
         log(output, "parity", maximum_joint_errors=errors)
         # Independent frozen actor trajectories preserve the temporal context for drift measurement.
         bank, _ = pool.collect(frozen, Random(727221), jobs_for(727221, 0, weights), None,
@@ -181,16 +222,16 @@ def run(args):
             began = monotonic()
             endpoint(evaluations, frozen, START, 0)
             evaluation_seconds = monotonic() - began
-            reserve = max(135., evaluation_seconds * 8.8 + 25.)
+            reserve = max(135., evaluation_seconds * (len(candidates) + .8) + 25.)
             duration = 0.
             for step in range(1, args.updates + 1):
                 if (output / "STOP").exists() or monotonic() + reserve + duration >= limit:
                     break
                 began = monotonic()
-                for offset in (0, len(ARMS)):
+                for offset in range(0, len(candidates), len(arms)):
                     match = None
-                    for i in range(len(ARMS)):
-                        c = candidates[offset + (i + step - 1) % len(ARMS)]
+                    for i in range(len(arms)):
+                        c = candidates[offset + (i + step - 1) % len(arms)]
                         a = c.arm
                         before = monotonic()
                         bouts, _ = pool.collect(policy_snapshot(a.model, temperatures), a.rng,
@@ -220,11 +261,17 @@ def run(args):
                 if step % 10 == 0:
                     save()
                     log(output, "checkpoint", updates=matched, seconds=round(monotonic() - start, 2))
-                if step == 50 and monotonic() + reserve + 30 < limit:
+                if step == 50 and monotonic() + reserve + (75 if args.replicate_ab else 30) < limit:
                     for c in candidates:
                         a = c.arm
-                        score(pool, evaluations, policy_snapshot(a.model, temperatures), monitor, a.label,
-                              matched, check, phase="monitor")
+                        snap = policy_snapshot(a.model, temperatures)
+                        score(pool, evaluations, snap, monitor, a.label, matched, check, phase="monitor")
+                        if args.replicate_ab:
+                            for name, rival in rivals.items():
+                                score(pool, evaluations, snap, monitor_direct, a.label, matched, check,
+                                      phase="monitor", rival=rival, name=name)
+                                score(pool, evaluations, snap, monitor_direct, a.label, matched, check,
+                                      phase="monitor", rival=rival, name=name, reverse=True)
             save()
             for c in candidates:
                 a = c.arm
@@ -245,11 +292,15 @@ def main():
     parser.add_argument("--probe", required=True, type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--updates", type=int, default=100)
-    parser.add_argument("--seconds", type=int, default=1770)
+    parser.add_argument("--seconds", type=int)
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--replicate-ab", action="store_true", help="Use the three fresh A/B replication seeds")
     args = parser.parse_args()
-    if not 1 <= args.seconds <= 1800 or not 1 <= args.updates <= 100 or not (args.output or args.verify_only):
-        parser.error("Use an output, at most 100 updates and an 1,800-second cap.")
+    if args.seconds is None:
+        args.seconds = 1170 if args.replicate_ab else 1770
+    max_seconds = 1200 if args.replicate_ab else 1800
+    if not 1 <= args.seconds <= max_seconds or not 1 <= args.updates <= 100 or not (args.output or args.verify_only):
+        parser.error(f"Use an output, at most 100 updates and a {max_seconds}-second cap.")
     signal(SIGALRM, expired)
     alarm(args.seconds)
     try:

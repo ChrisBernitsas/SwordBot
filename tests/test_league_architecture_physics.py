@@ -92,6 +92,25 @@ class LeagueArchitectureTests(unittest.TestCase):
         self.assertGreater(actor.memory_out.weight.abs().sum().item(), 0)
         self.assertGreater(actor.prefix_adapters[6].weight.abs().sum().item(), 0)
 
+    def test_replication_panels_are_fresh_mirrored_and_cover_rtt(self):
+        from collections import Counter
+        from dataclasses import replace
+
+        from learning.bedwars_mixed import FINAL_SEED_BASE, RTT_RANGES
+        from learning.league_architecture_pilot import evaluation_jobs, replication_jobs
+
+        original = {job.seed for group in evaluation_jobs() for job in group}
+        script, monitor, direct = replication_jobs()
+        self.assertEqual((len(script), len(monitor), len(direct)), (576, 144, 192))
+        self.assertTrue(set(monitor) < set(script))
+        self.assertTrue(original.isdisjoint(job.seed for job in (*script, *direct)))
+        self.assertTrue({j.seed for j in script}.isdisjoint(j.seed for j in direct))
+        self.assertEqual(Counter(j.rtt for j in direct), {rtt: 48 for rtt in RTT_RANGES})
+        for left, right in zip(direct[::2], direct[1::2], strict=True):
+            self.assertEqual((left.side, right.side), (0, 1))
+            self.assertEqual(replace(left, side=1), right)
+            self.assertLess(right.seed, FINAL_SEED_BASE)
+
     def test_updated_architecture_replays_across_workers(self):
         from learning.bedwars_mixed import mixed_job
         from learning.bedwars_rollout import Rollouts, CURRENT, policy_snapshot
