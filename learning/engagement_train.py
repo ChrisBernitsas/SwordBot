@@ -25,11 +25,11 @@ TOLERANCE = .0625
 OPENERS = ("Grounded", "OpeningCrit")
 
 
-def scenarios(rng, count):
+def scenarios(rng, count, *, close_rehearsal=.5):
     for _ in range(count):
         seed = TRAIN_BASE + rng.randrange(1 << 50)
         band = rng.choices(tuple(DISTANCES), (30, 50, 20))[0]
-        rehearsal = band == "close" and rng.random() < .5
+        rehearsal = band == "close" and rng.random() < close_rehearsal
         if rehearsal:
             yield seed, rng.randrange(2), rng.choice(RETENTION[:2]), band, DISTANCES[band][0], 40, "still", 75
         else:

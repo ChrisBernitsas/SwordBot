@@ -22,8 +22,9 @@ def facing(observation, yaw_error, pitch_error):
 class RetreatOpponent:
     """Trade briefly, then sprint out and choose a re-entry from the visible gap."""
 
-    def __init__(self, seed, *, walk_ticks=0):
+    def __init__(self, seed, *, walk_ticks=0, can_return=True):
         self.walk_ticks = walk_ticks
+        self.can_return = can_return
         self.rng = Random(seed)
         self.phase = "approach"
         self.age = 0
@@ -49,7 +50,7 @@ class RetreatOpponent:
             self.exit_gap = self.rng.uniform(5.6, 7.1)
             self.min_exit = self.rng.randint(13, 20)
             self.max_exit = self.min_exit + self.rng.randint(5, 10)
-        elif self.phase == "retreat" and (self.age >= self.max_exit or (
+        elif self.phase == "retreat" and self.can_return and (self.age >= self.max_exit or (
                 self.age >= self.min_exit and gap >= self.exit_gap and not closing)):
             self.enter("reentry")
         retreating = self.phase == "retreat"
