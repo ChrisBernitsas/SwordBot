@@ -51,7 +51,7 @@ The final evaluation holds out Counterstep and the three novel scripted composit
 
 Report wins, timeouts, HP margin, first engagement, and sustained retreat closure separately by range, armor pair and latency. Also track realized block time, forward input, valid attacks and combo interruptions. Keep the final seed bank out of model selection and teacher filtering. Use anchored greedy and sampled noninferiority to V3 plus approach improvement on new combinations before any promotion.
 
-For a later authorized learning comparison:
+The [bounded matched reward study](RL-BEDWARS-REWARD-STUDY.md) completed the reward comparison and proposes the first league pilot. The staged retention plan remains:
 
 1. Compare terminal-only against terminal plus the small potential on matched short budgets and fresh training seeds. Evaluate V3 and the specialist separately at initialization. Use sampled retention, timeout-by-armor and approach metrics early, before the scale where the archived run collapsed.
 2. If retention still drifts, try a low-weight, decaying KL loss on **successful context-specific teacher decisions** from a separate training/rehearsal bank. Use V3 in close trades and the specialist on approach and critical-pressure prefixes. Filter for successful engagements and exclude stalled, blind-spam or unproductive blocking windows. The teacher sees the same client state and input history as the student. Outcomes may select training examples and are never included in policy observations.

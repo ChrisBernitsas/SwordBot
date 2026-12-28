@@ -46,10 +46,13 @@ class RolloutMultiprocessingTests(unittest.TestCase):
                     # The same persistent workers must load the next snapshot.
                     changed = policy_snapshot(policy, (1.,) * len(SIZES))
                     next_episodes, _ = rollouts.collect(changed, rng, jobs_for, 50, lambda: None)
+                    fixed, _ = rollouts.collect(snapshot, rng, jobs_for, None, lambda: None, cohorts=2)
+                    self.assertEqual(len(fixed), 4)
+                    evaluated = list(rollouts.evaluate(snapshot, list(jobs_for(Random(841))), True, lambda: None))
                 finally:
                     rollouts.close()
                 expected_rng = Random(94)
-                for _ in range((len(episodes) + len(next_episodes)) // 2):
+                for _ in range((len(episodes) + len(next_episodes) + len(fixed)) // 2):
                     list(jobs_for(expected_rng))
                 self.assertEqual(rng.getstate(), expected_rng.getstate())
                 self.assertGreater(len(episodes), 2)
@@ -64,11 +67,11 @@ class RolloutMultiprocessingTests(unittest.TestCase):
                 first = load_snapshot(snapshot).requires_grad_(True)
                 optimizer = torch.optim.Adam(first.parameters(), lr=3e-5)
                 optimize(first, optimizer, [e.trajectory for e in episodes])
-                results.append((scored(episodes), scored(next_episodes),
+                results.append((scored(episodes), scored(next_episodes), scored(fixed), evaluated,
                                 tuple(first.state_dict().values())))
             for result in results[1:]:
-                self.assertEqual(result[:2], results[0][:2])
-                for a, b in zip(result[2], results[0][2], strict=True):
+                self.assertEqual(result[:-1], results[0][:-1])
+                for a, b in zip(result[-1], results[0][-1], strict=True):
                     self.assertTrue(torch.equal(a, b))
 
     def test_per_duel_sampling_is_independent_of_other_matches(self):
@@ -91,6 +94,33 @@ class RolloutMultiprocessingTests(unittest.TestCase):
             self.assertEqual(a.result(), b.result())
             self.assertEqual(a.actions, b.actions)
             self.assertEqual([d.choices for d in a.trajectory], [d.choices for d in b.trajectory])
+
+    def test_mixed_timeout_removes_accumulated_damage_potential(self):
+        from unittest.mock import patch
+
+        from learning.bedwars_mixed import MixedJob, POTENTIAL_SCALE
+        from learning.bedwars_rollout import DuelMatch
+        from learning.pilot_env import scenario
+        from physics.duel import DuelAction, EndReason
+
+        def short_scenario(*args, **kwargs):
+            return scenario(*args, **dict(kwargs, half_separation=(1.1, 1.1), max_ticks=6))
+
+        job = MixedJob(51, 0, "Max", "anchor", "close", ("diamond", "diamond"),
+                       ((0, 0), (0, 0)), yaw=0, potential_scale=POTENTIAL_SCALE)
+        with patch("learning.bedwars_rollout.scenario", short_scenario):
+            match = DuelMatch(job)
+        partial_returns = []
+        while match.outcome is None:
+            frame = match.scheduler.step(lambda player, tick: DuelAction(
+                attack_presses=int(player == 0 and tick == 1)))
+            match.finish_tick(frame, shaping=True)
+            partial_returns.append(match.reward)
+        self.assertEqual(match.outcome.reason, EndReason.TIMEOUT)
+        self.assertGreater(match.dealt, 0)
+        self.assertEqual(match.received, 0)
+        self.assertAlmostEqual(max(partial_returns), POTENTIAL_SCALE * match.dealt / match.initial_total)
+        self.assertAlmostEqual(match.reward, -1.)
 
     def test_benchmark_recommendation_requires_parity_and_two_confirmed_speedups(self):
         from learning.rollout_benchmark import recommendation

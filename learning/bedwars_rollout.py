@@ -134,7 +134,7 @@ def collect_legacy(policy, sampler, rng, jobs_for, target, check, historical_mod
     return bouts, dict(collector.profile)
 
 
-class SeededCollector(ExpandedCollector):
+class SeededSampling:
     """The job seed drives the learner independently of other duels in its batch."""
 
     def make_match(self, job):
@@ -143,6 +143,8 @@ class SeededCollector(ExpandedCollector):
         return match
 
     def decide(self, heads, observations, hidden, updated, active):
+        if not self.sampled:
+            return super().decide(heads, observations, hidden, updated, active)
         logs = [head.log_softmax(-1) for head in heads]
         uniforms = torch.tensor([[match.action_rng.random() for match, _ in active] for _ in heads],
                                 dtype=torch.float64)
@@ -151,6 +153,14 @@ class SeededCollector(ExpandedCollector):
                  for log, u in zip(logs, uniforms)]
         terms = sum(log.gather(1, index) for log, index in zip(logs, picks)).flatten()
         return torch.cat(picks, dim=1).tolist(), terms.tolist(), [None] * len(active)
+
+
+class SeededCollector(SeededSampling, ExpandedCollector):
+    pass
+
+
+class SeededReferenceCollector(SeededSampling, ReferenceCollector):
+    pass
 
 
 @dataclass
@@ -204,10 +214,13 @@ class CohortRunner:
         self.historical = tuple(map(load_snapshot, historical))
         self.snapshot = self.policy = None
 
-    def collect(self, snapshot, jobs, check):
+    def set_policy(self, snapshot):
         if snapshot != self.snapshot:
             self.policy = load_snapshot(snapshot)
             self.snapshot = snapshot
+
+    def collect(self, snapshot, jobs, check):
+        self.set_policy(snapshot)
         collector = SeededCollector(self.policy, None, check, False, training=True, sampled=True,
                                     historical_models=self.historical)
         episodes = []
@@ -217,6 +230,14 @@ class CohortRunner:
             path = [(d.features, d.choices, d.log_prob, d.value, d.reward) for d in match.trajectory]
             episodes.append(Episode(match.result(), match.actions, path))
         return episodes, dict(collector.profile)
+
+
+    def evaluate(self, snapshot, jobs, sampled, check):
+        self.set_policy(snapshot)
+        collector_type = SeededCollector if self.policy.heads == SIZES else SeededReferenceCollector
+        collector = collector_type(self.policy, None, check, False, sampled=sampled,
+                                   historical_models=self.historical)
+        return [match.result() for match in collector.collect(jobs)]
 
 
 def _worker_init(historical):
@@ -232,6 +253,10 @@ def _no_check():
 
 def _collect_on_worker(snapshot, jobs):
     return _worker_runner.collect(snapshot, jobs, _no_check)
+
+
+def _evaluate_on_worker(snapshot, jobs, sampled):
+    return _worker_runner.evaluate(snapshot, jobs, sampled, _no_check)
 
 
 def _result(future, check):
@@ -260,21 +285,34 @@ class Rollouts:
         if self.pool is not None:
             self.pool.shutdown(wait=True, cancel_futures=True)
 
-    def collect(self, snapshot, scenario_rng, jobs_for, target, check):
-        if target < 1:
-            raise ValueError("rollout target must be positive")
+    def evaluate(self, snapshot, jobs, sampled, check):
+        for start in range(0, len(jobs), self.workers * COHORT_SIZE):
+            cohorts = [jobs[i:i + COHORT_SIZE] for i in range(
+                start, min(len(jobs), start + self.workers * COHORT_SIZE), COHORT_SIZE)]
+            check()
+            if self.pool is None:
+                yield from self.local.evaluate(snapshot, cohorts[0], sampled, check)
+            else:
+                futures = [self.pool.submit(_evaluate_on_worker, snapshot, cohort, sampled) for cohort in cohorts]
+                for future in futures:
+                    yield from _result(future, check)
+
+    def collect(self, snapshot, scenario_rng, jobs_for, target, check, *, cohorts=None):
+        if (cohorts is None) == (target is None) or (cohorts if cohorts is not None else target) < 1:
+            raise ValueError("specify a positive tick target or cohort count")
         planner = Random()
         planner.setstate(scenario_rng.getstate())
         pending, episodes, profile = deque(), [], defaultdict(float)
-        ticks = 0
+        ticks, completed = 0, 0
         try:
-            while ticks < target:
+            while (completed < cohorts if cohorts is not None else ticks < target):
                 check()
                 if self.pool is None:
                     batch, stats = self.local.collect(snapshot, tuple(jobs_for(planner)), check)
                     state = planner.getstate()
                 else:
-                    while len(pending) < self.workers:
+                    capacity = self.workers if cohorts is None else min(self.workers, cohorts - completed)
+                    while len(pending) < capacity:
                         jobs = tuple(jobs_for(planner))
                         pending.append((self.pool.submit(_collect_on_worker, snapshot, jobs), planner.getstate()))
                     future, state = pending[0]
@@ -283,6 +321,7 @@ class Rollouts:
                 if not batch or not any(episode.ticks for episode in batch):
                     raise ValueError("expected complete duels in a rollout cohort")
                 episodes.extend(batch)
+                completed += 1
                 ticks += sum(episode.ticks for episode in batch)
                 for key, value in stats.items():
                     profile[key] += value
