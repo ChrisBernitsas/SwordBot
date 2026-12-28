@@ -83,6 +83,7 @@ class ClientState:
     armor: Optional[Armor] = None
     reported_sneaking: bool = False
     right_click_delay: int = 0
+    use_stack_replaced: bool = False
 
 
 @dataclass(frozen=True)
@@ -333,7 +334,7 @@ class Duel:
         yaw = client.yaw if action.yaw is None else action.yaw
         pitch = client.pitch if action.pitch is None else action.pitch
         weapon = client.weapon if action.weapon is None else action.weapon
-        continuing_use = client.blocking and weapon is client.weapon
+        continuing_use = client.blocking and weapon is client.weapon and not client.use_stack_replaced
         delay = client.right_click_delay - 1 if client.right_click_delay else 0
         active_at_dispatch = client.blocking if mapped_client or action.right_click is not None else continuing_use
         if action.right_click is not None:
@@ -364,7 +365,7 @@ class Duel:
         )
         self._clients[player] = replace(client, yaw=yaw, pitch=pitch, weapon=weapon, blocking=blocking,
                                         hurt_time=max(0, client.hurt_time - 1), miss_counter=click.miss_counter,
-                                        right_click_delay=delay)
+                                        right_click_delay=delay, use_stack_replaced=False)
         return PreparedInput(click, starts, released)
 
     def _predict_client_attack(self, player: int) -> None:

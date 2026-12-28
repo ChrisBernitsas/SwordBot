@@ -39,6 +39,8 @@ The bounded `Trial` plans in `diagnostics/experiments.py` specify pose, cache, i
 
 ## Bedwars block-hit control
 
+See [the completed control](BLOCK-HIT-RESULTS.md) for the preserved logs and results.
+
 Use the localhost setup and current lab recorder on both 1.8.9 clients. This single trial measures whether left clicks are drained while blocking or on the release tick, and whether attacking from idle can dispatch C02 before C08.
 
 1. Give A an unenchanted iron sword, leave B idle and unarmored, and use the two-block marks above. Both recorders should be on. Keep A focused and aim at B's chest.

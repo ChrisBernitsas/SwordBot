@@ -9,7 +9,10 @@ from physics.duel import AttackIntent, Duel, DuelAction, TargetingYaw
 from physics.equipment import Armor, ArmorMaterial, BEDWARS_ARMOR, FULL_DIAMOND
 from physics.item_use import RightClick
 from physics.movement import FlatGround, MovementInput, step_movement
-from physics.scheduler import ArmSwing, DuelScheduler, PlayerMovementPacket, SneakAction, SprintAction, Stage, SwordUse
+from physics.scheduler import (
+    ArmSwing, DuelScheduler, Packet, PlayerMovementPacket, SelectedStackReplacement, SneakAction, SprintAction,
+    Stage, SwordUse,
+)
 from physics.timing import MS_NS, LinkTiming
 from test_duel_physics import PUNCH, player
 
@@ -23,6 +26,30 @@ def generated(frame, player_id):
 
 
 class BedwarsActionTests(unittest.TestCase):
+    def test_on_air_tap_can_block_without_sending_attack(self):
+        sim = DuelScheduler(Duel(player(0, weapon=IRON), player(4, yaw=180)))
+        frame = sim.step(lambda p, t: replace(PUNCH, right_click=RightClick(1, True)) if p == 0 else DuelAction())
+        self.assertEqual(generated(frame, 0)[:2], [ArmSwing(), SwordUse(True)])
+        self.assertFalse(frame.server.attacks)
+
+    def test_applied_stack_replacement_ends_use_after_click_dispatch_without_release(self):
+        duel = Duel(player(0, weapon=IRON), player(2, yaw=180))
+        sim = DuelScheduler(duel)
+        first = replace(PUNCH, right_click=RightClick(1, True))
+        began = sim.step(lambda p, t: first if p == 0 else DuelAction())
+        sim._send(Packet(0, False, SelectedStackReplacement()), began.time_ns)
+        held = replace(PUNCH, right_click=RightClick(held=True))
+        frame = sim.step(lambda p, t: held if p == 0 else DuelAction())
+        self.assertEqual(generated(frame, 0), [PlayerMovementPacket(True, None, None)])
+        self.assertFalse(duel.clients[0].blocking)
+        self.assertTrue(duel.server[0].damage.blocking)
+        for _ in range(2):
+            frame = sim.step(lambda p, t: DuelAction(right_click=RightClick(held=True)) if p == 0 else DuelAction())
+            self.assertNotIn(SwordUse(True), generated(frame, 0))
+        frame = sim.step(lambda p, t: DuelAction(right_click=RightClick(held=True)) if p == 0 else DuelAction())
+        self.assertEqual(generated(frame, 0)[0], SwordUse(True))
+        self.assertTrue(duel.clients[0].blocking)
+
     def test_attack_then_block_and_release_tick_drain_both_click_queues(self):
         duel = Duel(player(0, weapon=IRON), player(2, yaw=180))
         sim = DuelScheduler(duel)

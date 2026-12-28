@@ -83,9 +83,15 @@ class HealthUpdate:
     health: float
 
 
+@dataclass(frozen=True)
+class SelectedStackReplacement:
+    """An applied inventory update that replaces the actively selected stack."""
+
+
 Payload = Union[
     SelectWeapon, SwordUse, SprintAction, SneakAction, ArmSwing, AttackIntent, PlayerMovementPacket,
-    HurtUpdate, HealthUpdate, VelocityUpdate, OpponentView, RemotePose, RemoteFlags, RemoteHead, RemoteHurt,
+    HurtUpdate, HealthUpdate, SelectedStackReplacement, VelocityUpdate, OpponentView, RemotePose, RemoteFlags,
+    RemoteHead, RemoteHurt,
 ]
 
 
@@ -369,6 +375,11 @@ class DuelScheduler:
                 self.duel._apply_client_hurt(player, payload.ticks)
             elif isinstance(payload, HealthUpdate):
                 self.duel._apply_client_health(player, payload.health)
+            elif isinstance(payload, SelectedStackReplacement):
+                # EntityPlayer.onUpdate notices a different object after click dispatch.
+                state = self.duel.clients[player]
+                if state.blocking:
+                    self.duel._clients[player] = replace(state, use_stack_replaced=True)
             elif isinstance(payload, OpponentView):
                 self._views[player] = payload
             elif isinstance(payload, RemotePose):

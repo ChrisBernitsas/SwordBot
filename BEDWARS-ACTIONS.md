@@ -28,7 +28,7 @@ Pass two independent `LoadoutOptions` to the scenario factory. Each role samples
 | Regression | All 150 Python tests passed with Torch. The standard shell suite also passed, with two Torch-dependent checks skipped there. The archived duel replay metrics are identical to `4610bbf`. The 320 mirrored latency matches retained digest `3819599f`, 154 wins per slot, 12 timeouts and zero mirrored disagreements. One before/after sample ran at 5,707 → 5,127 server ticks/s (about 10% slower), with 25.2 → 25.5 MiB peak RSS. |
 | V3/V4 | The local SHA-256 checks for both baselines and all ten pursuit checkpoint files matched. The Python-to-Java parity check matched 5,696 decisions for each of V3 greedy, V3 sampled, V4 greedy and V4 sampled. |
 
-The first fresh [localhost control](DUEL-VALIDATION.md#bedwars-block-hit-control) targets the outstanding release-and-click timing at a real input boundary. The archived traces did not isolate combined sneak and sword use, or verify mixed armor matches against live clients.
+The fresh [localhost control](BLOCK-HIT-RESULTS.md) verifies release-and-click timing and attack-before-use dispatch. It also records brief local block interruptions whose inventory trigger needs a packet-level capture. Combined sneak and sword use and mixed armor matches still lack dedicated live controls.
 
 ## Enchantment gate
 

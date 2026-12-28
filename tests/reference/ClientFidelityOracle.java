@@ -24,6 +24,7 @@ import net.minecraft.enchantment.Enchantment;
 import net.minecraft.enchantment.EnchantmentHelper;
 import net.minecraft.network.play.server.S14PacketEntity;
 import net.minecraft.network.play.server.S18PacketEntityTeleport;
+import net.minecraft.network.play.server.S2FPacketSetSlot;
 import net.minecraft.init.Bootstrap;
 import net.minecraft.init.Items;
 import net.minecraft.item.Item;
@@ -309,6 +310,17 @@ public final class ClientFidelityOracle {
         checkWire(connection, "C09PacketHeldItemChange", "C08PacketPlayerBlockPlacement");
         if (!client.isBlocking() || field(Minecraft.class, "rightClickDelayTimer").getInt(mc) != 4) {
             throw new AssertionError("Mapped sword use did not set block or use delay");
+        }
+        // Even a same-type correction replaces the selected object without
+        // immediately clearing itemInUse in the network handler.
+        field(Minecraft.class, "mcThread").set(mc, Thread.currentThread());
+        ItemStack active = client.getItemInUse();
+        connection.packets.clear();
+        connection.handleSetSlot(new S2FPacketSetSlot(0, slot + 36, new ItemStack(Items.iron_sword, 1, 1)));
+        checkWire(connection);
+        if (!client.isBlocking() || client.getItemInUse() != active
+                || client.getHeldItem() == active || client.getHeldItem().getItem() != active.getItem()) {
+            throw new AssertionError("Mapped S2F did not replace only the selected stack");
         }
         connection.packets.clear();
         controller.onStoppedUsingItem(client);
