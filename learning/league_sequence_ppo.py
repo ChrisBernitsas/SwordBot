@@ -156,7 +156,7 @@ def frozen_credit_diagnostics(actor, critic, bouts, estimators):
 
 
 def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, verify=True,
-           actor_lambda=GAE, credit_audit=False, agreement_audit=False):
+           actor_lambda=GAE, credit_audit=False, agreement_audit=False, optimizer_audit=None):
     steps = [step for bout in bouts for step in bout.trajectory]
     sequence = Sequences(torch.tensor([d.features for d in steps]), [len(b.trajectory) for b in bouts])
     choices = torch.tensor([d.choices for d in steps])
@@ -224,8 +224,14 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
             critic_optimizer.zero_grad()
             loss.backward()
             value_loss.backward()
-            clip_grad_norm_(actor.parameters(), .5)
-            clip_grad_norm_(critic.parameters(), .5)
+            actor_norm = clip_grad_norm_(actor.parameters(), .5)
+            critic_norm = clip_grad_norm_(critic.parameters(), .5)
+            if optimizer_audit is not None:
+                with torch.no_grad():
+                    outside = (ratio < 1 - CLIP) | (ratio > 1 + CLIP)
+                    active = ((ratio < 1 - CLIP) & (adv < 0)) | ((ratio > 1 + CLIP) & (adv > 0))
+                    optimizer_audit.append((actor_norm.item(), critic_norm.item(), outside.sum().item(),
+                                            active.sum().item(), len(ids)))
             optimizer.step()
             critic_optimizer.step()
             sizes.append(len(ids))
