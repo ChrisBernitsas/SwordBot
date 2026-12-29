@@ -81,7 +81,7 @@ def scheduler_for(fixture, players, seed):
 
 
 def scenarios():
-    for seed in range(32):
+    for seed in range(96):
         rng = Random(seed)
         overlap = seed % 8 == 0
         dist = 0.003 if overlap else rng.uniform(1.6, 3.4)

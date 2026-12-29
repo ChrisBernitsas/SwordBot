@@ -3,11 +3,35 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cmath>
 #include <deque>
 #include <span>
 
 namespace swordbot {
 constexpr std::int64_t second = 1'000'000'000;
+constexpr int legacy_width = 99;
+constexpr int legacy_yaw[]{-180,-72,-24,-8,0,8,24,72,180};
+constexpr int legacy_pitch[]{-72,-24,-8,0,8,24,72};
+
+struct LegacyLane {
+    std::array<double, 3> relative{};
+    std::array<float, 7> recent{}, older{};
+    std::array<float, 3> expanded{};
+    bool valid = false;
+    void record(const std::array<int, 9>& c, int yaw, int pitch) {
+        const auto nearest = [](int count, const auto& bins) {
+            int best = bins[0];
+            for (int v : bins) if (std::abs(v - count) < std::abs(best - count)) best = v;
+            return best;
+        };
+        older = recent;
+        recent = {nearest(yaw, legacy_yaw)/180.f, nearest(pitch, legacy_pitch)/72.f,
+                  float(c[2] == 2 ? -1 : c[2]), float(c[3] == 2 ? -1 : c[3]),
+                  float(c[4]), float(c[5]), float(c[6] != 0)};
+        expanded = {float(c[6] != 0), float(c[7]), c[8]/3.f};
+    }
+};
+
 constexpr int current_width = 117, history_width = 33;
 constexpr int hist_indices[]{0,1,2,3,10,11,20,24,25,26,30,31,40,43,46,49,50,51,34,22,23};
 constexpr int yaw_counts[]{-1200,-900,-600,-433,-300,-180,-120,-72,-48,-24,-8,-4,-2,-1,0,

@@ -14,7 +14,7 @@ from physics.block_hit_validation import compare
 from physics.damage import HitKind, MeleeAttacker, attack_damage, resolve_melee_attempt
 from physics.item_use import ItemUseTick
 from physics.knockback import add_sprint_knockback, encode_velocity_packet, melee_knockback
-from physics.native_event_wave import Command, Damage, Int, Motion, Server, Vec
+from physics.native_event_wave import Command, Damage, Int, Motion, Server, Vec, validate_library
 from physics.targeting import PickKind
 from physics.validate_duel import by_id, damage_state, iter_trace, read_trace, weapon
 
@@ -33,14 +33,14 @@ class Hit(c.Structure):
 
 class Probes:
     def __init__(self, library):
-        lib = self.lib = c.CDLL(str(Path(library).resolve()))
+        lib = self.lib = validate_library(library)
         lib.swordbot_replay_click.argtypes = (Int,) * 5
         lib.swordbot_replay_click.restype = Click
         lib.swordbot_replay_use.argtypes = (Int,) * 6
         lib.swordbot_replay_use.restype = Use
         lib.swordbot_replay_travel.argtypes = c.POINTER(Motion), c.POINTER(Command), c.c_double, c.c_double
         lib.swordbot_replay_travel.restype = None
-        lib.swordbot_replay_melee.argtypes = (c.POINTER(Server), c.POINTER(Server), c.c_double, c.POINTER(Damage),
+        lib.swordbot_replay_melee.argtypes = (c.POINTER(Server), c.POINTER(Server), c.c_double, c.c_int, c.POINTER(Damage),
                                             c.POINTER(Vec), c.POINTER(Hit))
         lib.swordbot_replay_melee.restype = None
 
@@ -59,7 +59,7 @@ class Probes:
         self.lib.swordbot_replay_travel(c.byref(m), c.byref(command), world.height, world.slipperiness)
         return m.movement()
 
-    def melee(self, a, b, attribute):
+    def melee(self, a, b, attribute, *, pvp=True):
         def server(row):
             return Server(Vec(*row["pos"]), Vec(*row["motion"]), row["yaw"], row["pitch"], row["fall"],
                           row["ground"], row["sprinting"], False)
@@ -68,7 +68,7 @@ class Probes:
         d = Damage(b["health"], 20, b["last_damage"], b["resistance"], b["max_resistance"],
                    b["hurt"], b["armor"], b["blocking"])
         vector, hit = Vec(), Hit()
-        self.lib.swordbot_replay_melee(c.byref(source), c.byref(target), attribute, c.byref(d),
+        self.lib.swordbot_replay_melee(c.byref(source), c.byref(target), attribute, pvp, c.byref(d),
                                       c.byref(vector), c.byref(hit))
         return hit, d, tuple(vector)
 
@@ -83,7 +83,7 @@ def damage_windows(rows):
             player = row["player"]
             attributes[player] = attack_damage(weapon(by_id(row)[player]["item"]))
         if kind in ("round_ready", "round_start", "round_end", "round_stop"):
-            phase = kind
+            phase = row
         if kind == "attack_begin":
             if context is not None:
                 raise ValueError("nested attack window")
@@ -112,13 +112,23 @@ def damage_windows(rows):
         raise ValueError("incomplete attack window")
 
 
-def compare_damage(rows, probes):
+def compare_damage(rows, probes, *, managed_pvp=False):
     stats = Counter()
     mismatches = []
+    excluded = []
     for a, b, attribute, incoming, accepted, wire, after, phase, seq in damage_windows(rows):
         attacker = MeleeAttacker(weapon(a["item"]), a["sprinting"], a["fall"], a["ground"], attack_attribute=attribute)
-        py = resolve_melee_attempt(attacker, damage_state(b))
-        hit, native, vector = probes.melee(a, b, attribute)
+        target = damage_state(b)
+        nominal = resolve_melee_attempt(attacker, target)
+        marker = None if phase is None else phase["type"]
+        pvp = not (managed_pvp and marker in ("round_ready", "round_end"))
+        if not pvp:
+            stats["managed_pvp_disabled_attempts"] += 1
+            if nominal.accepted:
+                excluded.append(dict(seq=seq, round=phase["round_id"], phase=marker,
+                                     round_marker_seq=phase["seq"], nominal_hp=nominal.applied_damage))
+        py = nominal if pvp else resolve_melee_attempt(attacker, target, valid_target=False)
+        hit, native, vector = probes.melee(a, b, attribute, pvp=pvp)
         kind = tuple(HitKind)[hit.kind]
         if (kind, hit.incoming, hit.applied, bool(hit.critical), bool(hit.sprint)) != (
                 py.kind, py.incoming_damage, py.applied_damage, py.critical_eligible, py.sprint_bonus):
@@ -139,10 +149,10 @@ def compare_damage(rows, probes):
         stats["sprint_accepted"] += hit.sprint
         if (kind != HitKind.REJECTED) != accepted:
             stats["acceptance_mismatches"] += 1
-            mismatches.append(dict(seq=seq, phase=phase))
+            mismatches.append(dict(seq=seq, phase=marker))
         else:
             stats["acceptance_mismatches"] += 0
-        stats["max_incoming_error_hp"] = max(stats["max_incoming_error_hp"], abs(hit.incoming - incoming))
+        stats["max_incoming_error_hp"] = max(stats["max_incoming_error_hp"], abs(nominal.incoming_damage - incoming))
         stats["max_health_error_hp"] = max(stats["max_health_error_hp"], abs(after["health"] - native.health))
         stats["resistance_mismatches"] += after["resistance"] != native.resistance
         stats["max_retained_motion_error"] = max(stats["max_retained_motion_error"], dist(after["motion"], motion))
@@ -152,7 +162,7 @@ def compare_damage(rows, probes):
             stats["wire_overlap_y_only" if overlap else "wire_vectors"] += 1
             error = abs(wire[1] - vector[1]) if overlap else max(abs(a-b) for a, b in zip(wire, vector, strict=True))
             stats["max_wire_error"] = max(stats["max_wire_error"], error)
-    return dict(stats, acceptance_mismatch_rows=mismatches)
+    return dict(stats, acceptance_mismatch_rows=mismatches, managed_pvp_prevented=excluded)
 
 
 def cadence_capture(folder, probes, server):
@@ -185,14 +195,17 @@ def main():
     parser.add_argument("library", type=Path)
     parser.add_argument("captures", nargs="+", type=Path)
     parser.add_argument("--block-control", type=Path)
+    parser.add_argument("--managed-pvp", action="append", default=[], type=Path,
+                        help="use managed-round markers as the server PvP gate for these captures")
     args = parser.parse_args()
     probes = Probes(args.library)
     for folder in args.captures:
+        managed = folder.resolve() in {p.resolve() for p in args.managed_pvp}
         if (folder / "stimulus.jsonl").exists():
             server = read_trace(folder / "server.jsonl", 1, "shutdown")
-            result = compare_damage(server, probes) | cadence_capture(folder, probes, server)
+            result = compare_damage(server, probes, managed_pvp=managed) | cadence_capture(folder, probes, server)
         else:
-            result = compare_damage(iter_trace(folder / "server.jsonl", 1, "shutdown"), probes)
+            result = compare_damage(iter_trace(folder / "server.jsonl", 1, "shutdown"), probes, managed_pvp=managed)
         print(folder.name, json.dumps(result, sort_keys=True))
     if args.block_control:
         block = args.block_control

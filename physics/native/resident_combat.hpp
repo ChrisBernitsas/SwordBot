@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bit>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -125,6 +127,15 @@ struct OverlapRandom {
         y ^= (y << 7) & 0x9d2c5680u;
         y ^= (y << 15) & 0xefc60000u;
         return y ^ (y >> 18);
+    }
+    std::uint64_t below(std::uint64_t n) {
+        const int bits = std::bit_width(n);
+        std::uint64_t draw;
+        do {
+            draw = bits <= 32 ? next() >> (32 - bits) : next();
+            if (bits > 32) draw |= std::uint64_t(next() >> (64 - bits)) << 32;
+        } while (draw >= n);
+        return draw;
     }
     std::array<double, 2> direction() {
         const auto a = next() >> 5;

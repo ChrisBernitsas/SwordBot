@@ -1,7 +1,7 @@
 """Offline, independently initialized V2 lineages with competence-gated league play."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
@@ -64,8 +64,8 @@ def run_wave(task):
                              training=training, measure=not training, swap_roles=swap) for job in jobs])
 
 
-def hydrate(data):
-    actor = Actor("D", None, spec=SPEC, allow_multi_tap=True)
+def hydrate(data, spec=None):
+    actor = Actor("D", None, spec=SPEC if spec is None else spec, allow_multi_tap=True)
     actor.load_state_dict(torch.load(BytesIO(data), map_location="cpu", weights_only=True))
     return actor.eval()
 
@@ -80,6 +80,23 @@ def collect(pool, state, jobs, *, opponents=None, training=False, sampled=True, 
     if not pool:
         return [bout for task in tasks for bout in run_wave(task)]
     return [bout for wave in pool.map(run_wave, tasks) for bout in wave]
+
+
+def collect_native(library, actor, jobs, *, frozen, opponents, width, sampled=True, profile=None):
+    from learning.native_rollout import play_native
+
+    if width <= 0:
+        raise ValueError("expected a positive native arena width")
+    # Snapshot weights are frozen for the entire cohort. The learner is updated
+    # synchronously once this function returns.
+    names = {job.rival for job in jobs}
+    rivals = {label: actor if data is None else hydrate(data, actor.spec)
+              for label, data in opponents.items() if label in names}
+    return [bout for start in range(0, len(jobs), width)
+            for bout in play_native(library, [
+                Game(job, actor, frozen, other=rivals.get(job.rival), sampled=sampled,
+                     training=True, measure=False) for job in jobs[start:start+width]
+            ], profile=profile)]
 
 
 def foundation(job):
@@ -216,7 +233,9 @@ def parser():
     p.add_argument("--seeds", nargs="+", default=(164113, 168307), type=int)
     p.add_argument("--workers", default=8, type=int)
     p.add_argument("--fights", default=96, type=int, help="completed fights per synchronous PPO cohort")
-    p.add_argument("--width", default=12, type=int, help="active arenas per worker task")
+    p.add_argument("--width", default=12, type=int, help="active arenas per task or native training wave")
+    p.add_argument("--rollout-backend", default="python", choices=("python", "native"))
+    p.add_argument("--native-library", type=Path, help="built event-wave library for native training collection")
     p.add_argument("--attacks", default=3, type=int, choices=(1, 2, 3))
     p.add_argument("--cps", default=30, type=int)
     p.add_argument("--checkpoint-every", default=1_000_000, type=int)
@@ -237,15 +256,25 @@ def main():
             or any(seed < 0 for seed in args.seeds)):
         p.error("require positive bounds, at least 300 ticks, and unique nonnegative seeds")
 
+    if args.rollout_backend == "native":
+        if args.native_library is None or not args.native_library.is_file():
+            p.error("native collection requires a built --native-library")
+        from physics.native_event_wave import validate_library
+        validate_library(args.native_library)
     start = monotonic()
     torch.set_num_threads(1)
     spec = CombatSpec(args.attacks, args.cps, history=10)
     snapshots = references()
+    frozen = ({label: load_snapshot(data) for label, data in snapshots.items()}
+              if args.rollout_backend == "native" else {})
     critic_path = Path("out/critic-probe-independent-v1/pretrained.pt")
     critic_data = critic_path.read_bytes()
     pretrained = torch.load(BytesIO(critic_data), map_location="cpu", weights_only=True)
     args.output.mkdir(parents=True, exist_ok=False)
-    config = dict(vars(args), output=str(args.output), schema=spec.manifest(), gamma=1., gae=.95,
+    config = dict(vars(args), output=str(args.output),
+                  native_library=str(args.native_library.resolve()) if args.native_library else None,
+                  native_library_sha256=sha256(args.native_library.read_bytes()).hexdigest() if args.native_library else None,
+                  schema=spec.manifest(), gamma=1., gae=.95,
                   actor_lr=1e-4, critic_lr=LR, commit=subprocess.check_output(("git", "rev-parse", "HEAD"), text=True).strip(),
                   references={n: sha256(blob).hexdigest() for n, blob in snapshots.items()},
                   critic_sha256=sha256(critic_data).hexdigest(), gates=GATES, stages=STAGES)
@@ -355,8 +384,14 @@ def main():
                 rivals[peer.label] = state_bytes(peer.actor.state_dict())
             rivals.update({label: history[label].read_bytes() for label in labels & history.keys()})
             begin = monotonic()
-            bouts = collect(pool, state_bytes(learner.actor.state_dict()), jobs, opponents=rivals, training=True,
-                            width=args.width)
+            native_profile = {}
+            if args.rollout_backend == "native":
+                native_profile = defaultdict(float)
+                bouts = collect_native(args.native_library, learner.actor, jobs, frozen=frozen, opponents=rivals,
+                                       width=args.width, profile=native_profile)
+            else:
+                bouts = collect(pool, state_bytes(learner.actor.state_dict()), jobs, opponents=rivals,
+                                training=True, width=args.width)
             collection = monotonic()-begin
             steps = sum(b.row["ticks"] for b in bouts)
             if not 0 < steps <= args.ticks - learner.ticks:
@@ -372,7 +407,7 @@ def main():
             learner.train_seconds += collection + ppo
             log("update", learner, rollout_ticks=steps, rollout_fights=n, collection_seconds=collection, ppo_seconds=ppo,
                 rollout_ticks_per_second=steps/(collection+ppo), throughput=learner.ticks/learner.train_seconds,
-                rivals=Counter(b.row["rival"] for b in bouts), result=metrics([b.row for b in bouts]),
+                native_profile=native_profile, rivals=Counter(b.row["rival"] for b in bouts), result=metrics([b.row for b in bouts]),
                 grad_norm=sum(x[0] for x in audit)/len(audit),
                 clip_fraction=sum(x[2] for x in audit)/sum(x[4] for x in audit), **fit)
 

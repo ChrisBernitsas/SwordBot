@@ -86,7 +86,17 @@ def historical_batch(model, group):
     rows = torch.tensor([rival.encode(obs) for rival, obs in group])
     if isinstance(model, LeagueActor):
         uniforms = torch.cat([rival.uniforms() for rival, _ in group]) if group[0][0].sampled else None
-        state, _ = model.encode_sequence(rows)
+        if model.recurrent:
+            template = next((rival.hidden for rival, _ in group if rival.hidden is not None), None)
+            hidden = None if template is None else torch.cat([
+                rival.hidden if rival.hidden is not None else torch.zeros_like(template) for rival, _ in group
+            ], dim=1)
+            state, hidden = model.encode_sequence(rows[:, None], hidden)
+            for (rival, _), memory in zip(group, hidden.split(1, dim=1), strict=True):
+                rival.hidden = memory.contiguous()
+            state = state[:, 0]
+        else:
+            state, _ = model.encode_sequence(rows)
         choices = model.choose(state, uniforms)[0].tolist()
     else:
         heads = model(rows, None)[0].split(model.heads, dim=-1)

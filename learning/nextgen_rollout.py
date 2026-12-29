@@ -4,6 +4,7 @@ from collections import Counter
 from dataclasses import dataclass
 from math import hypot
 from random import Random
+from time import perf_counter
 
 import torch
 from torch import nn
@@ -117,7 +118,8 @@ def opponent_for(name, seed, frozen, sampled):
 class Bout:
     row: dict
     trajectory: list
-    critic_inputs: list
+    critic_inputs: list | torch.Tensor
+    features: torch.Tensor | None = None
 
 
 class Game:
@@ -144,6 +146,7 @@ class Game:
         if other:
             self.players[1-job.side] = DecisionClient(other, other_seed)
         self.rival = None if other else opponent_for(job.rival, other_seed, frozen, sampled)
+        self.historical = None if other or job.rival not in frozen else self.rival.__self__
         self.trajectory, self.extras = [], []
         self.exchange = self.pending_action = None
         self.outcome = None
@@ -161,7 +164,7 @@ class Game:
     def positions(self):
         return tuple(self.scheduler.duel.server[i].feet for i in (self.player, 1-self.player))
 
-    def advance(self):
+    def advance(self, profile=None):
         while self.outcome is None:
             if self.exchange is None:
                 self.exchange = self.scheduler.step_inputs()
@@ -178,7 +181,12 @@ class Game:
             if player in self.players:
                 client = self.players[player]
                 return player, obs, client, client.encode(obs, self.scheduler.feedback(player))
-            self.pending_action = self.rival(obs)
+            if profile is not None and self.historical is not None:
+                begin = perf_counter()
+                self.pending_action = self.rival(obs)
+                profile["historical_inference_s"] += perf_counter() - begin
+            else:
+                self.pending_action = self.rival(obs)
         if self.training and self.trajectory:
             self.trajectory[-1].reward = 1. if self.outcome.winner == self.player else -1.
         return None
@@ -272,9 +280,25 @@ class Game:
                     self.trajectory, self.extras)
 
 
+def sample_actions(actor, inputs, clients, sampled):
+    heads = actor.given(inputs, None)
+    if sampled:
+        draws = torch.tensor([[client.rng.random() for _ in heads] for client in clients], dtype=torch.float64)
+        choices = torch.stack([torch.searchsorted(h.double().softmax(-1).cumsum(-1).contiguous(),
+            draws[:, k:k+1].contiguous()).flatten().clamp_max(h.shape[-1]-1)
+            for k, h in enumerate(heads)], -1)
+    else:
+        choices = torch.stack([h.argmax(-1) for h in heads], -1)
+    return choices, selected_log_probs(heads, choices).sum(-1)
+
+
 @torch.no_grad()
-def play_cohort(games):
-    pending = {i: g.advance() for i, g in enumerate(games)}
+def play_cohort(games, *, profile=None):
+    if profile is not None:
+        begin = perf_counter()
+    pending = {i: g.advance(profile) for i, g in enumerate(games)}
+    if profile is not None:
+        profile["reference_advance_s"] += perf_counter() - begin
     while pending:
         groups = {}
         for i, request in pending.items():
@@ -282,18 +306,17 @@ def play_cohort(games):
                 groups.setdefault(request[2].actor, []).append((i, request))
         pending = {}
         for actor, group in groups.items():
+            if profile is not None:
+                begin = perf_counter()
             inputs = torch.tensor([r[3] for _, r in group], dtype=torch.float32)
-            heads = actor.given(inputs, None)
-            if games[group[0][0]].sampled:
-                draws = torch.tensor([[r[2].rng.random() for _ in heads] for _, r in group], dtype=torch.float64)
-                choices = torch.stack([torch.searchsorted(h.double().softmax(-1).cumsum(-1).contiguous(),
-                    draws[:, k:k+1].contiguous()).flatten().clamp_max(h.shape[-1]-1)
-                    for k, h in enumerate(heads)], -1)
-            else:
-                choices = torch.stack([h.argmax(-1) for h in heads], -1)
-            lp = selected_log_probs(heads, choices).sum(-1)
+            choices, lp = sample_actions(actor, inputs, [r[2] for _, r in group], games[group[0][0]].sampled)
+            if profile is not None:
+                profile["v2_inference_s"] += perf_counter() - begin
+                begin = perf_counter()
             for (i, request), decision, logp in zip(group, choices.tolist(), lp.tolist(), strict=True):
                 p, obs, client, values = request
                 games[i].submit(p, obs, client, values, tuple(decision), logp)
-                pending[i] = games[i].advance()
+                pending[i] = games[i].advance(profile)
+            if profile is not None:
+                profile["reference_advance_s"] += perf_counter() - begin
     return [g.result() for g in games]

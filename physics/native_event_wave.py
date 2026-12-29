@@ -18,7 +18,8 @@ Spatial = c.c_double * 16
 Time = c.c_int64
 Int = c.c_int32
 _SIZE = 2
-_WAVE_ABI = 4
+_WAVE_ABI = 5
+LEGACY_WIDTH = 99
 _WEAPONS = tuple(Weapon)
 _MATERIALS = (None, *ArmorMaterial)
 _TRACKING_MODES = {None: 0, TargetingYaw.HEAD: 1, TargetingYaw.BODY: 2}
@@ -137,10 +138,10 @@ class PolicySpec(c.Structure):
 
 
 class CombatSeed(c.Structure):
-    _fields_ = [("damage", Damage * 2), ("weapon", Int * 2), ("armor", (Int * 4) * 2), ("random", RandomState), ("latency_ms", (c.c_double * 2) * 2)]
+    _fields_ = [("damage", Damage * 2), ("weapon", Int * 2), ("armor", (Int * 4) * 2), ("random", RandomState), ("latency_ms", (c.c_double * 2) * 2), ("jitter", (Time * 2) * 2)]
 
     @classmethod
-    def from_setups(cls, setups, seed, latency_ms):
+    def from_setups(cls, setups, seed, latency_ms, jitter):
         if len(latency_ms) != 2 or any(len(pair) != 2 for pair in latency_ms) or any(
             value is not None and (not isfinite(value) or value < 0) for pair in latency_ms for value in pair
         ):
@@ -152,7 +153,18 @@ class CombatSeed(c.Structure):
                    (Int * 2)(*(_WEAPONS.index(setup.weapon) for setup in setups)), ((Int * 4) * 2)(*slots),
                    RandomState((c.c_uint32 * 624)(*state[:-1]), state[-1]),
                    ((c.c_double * 2) * 2)(*((c.c_double * 2)(*(-1 if x is None else x for x in pair))
-                                           for pair in latency_ms)))
+                                           for pair in latency_ms)), ((Time * 2) * 2)(*((Time * 2)(*pair) for pair in jitter)))
+
+
+class LinkRandom(c.Structure):
+    _fields_ = [("lanes", (RandomState * 3) * 2)]
+
+    @classmethod
+    def from_streams(cls, streams):
+        def state(rng):
+            values = rng.getstate()[1]
+            return RandomState((c.c_uint32 * 624)(*values[:-1]), values[-1])
+        return cls(((RandomState * 3) * 2)(*((RandomState * 3)(*(state(rng) for rng in lane)) for lane in streams)))
 
 
 class Frame(c.Structure):
@@ -190,7 +202,11 @@ class RemoteView(c.Structure):
 
 class Request(c.Structure):
     _fields_ = [("time", Time), ("local", Motion), ("arena", Int), ("player", Int), ("action_index", Int),
-                ("remote", RemoteView), ("own_yaw", c.c_double), ("own_pitch", c.c_double), ("has_previous", Int)]
+                ("remote", RemoteView), ("own_yaw", c.c_double), ("own_pitch", c.c_double), ("has_previous", Int),
+                ("health", c.c_double), ("head", c.c_double),
+                *((name, Int) for name in ("own_weapon", "remote_weapon", "own_hurt", "remote_hurt",
+                                          "blocking", "remote_blocking", "miss", "right_delay",
+                                          "sent_sprint", "sent_sneak", "replaced"))]
 
 
 def initial_state(setups):
@@ -220,10 +236,13 @@ class Fixture:
     swing_delays: tuple = ((), ())  # optional separate S0B delay RNG; shares inbound FIFO
     combat: CombatSeed | None = None
 
+    link_random: LinkRandom | None = None
+
     @classmethod
-    def fight(cls, setups, frames, deadlines, *, seed=0, latency_ms=((None, None), (None, None)), **kwargs):
+    def fight(cls, setups, frames, deadlines, *, seed=0, latency_ms=((None, None), (None, None)),
+              jitter=((0, 0), (0, 0)), **kwargs):
         kwargs.setdefault("targeting", TargetingYaw.HEAD)
-        return cls(initial_state(setups), frames, deadlines, combat=CombatSeed.from_setups(setups, seed, latency_ms), **kwargs)
+        return cls(initial_state(setups), frames, deadlines, combat=CombatSeed.from_setups(setups, seed, latency_ms, jitter), **kwargs)
 
 
 def increasing(times, *, tied=False):
@@ -245,6 +264,7 @@ class WaveInputs:
         states, plans, frames, cmds, deadlines, impulses, delays = [], [], [], [], [], [], []
         tracked, combat_seeds = [], []
         action_count = 0
+        rngs = []
         for arena in fixtures:
             if not 0 < arena.world.slipperiness <= 1 or not isfinite(arena.world.height):
                 raise ValueError("invalid flat floor")
@@ -285,6 +305,12 @@ class WaveInputs:
                         raise ValueError("invalid native initial combat state")
                 if not 0 <= arena.combat.random.index <= 624:
                     raise ValueError("invalid overlap random index")
+            if arena.combat is not None:
+                if any(not 0 <= j < 1 << 60 for lane in arena.combat.jitter for j in lane):
+                    raise ValueError("invalid link jitter")
+                if any(j for lane in arena.combat.jitter for j in lane) and arena.link_random is None:
+                    raise ValueError("jitter requires seeded link streams")
+            rngs.append(arena.link_random)
             combat_seeds.append(arena.combat or CombatSeed())
             tracked.append(arena.targeting is not None)
             if arena.targeting is not None and (
@@ -347,6 +373,8 @@ class WaveInputs:
                               (Time * 2)(*arena.outbound), (Time * 2)(*arena.inbound),
                               arena.first_player, _TRACKING_MODES[arena.targeting], arena.combat is not None))
         self.visible = bool(tracked) and all(tracked)
+        self.link_random = ((LinkRandom * len(rngs))(*(rng or LinkRandom() for rng in rngs))
+                            if any(rng is not None for rng in rngs) else None)
         self.combat_seeds = (CombatSeed * len(states))(*combat_seeds)
         self.states = (State * len(states))(*states)
         self.plans = (Plan * len(plans))(*plans)
@@ -357,13 +385,18 @@ class WaveInputs:
         self.delays = (Time * len(delays))(*delays)
 
 
+def validate_library(library):
+    lib = c.CDLL(str(Path(library).resolve()))
+    abi = getattr(lib, "swordbot_wave_abi", None)
+    if abi is None or abi() != _WAVE_ABI:
+        raise ValueError("rebuild the native event-wave library for this checkout")
+    return lib
+
+
 class EventWave:
     def __init__(self, library, inputs):
-        self.lib = lib = c.CDLL(str(Path(library).resolve()))
-        abi = getattr(lib, "swordbot_wave_abi", None)
-        if abi is None or abi() != _WAVE_ABI:
-            raise ValueError("rebuild the native event-wave library for this checkout")
-        lib.swordbot_wave_new.argtypes = [c.POINTER(State), c.POINTER(Plan), c.POINTER(CombatSeed), PolicySpec, c.c_size_t]
+        self.lib = lib = validate_library(library)
+        lib.swordbot_wave_new.argtypes = [c.POINTER(State), c.POINTER(Plan), c.POINTER(CombatSeed), c.POINTER(LinkRandom), PolicySpec, c.c_size_t]
         lib.swordbot_wave_new.restype = c.c_void_p
         lib.swordbot_wave_delete.argtypes = [c.c_void_p]
         lib.swordbot_wave_delete.restype = None
@@ -377,8 +410,13 @@ class EventWave:
         lib.swordbot_wave_ready.restype = c.c_int64
         lib.swordbot_wave_submit.argtypes = [c.c_void_p, c.POINTER(Command), c.POINTER(Time), c.c_size_t, Int]
         lib.swordbot_wave_submit.restype = Int
-        lib.swordbot_wave_submit_v2.argtypes = [c.c_void_p, c.POINTER(Int), c.POINTER(Time), c.c_size_t, Int]
+        lib.swordbot_wave_submit_v2.argtypes = [c.c_void_p, c.POINTER(Int), c.POINTER(Command),
+                                               c.POINTER(c.c_uint8), c.POINTER(Time), c.c_size_t, Int]
         lib.swordbot_wave_submit_v2.restype = Int
+        lib.swordbot_wave_ppo_rows.argtypes = [c.c_void_p, *([c.POINTER(c.POINTER(c.c_float))] * 2)]
+        lib.swordbot_wave_ppo_rows.restype = None
+        lib.swordbot_wave_ticks.argtypes = [c.c_void_p, c.POINTER(Int)]
+        lib.swordbot_wave_ticks.restype = None
         lib.swordbot_wave_combat_state.argtypes = [c.c_void_p, c.POINTER(Int), c.POINTER(Damage)]
         lib.swordbot_wave_combat_state.restype = None
         lib.swordbot_wave_states.argtypes = [c.c_void_p, c.POINTER(State)]
@@ -386,7 +424,8 @@ class EventWave:
         lib.swordbot_wave_trace.argtypes = [c.c_void_p, c.POINTER(c.c_size_t)]
         lib.swordbot_wave_trace.restype = c.POINTER(Trace)
         self.inputs = inputs
-        self.handle = lib.swordbot_wave_new(inputs.states, inputs.plans, inputs.combat_seeds, inputs.policy_spec, len(inputs.states))
+        self._policy_count = 0
+        self.handle = lib.swordbot_wave_new(inputs.states, inputs.plans, inputs.combat_seeds, inputs.link_random, inputs.policy_spec, len(inputs.states))
         if self.handle is None:
             raise MemoryError("could not allocate native movement shard")
 
@@ -454,6 +493,7 @@ class EventWave:
             raise ValueError("policy batches require a v2 combat spec")
         import torch
         count, requests, _, obs, mask = self._ready(server_limit, trace)
+        self._policy_count = count
         width = self.inputs.policy.features
         actions = self.inputs.policy.max_attack_presses + 1
         if not count:
@@ -464,7 +504,26 @@ class EventWave:
                                  dtype=torch.bool).view(count, actions)
         return count, requests, rows, masks
 
-    def submit_policy(self, choices, *, trace=False):
+    def ppo_rows(self):
+        '''Borrow legacy observation and separate privileged critic rows for the current requests.'''
+        import torch
+        count = self._policy_count
+        if self.handle is None or not count:
+            raise RuntimeError("expected pending policy decisions")
+        legacy, critic = c.POINTER(c.c_float)(), c.POINTER(c.c_float)()
+        self.lib.swordbot_wave_ppo_rows(self.handle, c.byref(legacy), c.byref(critic))
+        return tuple(torch.frombuffer((c.c_float * (count * width)).from_address(c.addressof(ptr.contents)),
+                                      dtype=torch.float32).view(count, width)
+                     for ptr, width in ((legacy, LEGACY_WIDTH), (critic, 3)))
+
+    def ticks(self):
+        if self.handle is None:
+            raise RuntimeError("shard is closed")
+        ticks = (Int * len(self.inputs.states))()
+        self.lib.swordbot_wave_ticks(self.handle, ticks)
+        return ticks
+
+    def submit_policy(self, choices, *, commands=None, scripted=None, trace=False):
         """Accept one contiguous CPU int32 action row per pending request."""
         import torch
         if self.handle is None or self.inputs.policy is None:
@@ -472,11 +531,16 @@ class EventWave:
         if (not isinstance(choices, torch.Tensor) or choices.device.type != "cpu" or choices.dtype != torch.int32
                 or choices.ndim != 2 or choices.shape[1] != 9 or not choices.is_contiguous()):
             raise ValueError("expected a contiguous CPU int32 tensor with nine columns")
+        if (commands is None) != (scripted is None) or (commands is not None and (
+                not isinstance(commands, Command * len(choices))
+                or not isinstance(scripted, c.c_uint8 * len(choices)))):
+            raise ValueError("mixed submissions require matching command and dispatch buffers")
         result = self.lib.swordbot_wave_submit_v2(self.handle, c.cast(choices.data_ptr(), c.POINTER(Int)),
-                                                  self.inputs.delays, len(choices), trace)
+                                                  commands, scripted, self.inputs.delays, len(choices), trace)
         self._check_count(result)
         if not result:
             raise ValueError("submit one legal v2 action per pending request")
+        self._policy_count = 0
 
     def submit(self, actions, count=None, *, trace=False):
         if self.handle is None:

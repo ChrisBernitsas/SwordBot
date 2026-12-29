@@ -45,6 +45,10 @@ struct CombatSeed {
     int weapon[2], armor[2][4]; // -1 denotes unknown armor
     swordbot::OverlapRandom random;
     double latency_ms[2][2];
+    Time jitter[2][2];
+};
+struct LinkRandom {
+    swordbot::OverlapRandom lane[2][3]; // outbound, inbound, swing
 };
 struct CombatSide {
     swordbot::Damage damage;
@@ -100,6 +104,9 @@ struct Request {
     swordbot::RemoteView remote;
     double own_yaw, own_pitch;
     int has_previous;
+    double health, head;
+    int own_weapon, remote_weapon, own_hurt, remote_hurt, blocking, remote_blocking;
+    int miss, right_delay, sent_sprint, sent_sneak, replaced;
 };
 void apply_tracking(swordbot::Remote& receiver, const Packet& p, Time now) {
     switch (p.type) {
@@ -259,8 +266,12 @@ struct Arena {
     Reporter reporter[2];
     TrackingLane tracking[2];
     Combat* combat = nullptr;
+    LinkRandom* link_rng = nullptr;
+    Time jitter[2][2]{};
+
     struct Policy {
         swordbot::ObservationLane lane[2];
+        swordbot::LegacyLane legacy[2];
         std::array<int, 4> armor[2];
         std::array<double, 2> latency_ms[2];
     };
@@ -286,13 +297,14 @@ struct Arena {
 
 class Wave {
 public:
-    Wave(const State* states, const Plan* plans, const CombatSeed* seeds, swordbot::V2Spec spec, std::size_t size)
+    Wave(const State* states, const Plan* plans, const CombatSeed* seeds, const LinkRandom* links, swordbot::V2Spec spec, std::size_t size)
         : arenas(size), spec(spec) {
         if (size) combats.resize(std::count_if(plans, plans + size, [](const Plan& p) { return p.combat; }));
         if (spec.attacks) {
             policies.resize(size);
             histories.resize(size * 2 * spec.history);
         }
+        if (links && size) link_random.assign(links, links + size);
         std::size_t combat_index = 0;
         for (std::size_t i = 0; i < size; ++i) {
             auto& a = arenas[i];
@@ -302,6 +314,10 @@ public:
                 const auto& seed = seeds[i];
                 a.combat = &combats[combat_index++];
                 a.combat->random = seed.random;
+                if (links) {
+                    a.link_rng = &link_random[i];
+                    for (int p : {0, 1}) std::copy_n(seed.jitter[p], 2, a.jitter[p]);
+                }
                 for (int p = 0; p < 2; ++p) {
                     auto& c = a.combat->side[p];
                     const auto& d = c.damage = seed.damage[p];
@@ -349,6 +365,8 @@ public:
         if (spec.attacks) {
             observations.reserve(size * spec.width());
             masks.reserve(size * (spec.attacks + 1));
+            legacy.reserve(size * swordbot::legacy_width);
+            critic.reserve(size * 3);
         }
     }
     Wave(const Wave&) = delete;
@@ -356,13 +374,14 @@ public:
 
     std::vector<Arena> arenas;
     std::vector<Combat> combats;
+    std::vector<LinkRandom> link_random;
     std::vector<Arena::Policy> policies;
     std::vector<swordbot::DecisionHistory> histories;
     std::vector<Trace> trace;
     std::vector<Request> requests;
     std::vector<Spatial> spatial;
     swordbot::V2Spec spec;
-    std::vector<float> observations;
+    std::vector<float> observations, legacy, critic;
     std::vector<std::uint8_t> masks;
 
     void record(const Arena& a, Time time, const Transit& entry, int stage, bool log) {
@@ -378,7 +397,8 @@ public:
     void send(Arena& a, Time now, const Packet& packet, const Time* delays, bool log) {
         const int player = packet.player;
         const auto span = a.plan.outbound_delays[player];
-        const Time delay = sample(span, a.delay_at[player], delays, a.plan.outbound[player]);
+        const Time delay = span.count ? sample(span, a.delay_at[player], delays, 0)
+                                      : link_delay(a, player, 0);
         const auto due = a.lane_due[player] = std::max(now + delay, a.lane_due[player]);
         queue(a, now, due, packet, log);
     }
@@ -389,13 +409,23 @@ public:
         return delays[span.first + at++];
     }
 
+    static Time link_delay(Arena& a, int player, int kind) {
+        const Time base = kind == 0 ? a.plan.outbound[player] : a.plan.inbound[player];
+        const Time jitter = a.jitter[player][kind != 0];
+        if (!jitter) return base;
+        const Time draw = a.link_rng->lane[player][kind].below(2 * jitter + 1);
+        return std::max<Time>(0, base + draw - jitter);
+    }
+
     void inbound(Arena& a, Time now, const Packet& packet, const Time* delays, bool log) {
         const int player = packet.player;
         auto& lane = a.tracking[player];
         const auto swing = a.plan.swing_delays[player];
         const auto delay = packet.type == RemoteSwing && swing.count
             ? sample(swing, lane.swing_delay_at, delays, a.plan.inbound[player])
-            : sample(a.plan.inbound_delays[player], lane.delay_at, delays, a.plan.inbound[player]);
+            : a.plan.inbound_delays[player].count
+                ? sample(a.plan.inbound_delays[player], lane.delay_at, delays, 0)
+                : link_delay(a, player, packet.type == RemoteSwing ? 2 : 1);
         lane.due = std::max(now + delay, lane.due);
         queue(a, now, lane.due, packet, log);
     }
@@ -789,6 +819,54 @@ public:
         return row;
     }
 
+    void observe_legacy(Arena& a, int player) {
+        auto& history = a.policy->legacy[player];
+        const auto& c = a.combat->side[player];
+        const auto& lane = a.tracking[player];
+        const auto& view = lane.receiver.view;
+        const auto& m = a.state.local[player];
+        const auto& v = m.velocity;
+        const auto& pos = m.position;
+        const auto dx = view.feet[0]-pos[0], dy = view.feet[1]-pos[1], dz = view.feet[2]-pos[2];
+        const auto ddx = history.valid ? dx-history.relative[0] : 0.;
+        const auto ddy = history.valid ? dy-history.relative[1] : 0.;
+        const auto ddz = history.valid ? dz-history.relative[2] : 0.;
+        history.relative = {dx, dy, dz};
+        history.valid = true;
+        constexpr auto rad = std::numbers::pi / 180.;
+        const auto sn = std::sin(lane.yaw*rad), cs = std::cos(lane.yaw*rad);
+        const auto body = (view.yaw-lane.yaw)*rad;
+        const auto distance = std::hypot(dx, dz);
+        const auto error = std::atan2(-dx, dz) - lane.yaw*rad;
+        const auto eye = pos[1] + (m.sneaking ? 1.62f-.08f : 1.62f);
+        const auto aim_y = std::clamp(eye, view.feet[1]+.4, view.feet[1]+1.5);
+        const auto pitch = -std::atan2(aim_y-eye, distance)/rad - lane.pitch;
+        for (double x : {distance/4, std::sin(error), std::cos(error), pitch/45,
+                         (dx*cs+dz*sn)/4, dy/2, (dz*cs-dx*sn)/4, v[0]*cs+v[2]*sn, v[1], v[2]*cs-v[0]*sn,
+                         ddx*cs+ddz*sn, ddy, ddz*cs-ddx*sn, c.health/20, c.own_hurt/10.,
+                         double(m.grounded), double(m.sprint_ticks>0), lane.pitch/90,
+                         c.remote_hurt/10., double(view.grounded), double(view.sprinting),
+                         std::sin(body), std::cos(body)}) legacy.push_back(std::clamp(x, -2., 2.));
+        legacy.insert(legacy.end(), history.recent.begin(), history.recent.end());
+        const auto gear = [&](int slot, int weapon, bool sneak, bool block) {
+            const auto& armor = a.policy->armor[slot];
+            legacy.push_back(armor[0] >= 0);
+            for (int w = 0; w < 6; ++w) legacy.push_back(w == weapon);
+            for (int piece : armor) for (int k = 0; k < 5; ++k) legacy.push_back(armor[0] < 0 ? k == 0 : k == piece);
+            legacy.push_back(sneak);
+            legacy.push_back(block);
+        };
+        gear(player, c.own_weapon, m.sneaking, c.blocking);
+        gear(1-player, c.remote_weapon, view.sneaking, c.remote_blocking);
+        legacy.insert(legacy.end(), history.expanded.begin(), history.expanded.end());
+        legacy.insert(legacy.end(), history.older.begin(), history.older.end());
+        legacy.push_back(0.);
+        const auto other = a.combat->side[1-player].damage.health;
+        critic.push_back(other/20);
+        critic.push_back((c.damage.health-other)/20);
+        critic.push_back((360-a.server_at)/360.);
+    }
+
     void observe(Arena& a, int player) {
         auto& history = a.policy->lane[player];
         const auto& c = a.combat->side[player];
@@ -858,6 +936,7 @@ public:
                        | (strafe == 1 ? Right : strafe == 2 ? Left : 0)
                        | (jump ? Jump : 0) | (sprint ? Sprint : 0) | (sneak ? Sneak : 0);
         const int press = right >= 2, held = right == 1 || right == 2;
+        a.policy->legacy[r.player].record(choices, swordbot::yaw_counts[yaw], swordbot::pitch_counts[pitch]);
         lane.store(observations.data() + i * spec.width(), choices, press, held, p - rotation.pitch, a.now);
         if (spec.cps) for (int j = 0; j < attack; ++j) lane.clicks.push_back(a.now);
         accept(a, {y, p, keys, attack, 0, -1, press, held, -1}, delays, log);
@@ -874,7 +953,25 @@ public:
                 const auto& local = a.state.local[player];
                 requests.push_back({a.now, local, static_cast<int>(&a - arenas.data()), player,
                                     action_index(a, frames), view, lane.yaw, lane.pitch, lane.has_previous});
-                if (spec.attacks) observe(a, player);
+                if (spec.attacks) {
+                    auto& r = requests.back();
+                    const auto& c = a.combat->side[player];
+                    r.health = c.health;
+                    r.head = lane.yaw;
+                    r.own_weapon = c.own_weapon;
+                    r.remote_weapon = c.remote_weapon;
+                    r.own_hurt = c.own_hurt;
+                    r.remote_hurt = c.remote_hurt;
+                    r.blocking = c.blocking;
+                    r.remote_blocking = c.remote_blocking;
+                    r.miss = c.miss;
+                    r.right_delay = c.right_delay;
+                    r.sent_sprint = c.sent_sprint;
+                    r.sent_sneak = c.sent_sneak;
+                    r.replaced = c.replaced;
+                    observe(a, player);
+                    observe_legacy(a, player);
+                }
                 else if (spatial.capacity()) spatial.push_back(a.plan.tracker ? spatial_row(lane, local) : Spatial{});
                 break;
             }
@@ -885,7 +982,7 @@ public:
 }
 
 extern "C" {
-int swordbot_wave_abi() { return 4; }
+int swordbot_wave_abi() { return 5; }
 
 // Isolated recorded-boundary probes. These call the same kernels as the
 // free-running wave and never feed observations into it.
@@ -904,9 +1001,9 @@ void swordbot_replay_travel(Motion* motion, const Command* command, double floor
     *motion = travel(*motion, *command, plan);
 }
 
-void swordbot_replay_melee(const Server* source, const Server* target, double attribute,
+void swordbot_replay_melee(const Server* source, const Server* target, double attribute, int pvp,
                            swordbot::Damage* damage, Vec* vector, swordbot::Hit* output) {
-    const auto hit = *output = swordbot::damage(*damage, true, attribute, source->sprinting, source->grounded, source->fall);
+    const auto hit = *output = swordbot::damage(*damage, pvp != 0, attribute, source->sprinting, source->grounded, source->fall);
     *vector = target->velocity;
     if (hit.kind == swordbot::Fresh || hit.sprint) {
         *vector = swordbot::knockback(source->feet, target->feet, target->velocity, source->yaw, hit,
@@ -932,8 +1029,8 @@ void swordbot_replay_remote(const swordbot::RemoteView* initial, const Packet* p
     }
 }
 
-Wave* swordbot_wave_new(const State* states, const Plan* plans, const CombatSeed* seeds, swordbot::V2Spec spec, std::size_t size) {
-    try { return new Wave(states, plans, seeds, spec, size); } catch (...) { return nullptr; }
+Wave* swordbot_wave_new(const State* states, const Plan* plans, const CombatSeed* seeds, const LinkRandom* links, swordbot::V2Spec spec, std::size_t size) {
+    try { return new Wave(states, plans, seeds, links, spec, size); } catch (...) { return nullptr; }
 }
 void swordbot_wave_delete(Wave* wave) { delete wave; }
 std::int64_t swordbot_wave_advance(Wave* wave, const Frame* frames, const Command* commands,
@@ -961,6 +1058,8 @@ std::int64_t swordbot_wave_ready(Wave* wave, const Frame* frames, const Time* de
         wave->trace.clear();
         wave->spatial.clear();
         wave->observations.clear();
+        wave->legacy.clear();
+        wave->critic.clear();
         wave->masks.clear();
         wave->ready(frames, deadlines, impulses, delays, server_limit, log != 0);
         *features = wave->spatial.empty() ? nullptr : wave->spatial.data();
@@ -970,15 +1069,19 @@ std::int64_t swordbot_wave_ready(Wave* wave, const Frame* frames, const Time* de
         return static_cast<std::int64_t>(wave->requests.size());
     } catch (...) { return -1; }
 }
+bool valid_command(const Command& cmd) {
+    return !(std::abs(cmd.yaw) > 1e6 || std::abs(cmd.pitch) > 90 ||
+            !std::isfinite(cmd.yaw) || !std::isfinite(cmd.pitch) || (cmd.keys & ~255) ||
+            cmd.attack < 0 || cmd.attack > 3 || cmd.held < 0 || cmd.held > 1 ||
+            cmd.selection < -1 || cmd.selection > 5 || cmd.right_presses < -1 || cmd.right_presses > 3 ||
+            cmd.right_held < 0 || cmd.right_held > 1 || cmd.release < -1 || cmd.release > 1);
+}
+
 int swordbot_wave_submit(Wave* wave, const Command* commands, const Time* delays, std::size_t count, int log) {
     if (wave->spec.attacks || count != wave->requests.size() || count == 0) return 0;
     for (std::size_t i = 0; i < count; ++i) {
         const auto& cmd = commands[i];
-        if (std::abs(cmd.yaw) > 1e6 || std::abs(cmd.pitch) > 90 ||
-            !std::isfinite(cmd.yaw) || !std::isfinite(cmd.pitch) || (cmd.keys & ~255) ||
-            cmd.attack < 0 || cmd.attack > 3 || cmd.held < 0 || cmd.held > 1 ||
-            cmd.selection < -1 || cmd.selection > 5 || cmd.right_presses < -1 || cmd.right_presses > 3 ||
-            cmd.right_held < 0 || cmd.right_held > 1 || cmd.release < -1 || cmd.release > 1) return 0;
+        if (!valid_command(cmd)) return 0;
     }
     try {
         for (std::size_t i = 0; i < count; ++i) {
@@ -988,13 +1091,17 @@ int swordbot_wave_submit(Wave* wave, const Command* commands, const Time* delays
         return 1;
     } catch (...) { return -1; }
 }
-int swordbot_wave_submit_v2(Wave* wave, const swordbot::Choices* choices, const Time* delays,
+int swordbot_wave_submit_v2(Wave* wave, const swordbot::Choices* choices, const Command* commands, const std::uint8_t* scripted, const Time* delays,
                             std::size_t count, int log) {
     const int attacks = wave->spec.attacks;
     if (!attacks || count != wave->requests.size() || !count) return 0;
     const int sizes[]{std::size(swordbot::yaw_counts), std::size(swordbot::pitch_counts),
                       3, 3, 2, 2, attacks + 1, 2, 4};
     for (std::size_t i = 0; i < count; ++i) {
+        if (scripted && scripted[i]) {
+            if (!valid_command(commands[i])) return 0;
+            continue;
+        }
         for (int j = 0; j < 9; ++j) {
             if (choices[i][j] < 0 || choices[i][j] >= sizes[j]) return 0;
         }
@@ -1003,10 +1110,22 @@ int swordbot_wave_submit_v2(Wave* wave, const swordbot::Choices* choices, const 
         if (wave->spec.cps && choices[i][6] + history.clicks.size() > static_cast<std::size_t>(wave->spec.cps)) return 0;
     }
     try {
-        for (std::size_t i = 0; i < count; ++i) wave->policy_action(i, choices[i], delays, log != 0);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (scripted && scripted[i]) wave->accept(wave->arenas[wave->requests[i].arena], commands[i], delays, log != 0);
+            else wave->policy_action(i, choices[i], delays, log != 0);
+        }
         wave->requests.clear();
         return 1;
     } catch (...) { return -1; }
+}
+
+void swordbot_wave_ppo_rows(const Wave* wave, const float** legacy, const float** critic) {
+    *legacy = wave->legacy.data();
+    *critic = wave->critic.data();
+}
+
+void swordbot_wave_ticks(const Wave* wave, int* output) {
+    for (const auto& a : wave->arenas) *output++ = a.server_at;
 }
 
 void swordbot_wave_combat_state(Wave* wave, int* outcome, swordbot::Damage* damage) {

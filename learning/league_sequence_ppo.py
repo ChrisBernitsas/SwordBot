@@ -155,13 +155,22 @@ def frozen_credit_diagnostics(actor, critic, bouts, estimators):
     return results
 
 
+def rollout_matrices(bouts):
+    if all(getattr(b, "features", None) is None for b in bouts):
+        return (torch.tensor([d.features for b in bouts for d in b.trajectory]),
+                torch.tensor([row for b in bouts for row in b.critic_inputs]))
+    return (torch.cat([b.features if getattr(b, "features", None) is not None
+                       else torch.tensor([d.features for d in b.trajectory]) for b in bouts]),
+            torch.cat([torch.as_tensor(b.critic_inputs) for b in bouts]))
+
+
 def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, verify=True,
            actor_lambda=GAE, credit_audit=False, agreement_audit=False, optimizer_audit=None):
     steps = [step for bout in bouts for step in bout.trajectory]
-    sequence = Sequences(torch.tensor([d.features for d in steps]), [len(b.trajectory) for b in bouts])
+    visible, extra = rollout_matrices(bouts)
+    sequence = Sequences(visible, [len(b.trajectory) for b in bouts])
     choices = torch.tensor([d.choices for d in steps])
     old = torch.tensor([d.log_prob for d in steps])
-    extra = torch.tensor([state for b in bouts for state in b.critic_inputs])
     if extra.shape != (len(steps), 3):
         raise ValueError("Missing aligned decision-time critic features")
     actual = torch.tensor([b.row["reward"] for b in bouts for _ in b.trajectory])
