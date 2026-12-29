@@ -3,7 +3,6 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <limits>
 #include <new>
 #include <vector>
 #include "trig.hpp"
@@ -11,7 +10,6 @@
 namespace {
 using Vec = std::array<double, 3>;
 using Time = std::int64_t;
-constexpr Time never = std::numeric_limits<Time>::max();
 enum Keys : int { Forward=1, Back=2, Left=4, Right=8, Jump=16, Sprint=32, Sneak=64, Use=128 };
 enum PacketKind : int { Move=0, SprintFlag=1, SneakFlag=2, Velocity=3 };
 enum Stage : int { Generated=0, Delivered=1, Processed=2, Applied=3, ClientTick=4, ServerTick=5 };
