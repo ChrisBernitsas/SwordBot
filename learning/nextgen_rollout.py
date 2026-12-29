@@ -23,6 +23,7 @@ from learning.pilot import Decision
 from learning.pilot_env import LoadoutOptions, scenario
 from learning.scripted_population import SparringOpponent
 from physics.duel import AttackIntent, DuelAction, TargetingYaw
+from physics.equipment import Armor
 from physics.fixed_rule import has_pick
 from physics.practice_hacker import PracticeHacker
 from physics.scheduler import SprintAction, Stage, VelocityUpdate
@@ -33,15 +34,17 @@ SPEC = CombatSpec(max_attack_presses=1, history=10)
 class Actor(nn.Module):
     recurrent = conditional = False
 
-    def __init__(self, arm, snapshot):
+    def __init__(self, arm, snapshot, *, spec=SPEC, allow_multi_tap=False):
         super().__init__()
         self.arm = arm
-        self.heads = SIZES if arm in ("A", "B") else SPEC.sizes
+        self.spec = spec
+        self.heads = SIZES if arm in ("A", "B") else spec.sizes
         if arm in ("A", "B"):
             self.policy = load_snapshot(snapshot)
             self.policy.requires_grad_(arm == "B")
         else:
-            self.policy = ExpandedActor(SPEC, load_snapshot(snapshot) if arm == "C" else None)
+            self.policy = ExpandedActor(spec, load_snapshot(snapshot) if arm == "C" else None,
+                                        allow_multi_tap=allow_multi_tap)
             if arm == "D":
                 # A small-motion initialization leaves all actions possible while
                 # avoiding a nearly uniform distribution over ±180-degree turns.
@@ -57,7 +60,8 @@ class Actor(nn.Module):
         old = rows[..., :FEATURES]
         if self.arm in ("A", "B"):
             return self.policy(old, None)[0].split(self.heads, -1)
-        heads, _ = self.policy(rows[..., FEATURES:-2], rows[..., -2:].bool(),
+        mask_size = self.heads[6]
+        heads, _ = self.policy(rows[..., FEATURES:-mask_size], rows[..., -mask_size:].bool(),
                                legacy=old, unlock=self.arm == "C", new_action_mass=.015)
         # The corrected independent PPO entropy multiplies p by log(p).
         # A finite sentinel preserves an exactly zero probability on masked bins.
@@ -73,7 +77,7 @@ class DecisionClient:
     def __init__(self, actor, seed):
         self.actor = actor
         self.legacy = History()
-        self.modern = CombatInput(SPEC) if actor.arm in ("C", "D") else None
+        self.modern = CombatInput(actor.spec) if actor.arm in ("C", "D") else None
         self.rng = Random(seed)
 
     def encode(self, observation, feedback):
@@ -118,11 +122,17 @@ class Bout:
 
 class Game:
     def __init__(self, job, learner, frozen, *, other=None, sampled=True, training=False, measure=True, swap_roles=False):
-        goal = job.stratum == "foundation"
-        half = (1.25, 1.65) if goal else tuple(x / 2 for x in DISTANCE_BANDS[job.band])
-        settings = (dict(loadouts=(LoadoutOptions(), LoadoutOptions(health=(2.4, 4.))),
-                         role_rtt_ranges=((0, 20), (0, 20))) if goal else
-                    dict(loadouts=job.loadouts(), role_rtt_ranges=job.rtt))
+        if job.stratum == "one-hit":
+            half = (1.18, 1.45)
+            settings = dict(loadouts=(LoadoutOptions(), LoadoutOptions((Armor(),), (2.4, 4.))),
+                            role_rtt_ranges=job.rtt)
+        elif job.stratum == "foundation":
+            half = (1.25, 1.65)
+            settings = dict(loadouts=(LoadoutOptions(), LoadoutOptions(health=(2.4, 4.))),
+                            role_rtt_ranges=((0, 20), (0, 20)))
+        else:
+            half = tuple(x / 2 for x in DISTANCE_BANDS[job.band])
+            settings = dict(loadouts=job.loadouts(), role_rtt_ranges=job.rtt)
         self.scheduler, seeds, rtt = scenario(job.seed, bool(job.side) ^ swap_roles, 0, TargetingYaw.BODY,
             half_separation=half, yaw_offset=job.yaw, max_ticks=job.tick_limit or 300,
             client_feedback=True, **settings)
@@ -188,9 +198,11 @@ class Game:
         keys = action.movement
         tap = action.attack_presses
         turn_error = (yaw_error - (action.yaw - obs.own.yaw) + 180) % 360 - 180
+        self.stats[f"press_count_{tap}"] += 1
         self.stats.update(decisions=1, taps=tap, taps_far=tap if gap > 3.6 else 0,
                           valid_picks=tap if tap and has_pick(obs, action.yaw, action.pitch) else 0,
                           forward=keys.forward, lateral=keys.left or keys.right, back=keys.back, jumps=keys.jump,
+                          left=keys.left, right=keys.right, sneak=keys.sneak, sprint_input=keys.sprint,
                           jump_hurt=keys.jump and obs.own.hurt_time >= 8, block=obs.own.blocking,
                           use=bool(action.right_click and action.right_click.held),
                           aligned=abs(turn_error) <= 15, far=gap >= 6.,
@@ -254,7 +266,9 @@ class Game:
         return Bout(dict(seed=self.job.seed, rival=self.job.rival, side=self.player, band=self.job.band,
                          armor=self.armor, kit=self.kit, rtt=self.rtt, ticks=self.ticks, win=win,
                          timeouts=self.outcome.winner is None, reward=1. if win else -1.,
-                         starting_health=self.starting_health, stats=dict(self.stats)),
+                         starting_health=self.starting_health,
+                         ending_health=tuple(self.scheduler.duel.server[i].damage.health
+                                             for i in (self.player, 1-self.player)), stats=dict(self.stats)),
                     self.trajectory, self.extras)
 
 

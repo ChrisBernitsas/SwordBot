@@ -67,9 +67,9 @@ class ExpandedActor(nn.Module):
     sees only v2 client features. Disabled bins have zero probability until opened.
     """
 
-    def __init__(self, spec, frozen=None):
+    def __init__(self, spec, frozen=None, *, allow_multi_tap=False):
         super().__init__()
-        spec.check_training()
+        spec.check_training(allow_multi_tap=allow_multi_tap)
         self.spec = spec
         self.frozen = frozen
         if frozen is not None:

@@ -1,5 +1,7 @@
 # SwordBot combat research roadmap
 
+The [sustained V2 training roadmap](RL-SUSTAINED-V2.md) sets the next flat-ground milestone, from demonstrated foundation competence through independent league lineages.
+
 SwordBot owns combat intelligence research for Bedwars AI. Its first reference environment is a flat-ground 1.8.9 sword duel. Keep SwordBot and Bedwars Bot in separate repositories. Bedwars Bot owns general telemetry, world belief, and strategic decision-making. Transfer validated mechanics and skills through explicit interfaces as those components mature.
 
 ## Combat scope and interfaces

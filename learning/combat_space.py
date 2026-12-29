@@ -46,8 +46,8 @@ class CombatSpec:
     def sizes(self):
         return (len(YAW_COUNTS), len(PITCH_COUNTS), 3, 3, 2, 2, self.max_attack_presses + 1, 2, 4)
 
-    def check_training(self):
-        if self.max_attack_presses != 1:
+    def check_training(self, *, allow_multi_tap=False):
+        if self.max_attack_presses != 1 and not allow_multi_tap:
             raise ValueError("multi-tap v2 training awaits sustained localhost cadence validation")
 
     def manifest(self):
