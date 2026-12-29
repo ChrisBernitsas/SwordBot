@@ -48,7 +48,7 @@ Keep the Python scheduler authoritative for this run. The [picker](SIMULATOR-ACC
 
 ## Standalone commands
 
-Run from the multiprocessing worktree. Choose a new run name each time. The eight-hour budget is shared across both learners and includes evaluations. A stop request completes at most the current training update or evaluation wave and writes atomic final checkpoints. A budget ceiling leaves up to 299 ticks per lineage unused instead of shortening a duel. Logs report cap exit and the actual ticks trained. Checkpoints include actor, critic, optimizer and scenario stream state. This command starts new learners; a continuation entry point is a separate milestone.
+Run from the multiprocessing worktree. Choose a new run name each time. The eight-hour budget is shared across both learners and includes evaluations. A stop request completes at most the current training update or evaluation wave and writes atomic final checkpoints. A budget ceiling leaves up to 299 ticks per lineage unused instead of shortening a duel. Logs report cap exit and the actual ticks trained. Checkpoints include actor, critic, optimizer and scenario stream state. This command starts new learners. See [Continuation](#continuation) to resume a run into a new output directory.
 
 ```zsh
 cd "$HOME/Desktop/Bedwars AI/SwordBot-rollout-mp"
@@ -80,3 +80,39 @@ Each run writes its exact schema, configuration and reference hashes into `confi
 - Two-worker end-to-end smoke finished on its tick ceiling, saving at 1,658 and 1,723 ticks. It exercised checkpoint creation, the evaluation banks and a contact-to-retaliation transition using deliberately tiny gate samples. These duel counts test wiring.
 - A separate STOP smoke exited cleanly after a training update and saved the completed 286-tick state.
 - One eight-worker league-shaped preflight collected 96 fights and 24,288 server ticks, including current, peer, historical and specialist opponents. Collection took 3.18 s and PPO took 1.07 s (5.71k ticks/s combined after worker warmup). Rollout-to-learner joint log-probability error was 3.81e-6 across 24,180 decisions. Both minibatch bounds were 930. This single update is a throughput check. The run's long-run speed and competitive strength still need measurement.
+
+## Continuation
+
+The native worktree runner writes `continuation.pt` at startup, after scheduled checkpoint updates, and at graceful exit. The bundle commits both learners together, including model and Adam states, scenario RNG and global CPU RNG, curriculum and gate cursors, evaluation baselines, update counters, historical opponent order and archive hashes. It records the byte lengths of both flushed logs. After abrupt exit the latest bundle may precede the end of the logs. A continuation copies the committed prefixes into a new run and repeats later uncommitted work as needed. It leaves the original logs and every model file in place. Scheduled checkpoints are governed by the existing `--checkpoint-every` interval.
+
+The currently running original version has no bundle. After that process has exited normally, the new runner imports its final pair of checkpoints from the `finished` event, checks the per-lineage counters against the progress log and reconstructs curriculum and evaluation cursors. The original rollout/scenario and PPO shuffle RNG streams are saved directly or derived from the saved seeds and update counters. The old format did not store global Torch or Python RNG state. Its training uses explicit rollout, scenario and optimizer generators. This importer supports the original sustained runner at `4ca2056` and refuses ambiguous legacy crash recovery. A stopped run with a clean `finished` record qualifies. Completed evaluation banks are preserved and reused. The importer refuses a live source PID and never writes into the source directory.
+
+### Continue the original run after benchmark review
+
+Run from the separate native worktree. Choose the total server-tick ceiling and the additional wall-clock budget after reviewing the original results. The numbers below are an example that adds headroom beyond the original 40M-per-lineage ceiling. With no overrides, continuation inherits the existing profile and limits. Leave the fight count unchanged when selecting an arena width. A width above the inherited fight count cannot increase training batch size.
+
+```zsh
+cd "$HOME/Desktop/Bedwars AI/SwordBot-native-tracker"
+PY=../SwordBot/out/rl-venv/bin/python
+SOURCE=../SwordBot-rollout-mp/out/sustained-v2-20261229-152403
+jq -c 'select(.kind == "finished")' "$SOURCE/progress.jsonl"
+
+for name in engagement-baselines bedwars-overnight-mp-v1 bedwars-league-pilot-v2 \
+            bedwars-league-equipment-v1 critic-probe-independent-v1; do
+  [[ -e "out/$name" ]] || ln -s "../../SwordBot-rollout-mp/out/$name" "out/$name"
+done
+
+"$PY" -B -c 'from physics.native_event_wave import build; build("out/wave-ppo.so")'
+RUN="out/sustained-v2-resume-$(date +%Y%m%d-%H%M%S)"
+nohup caffeinate -i "$PY" -u -B -m learning.sustained_v2 \
+  --resume-from "$SOURCE" --output "$RUN" --ticks 50000000 --seconds 14400 \
+  --rollout-backend native --native-library out/wave-ppo.so \
+  --allow-backend-change > "$RUN.log" 2>&1 < /dev/null &
+printf 'Continuation directory: %s\n' "$RUN"
+```
+
+To continue the original run on Python, omit the last three collector options and keep the log redirection. To switch back from a native source, specify `--rollout-backend python --allow-backend-change`. Add `--width N` only after matched parity and throughput review. Different training batch widths can change floating-point inference and eventually sampled action choices. The original evaluation width is carried forward. The importer checks the full observation/action schema, reward and optimizer settings, frozen snapshots and critic initializer hashes, and the recorded PyTorch version when available. Changing a backend, width, or native binary requires explicit acknowledgement. Previous timing and learning history follow the run, and `--seconds` starts a fresh wall-clock budget. Use the same monitoring commands above with the new `RUN`. In copied progress logs, use the last `started` or `resumed` event to identify the current invocation before interpreting a `finished` event.
+
+### Continuation verification
+
+A small deterministic two-lineage test executed real PPO updates and both collectors. Splitting at 15 updates reproduced uninterrupted Python weights, Adam state, scenario streams, counters, archive labels and evaluation coverage exactly. Switching the continuation to native reproduced the training scenario stream and outcomes and matched final weights and optimizer tensors within an absolute tolerance of 0.000005. Small synthetic evaluator rows forced gates, evaluation and archive transitions within the test budget. The test also checks live-PID rejection, uncommitted log-tail recovery, source immutability, incompatible options, and reconstruction of a legacy gate transition logged after a checkpoint. The original active run's configuration and frozen hashes were verified read-only. Its final snapshots were left for post-run import.

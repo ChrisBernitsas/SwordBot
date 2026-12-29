@@ -11,6 +11,7 @@ import json
 from multiprocessing import get_context
 import os
 from pathlib import Path
+import random
 from random import Random
 import signal
 import subprocess
@@ -26,6 +27,9 @@ from learning.league_sequence_ppo import update
 from learning.nextgen_pilot import EVAL, LEARNED, metrics, references, state_bytes
 from learning.nextgen_report import armor_group, latency_group, stratify, summary
 from learning.nextgen_rollout import Actor, Critic, Game, play_cohort
+from learning.sustained_resume import (
+    complete_evaluations, digest, durable_save, evaluation_key, read_resume, restore_rng, save_bundle,
+)
 
 # Gate figures concern sampled wins. Confirm on two disjoint sets of seats/scenarios.
 GATES = (("Passive", .70, .25), ("Retaliation", .60, .25), ("Easy", .50, .25))
@@ -33,6 +37,11 @@ STAGES = ("contact", "retaliation", "sparring", "league")
 SCRIPTS = ("Easy", "Medium", "Hard", "Max", "Fixed", "HumanReentry", "P4", "FourRule",
            "Reset", "Critical", "BlockTrade", "Spacing")
 MAX_FIGHT = 300
+PRETRAINED_CRITIC = Path("out/critic-probe-independent-v1/pretrained.pt")
+DEFAULTS = dict(ticks=40_000_000, seconds=28_800, seeds=(164113, 168307), workers=8, fights=96,
+                width=12, rollout_backend="python", attacks=3, cps=30, checkpoint_every=1_000_000,
+                gate_every=500_000, eval_every=3_000_000, gate_pairs=32, eval_replicas=2, direct_pairs=48)
+MUTABLE = {"ticks", "seconds", "workers", "width", "rollout_backend"}
 
 
 def initialize(spec, snapshots):
@@ -65,7 +74,8 @@ def run_wave(task):
 
 
 def hydrate(data, spec=None):
-    actor = Actor("D", None, spec=SPEC if spec is None else spec, allow_multi_tap=True)
+    with torch.random.fork_rng(devices=[]):
+        actor = Actor("D", None, spec=SPEC if spec is None else spec, allow_multi_tap=True)
     actor.load_state_dict(torch.load(BytesIO(data), map_location="cpu", weights_only=True))
     return actor.eval()
 
@@ -205,14 +215,33 @@ class Lineage:
     def label(self):
         return f"v2-{self.seed}"
 
+    def state(self):
+        return dict(schema=self.actor.spec.manifest(), seed=self.seed, ticks=self.ticks, updates=self.updates,
+                    stage=STAGES[self.stage], scene_rng=self.rng.getstate(), ordinal=self.ordinal,
+                    actor=self.actor.state_dict(), critic=self.critic.state_dict(),
+                    optimizer=self.opt.state_dict(), critic_optimizer=self.critic_opt.state_dict(),
+                    passes=self.passes, probe=self.probe, train_seconds=self.train_seconds,
+                    next_save=self.next_save, next_gate=self.next_gate, next_eval=self.next_eval,
+                    baseline=self.baseline, last_evaluation=self.last_evaluation)
+
+    def restore(self, state):
+        if state["seed"] != self.seed or CombatSpec.from_manifest(state["schema"]) != self.actor.spec:
+            raise ValueError(f"wrong seed or schema for {self.label}")
+        self.actor.load_state_dict(state["actor"])
+        self.critic.load_state_dict(state["critic"])
+        self.opt.load_state_dict(state["optimizer"])
+        self.critic_opt.load_state_dict(state["critic_optimizer"])
+        self.rng.setstate(state["scene_rng"])
+        self.stage = STAGES.index(state["stage"])
+        for attr in ("ticks", "updates", "ordinal", "passes", "probe", "train_seconds", "next_save", "next_gate",
+                     "next_eval", "baseline", "last_evaluation"):
+            setattr(self, attr, state[attr])
+
     def save(self, folder):
         if self.saved is not None and self.saved[0] == self.ticks:
             return self.saved[1]
         path = folder / f"{self.label}-{self.ticks:09d}.pt"
-        atomic_save(dict(schema=self.actor.spec.manifest(), seed=self.seed, ticks=self.ticks, updates=self.updates,
-                         stage=STAGES[self.stage], scene_rng=self.rng.getstate(), ordinal=self.ordinal,
-                         actor=self.actor.state_dict(), critic=self.critic.state_dict(),
-                         optimizer=self.opt.state_dict(), critic_optimizer=self.critic_opt.state_dict()), path)
+        atomic_save(self.state(), path)
         self.saved = self.ticks, path
         return path
 
@@ -228,57 +257,155 @@ class Lineage:
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--output", required=True, type=Path)
-    p.add_argument("--ticks", default=40_000_000, type=int, help="exact ceiling per lineage in server ticks")
-    p.add_argument("--seconds", default=28_800, type=int, help="wall clock cap across all lineages")
-    p.add_argument("--seeds", nargs="+", default=(164113, 168307), type=int)
-    p.add_argument("--workers", default=8, type=int)
-    p.add_argument("--fights", default=96, type=int, help="completed fights per synchronous PPO cohort")
-    p.add_argument("--width", default=12, type=int, help="active arenas per task or native training wave")
-    p.add_argument("--rollout-backend", default="python", choices=("python", "native"))
+    p.add_argument("--resume-from", type=Path, help="read a finished or stopped run into a new output directory")
+    p.add_argument("--allow-backend-change", action="store_true",
+                   help="acknowledge a different collector, batch width or native binary")
+    p.add_argument("--ticks", type=int, help="total server-tick ceiling per lineage, including source progress")
+    p.add_argument("--seconds", type=int, help="wall clock cap across both lineages for this invocation")
+    p.add_argument("--seeds", nargs="+", type=int)
+    p.add_argument("--workers", type=int)
+    p.add_argument("--fights", type=int, help="completed fights per synchronous PPO cohort")
+    p.add_argument("--width", type=int, help="active arenas per task or native training wave")
+    p.add_argument("--rollout-backend", choices=("python", "native"))
     p.add_argument("--native-library", type=Path, help="built event-wave library for native training collection")
-    p.add_argument("--attacks", default=3, type=int, choices=(1, 2, 3))
-    p.add_argument("--cps", default=30, type=int)
-    p.add_argument("--checkpoint-every", default=1_000_000, type=int)
-    p.add_argument("--gate-every", default=500_000, type=int)
-    p.add_argument("--eval-every", default=3_000_000, type=int)
-    p.add_argument("--gate-pairs", default=32, type=int)
-    p.add_argument("--eval-replicas", default=2, type=int)
-    p.add_argument("--direct-pairs", default=48, type=int)
+    p.add_argument("--attacks", type=int, choices=(1, 2, 3))
+    for field in ("cps", "checkpoint_every", "gate_every", "eval_every", "gate_pairs", "eval_replicas", "direct_pairs"):
+        p.add_argument("--" + field.replace("_", "-"), type=int)
     return p
+
+
+def resolve_options(args, resume):
+    for key, default in DEFAULTS.items():
+        inherited = resume.config.get(key, default) if resume else default
+        specified = getattr(args, key)
+        if specified is None:
+            setattr(args, key, inherited)
+        elif resume and key not in MUTABLE and specified != inherited:
+            raise ValueError(f"continuation must preserve --{key.replace('_', '-')}")
+    if resume and args.output.resolve().is_relative_to(resume.source):
+        raise ValueError("continuation output must be outside the source run")
+    if args.rollout_backend == "native":
+        if args.native_library is None and resume and resume.config.get("native_library"):
+            args.native_library = Path(resume.config["native_library"])
+        if args.native_library is None:
+            raise ValueError("native collection requires a built --native-library")
+        from physics.native_event_wave import validate_library
+        validate_library(args.native_library)
+    elif args.native_library is not None:
+        raise ValueError("--native-library requires the native backend")
+    library_hash = digest(args.native_library) if args.native_library else None
+    if resume and not args.allow_backend_change and (
+        args.rollout_backend != resume.config.get("rollout_backend", "python")
+        or args.width != resume.config["width"]
+        or library_hash != resume.config.get("native_library_sha256")
+    ):
+        raise ValueError("changing the collector, width or library requires --allow-backend-change after parity review")
+    return library_hash
+
+
+def contract(spec, snapshots, critic_hash):
+    return dict(schema=spec.manifest(), gamma=1., gae=.95, actor_lr=1e-4, critic_lr=LR,
+                references={n: sha256(blob).hexdigest() for n, blob in snapshots.items()},
+                critic_sha256=critic_hash, gates=GATES, stages=STAGES)
+
+
+def evaluation_banks(label, peers):
+    return {("sampled", f"foundation:{opponent}") for opponent, _, _ in GATES} | {
+        (mode, bank) for mode in ("sampled", "greedy")
+        for bank in ("crossed", "retention", *LEARNED, *(f"peer:{peer}" for peer in peers if peer != label))
+    }
+
+
+def recover_legacy(state, rows, completed, config):
+    """Rebuild fields absent from the original runner's per-lineage checkpoints."""
+    label = f"v2-{state['seed']}"
+    local = [row for row in rows if row.get("lineage") == label]
+    updates = [row for row in local if row["kind"] == "update"]
+    ticks = state["ticks"]
+    if (len(updates) != state["updates"] or sum(row["rollout_fights"] for row in updates) != state["ordinal"]
+            or (updates[-1]["ticks"] if updates else 0) != ticks
+            or sum(row["rollout_ticks"] for row in updates) != ticks):
+        raise ValueError(f"legacy progress counters disagree for {label}")
+    gates = [row for row in local if row["kind"] == "gate"]
+    gate = gates[-1] if gates else None
+    stage = gate["stage"] if gate else STAGES[0]
+    passes = gate["consecutive"] if gate and gate["stage"] != STAGES[-1] else 0
+    baselines = {}
+    for row in local:
+        if row["kind"] == "evaluation" and row.get("win_point_change") == 0:
+            baselines.setdefault((row["bank"], row["mode"]), (row["result"]["win"], row["wall_seconds"]))
+    by_tick = defaultdict(set)
+    for key_label, when, bank, mode in completed:
+        if key_label == label:
+            by_tick[when].add((mode, bank.split("@")[0]))
+    required = evaluation_banks(label, tuple(f"v2-{seed}" for seed in config["seeds"]))
+    last = max((when for when, banks in by_tick.items() if required <= banks), default=None)
+    return dict(state, stage=stage, passes=passes, probe=gate["probe"] if gate else 0,
+                train_seconds=updates[-1]["active_seconds"] if updates else 0.,
+                next_save=(ticks//config["checkpoint_every"]+1)*config["checkpoint_every"],
+                next_gate=(gate["ticks"] if gate else 0) + config["gate_every"],
+                next_eval=((last or 0)//config["eval_every"]+1)*config["eval_every"],
+                baseline=baselines, last_evaluation=last)
 
 
 def main():
     p = parser()
     args = p.parse_args()
+    try:
+        resume = read_resume(args.resume_from) if args.resume_from else None
+        library_hash = resolve_options(args, resume)
+    except (OSError, ValueError) as exc:
+        p.error(str(exc))
     if (min(args.ticks, args.seconds, args.fights, args.width, args.cps, args.checkpoint_every,
             args.gate_every, args.eval_every, args.gate_pairs, args.eval_replicas, args.direct_pairs) <= 0
             or args.ticks < MAX_FIGHT or args.workers < 1 or len(set(args.seeds)) != len(args.seeds)
             or any(seed < 0 for seed in args.seeds)):
         p.error("require positive bounds, at least 300 ticks, and unique nonnegative seeds")
 
-    if args.rollout_backend == "native":
-        if args.native_library is None or not args.native_library.is_file():
-            p.error("native collection requires a built --native-library")
-        from physics.native_event_wave import validate_library
-        validate_library(args.native_library)
     start = monotonic()
     torch.set_num_threads(1)
+    random.seed(args.seeds[0])
     spec = CombatSpec(args.attacks, args.cps, history=10)
     snapshots = references()
     frozen = ({label: load_snapshot(data) for label, data in snapshots.items()}
               if args.rollout_backend == "native" else {})
-    critic_path = Path("out/critic-probe-independent-v1/pretrained.pt")
-    critic_data = critic_path.read_bytes()
+    critic_data = PRETRAINED_CRITIC.read_bytes()
     pretrained = torch.load(BytesIO(critic_data), map_location="cpu", weights_only=True)
+    semantics = contract(spec, snapshots, sha256(critic_data).hexdigest())
+    if resume and resume.config.get("torch_version", str(torch.__version__)) != str(torch.__version__):
+        p.error("continuation requires the same PyTorch version")
+    if resume and any(json.dumps(value, sort_keys=True) != json.dumps(resume.config.get(key), sort_keys=True)
+                      for key, value in semantics.items()):
+        p.error("source and current training schema, mechanics settings or frozen references differ")
+    wall_base = resume.wall_seconds if resume else 0.
+    evaluation_width = resume.config.get("evaluation_width", resume.config["width"]) if resume else args.width
+    completed = complete_evaluations(resume.rows) if resume else set()
+    lineages = [Lineage(seed, spec, pretrained, args.checkpoint_every, args.eval_every, args.gate_every)
+                for seed in args.seeds]
+    if resume:
+        states = {state["seed"]: state for state in resume.states}
+        if len(resume.states) != len(lineages) or set(states) != set(args.seeds):
+            p.error("source does not contain exactly the configured lineages")
+        for learner in lineages:
+            state = states[learner.seed]
+            learner.restore(state if resume.rng is not None else
+                            recover_legacy(state, resume.rows, completed, resume.config))
+        if any(learner.ticks > args.ticks for learner in lineages):
+            p.error("--ticks cannot be below source progress")
+        restore_rng(resume.rng)
     args.output.mkdir(parents=True, exist_ok=False)
-    config = dict(vars(args), output=str(args.output),
+    history = resume.copy_into(args.output) if resume else {}
+    config = dict(vars(args), output=str(args.output), resume_from=str(resume.source) if resume else None,
                   native_library=str(args.native_library.resolve()) if args.native_library else None,
-                  native_library_sha256=sha256(args.native_library.read_bytes()).hexdigest() if args.native_library else None,
-                  schema=spec.manifest(), gamma=1., gae=.95,
-                  actor_lr=1e-4, critic_lr=LR, commit=subprocess.check_output(("git", "rev-parse", "HEAD"), text=True).strip(),
-                  references={n: sha256(blob).hexdigest() for n, blob in snapshots.items()},
-                  critic_sha256=sha256(critic_data).hexdigest(), gates=GATES, stages=STAGES)
-    (args.output / "config.json").write_text(json.dumps(config, indent=2) + "\n")
+                  native_library_sha256=library_hash, evaluation_width=evaluation_width, **semantics,
+                  commit=subprocess.check_output(("git", "rev-parse", "HEAD"), text=True).strip(),
+                  torch_version=str(torch.__version__))
+    config_path = args.output / "config.json"
+    with config_path.open("x") as stream:
+        stream.write(json.dumps(config, indent=2) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    config_hash = digest(config_path)
     (args.output / "pid").write_text(f"{os.getpid()}\n")
     interrupted = False
 
@@ -292,20 +419,21 @@ def main():
     def stopping():
         return interrupted or (args.output / "STOP").exists() or monotonic() - start >= args.seconds
 
-    lineages = [Lineage(seed, spec, pretrained, args.checkpoint_every, args.eval_every, args.gate_every)
-                for seed in args.seeds]
-    history = {}
     for learner in lineages:
         learner.save(args.output)
 
-    with (args.output / "progress.jsonl").open("x", buffering=1) as progress, \
-         (args.output / "evaluation.jsonl").open("x", buffering=1) as evaluation, \
+    def wall_time():
+        return wall_base + monotonic() - start
+
+    mode = "a" if resume else "x"
+    with (args.output / "progress.jsonl").open(mode, buffering=1) as progress, \
+         (args.output / "evaluation.jsonl").open(mode, buffering=1) as evaluation, \
          ProcessPoolExecutor(args.workers, mp_context=get_context("spawn"), initializer=initialize,
                              initargs=(spec, snapshots)) as pool:
         def log(kind, learner=None, **fields):
             identity = {} if learner is None else dict(lineage=learner.label, ticks=learner.ticks,
                 updates=learner.updates, stage=STAGES[learner.stage], active_seconds=learner.train_seconds)
-            row = dict(kind=kind, wall_seconds=monotonic()-start, **identity, **fields)
+            row = dict(kind=kind, wall_seconds=wall_time(), **identity, **fields)
             encoded = json.dumps(row)
             print(encoded, file=progress, flush=True)
             print(encoded, flush=True)
@@ -314,61 +442,95 @@ def main():
         def score_bank(learner, label, jobs, mode, *, opponents=None, reciprocal=False):
             saved = state_bytes(learner.actor.state_dict()) if learner else None
             sampled = mode == "sampled"
-            raw = collect(pool, saved, jobs, opponents=opponents, sampled=sampled, width=args.width)
+            raw = collect(pool, saved, jobs, opponents=opponents, sampled=sampled, width=evaluation_width)
             if reciprocal and not stopping():
                 reverse = [replace(j, side=1-j.side) for j in jobs]
                 raw.extend(collect(pool, saved, reverse, opponents=opponents, sampled=sampled,
-                                   width=args.width, swap=True))
+                                   width=evaluation_width, swap=True))
             rows = [bout.row for bout in raw]
             result = summary(rows)
             fields = {}
             key = label, mode
             if learner is not None and label != "gate" and (not reciprocal or len(rows) == 2*len(jobs)):
-                initial, seconds = learner.baseline.setdefault(key, (result["win"], monotonic()-start))
+                initial, seconds = learner.baseline.setdefault(key, (result["win"], wall_time()))
                 change = 100 * (result["win"] - initial)
                 fields = dict(win_point_change=change,
                               win_points_per_million_ticks=change * 1e6 / learner.ticks if learner.ticks else None,
-                              win_points_per_wall_hour=change * 3600 / max(monotonic()-start-seconds, 1.))
+                              win_points_per_wall_hour=change * 3600 / max(wall_time()-seconds, 1.))
             event = log("evaluation", learner, bank=label, mode=mode, result=result,
                         **({"lineage": "B-73907", "ticks": 0} if learner is None else {}),
                         complete=not reciprocal or len(rows) == 2*len(jobs), **fields)
             print(json.dumps(dict(**event, rows=rows, by_armor=stratify(rows, armor_group),
                                   by_rtt=stratify(rows, latency_group), by_distance=stratify(rows, lambda r: r["band"]),
                                   by_rival=stratify(rows, lambda r: r["rival"]))), file=evaluation, flush=True)
+            if event["complete"] and label != "gate":
+                completed.add(evaluation_key(event))
             return result
 
         def evaluate(learner):
+            def bank(label, jobs, mode, **kwargs):
+                identity = (learner.label, learner.ticks) if learner else ("B-73907", 0)
+                key = (*identity, label, mode)
+                if key not in completed and not stopping():
+                    score_bank(learner, label, jobs, mode, **kwargs)
+                return key in completed
+
             if learner is not None:
                 for stage, (opponent, _, _) in enumerate(GATES):
-                    if stopping():
-                        return
-                    score_bank(learner, f"foundation:{opponent}", gate_jobs(stage, 0, args.gate_pairs), "sampled")
+                    if not bank(f"foundation:{opponent}", gate_jobs(stage, 0, args.gate_pairs), "sampled"):
+                        return False
             for mode in ("sampled", "greedy"):
-                if stopping():
-                    return
-                score_bank(learner, "crossed", panel_jobs(args.eval_replicas), mode)
-                if stopping():
-                    return
-                score_bank(learner, "retention", retention_jobs(args.direct_pairs), mode)
+                if not bank("crossed", panel_jobs(args.eval_replicas), mode):
+                    return False
+                if not bank("retention", retention_jobs(args.direct_pairs), mode):
+                    return False
                 if learner is None:
                     continue
                 for rival in LEARNED:
-                    if stopping():
-                        return
-                    score_bank(learner, rival, direct_jobs(rival, args.direct_pairs), mode, reciprocal=True)
+                    if not bank(rival, direct_jobs(rival, args.direct_pairs), mode, reciprocal=True):
+                        return False
                 for peer in lineages:
-                    if peer is learner or stopping():
+                    if peer is learner:
                         continue
                     data = state_bytes(peer.actor.state_dict())
-                    score_bank(learner, f"peer:{peer.label}@{peer.ticks}", direct_jobs(peer.label, args.direct_pairs),
-                               mode, opponents={peer.label: data}, reciprocal=True)
+                    if not bank(f"peer:{peer.label}@{peer.ticks}", direct_jobs(peer.label, args.direct_pairs),
+                                mode, opponents={peer.label: data}, reciprocal=True):
+                        return False
             if learner is not None:
                 learner.last_evaluation = learner.ticks
+            return True
 
-        log("started", pid=os.getpid(), stage_names=STAGES)
+        archive_hashes = {}
+
+        def checkpoint():
+            save_bundle(args.output, lineages, history, progress, evaluation, wall_time(), config_hash, archive_hashes)
+
+        def scheduled(learner):
+            if not stopping() and learner.stage < len(GATES) and learner.ticks >= learner.next_gate:
+                learner.probe += 1
+                result = score_bank(learner, "gate", gate_jobs(learner.stage, learner.probe, args.gate_pairs), "sampled")
+                rival, minimum, max_timeout = GATES[learner.stage]
+                passed = result["win"] >= minimum and result["timeouts"] <= max_timeout
+                learner.passes = learner.passes + 1 if passed else 0
+                learner.next_gate = learner.ticks + args.gate_every
+                if learner.passes >= 2:
+                    learner.stage += 1
+                    learner.passes = 0
+                log("gate", learner, rival=rival, passed=passed, consecutive=learner.passes, probe=learner.probe)
+            if not stopping() and learner.ticks >= learner.next_eval:
+                learner.save(args.output)
+                if evaluate(learner):
+                    learner.next_eval = (learner.ticks // args.eval_every + 1) * args.eval_every
+
+        log("resumed" if resume else "started", pid=os.getpid(), stage_names=STAGES,
+            source=str(resume.source) if resume else None, backend=args.rollout_backend)
+        checkpoint()
         evaluate(None)
         for learner in lineages:
-            evaluate(learner)
+            if learner.ticks == 0 and learner.last_evaluation is None:
+                evaluate(learner)
+            scheduled(learner)
+        checkpoint()
         while not stopping():
             active = [learner for learner in lineages if learner.ticks + MAX_FIGHT <= args.ticks]
             if not active:
@@ -411,33 +573,21 @@ def main():
                 grad_norm=sum(x[0] for x in audit)/len(audit),
                 clip_fraction=sum(x[2] for x in audit)/sum(x[4] for x in audit), **fit)
 
-            if learner.ticks >= learner.next_save:
-                path = learner.save(args.output)
+            save_due = learner.ticks >= learner.next_save
+            if save_due:
                 learner.next_save = (learner.ticks // args.checkpoint_every + 1) * args.checkpoint_every
+                path = learner.save(args.output)
                 if learner.stage == len(GATES):
                     # Checkpoints retain full optimizer state; keep compact immutable opponent copies.
                     label = f"{learner.label}@{learner.ticks}"
                     target = args.output / f"historical-{label}.pt"
-                    atomic_save(learner.actor.state_dict(), target)
+                    durable_save(learner.actor.state_dict(), target)
                     history[label] = target
                     log("archived", learner, label=label, checkpoint=path.name, weights=target.name)
 
-            if not stopping() and learner.stage < len(GATES) and learner.ticks >= learner.next_gate:
-                learner.probe += 1
-                result = score_bank(learner, "gate", gate_jobs(learner.stage, learner.probe, args.gate_pairs), "sampled")
-                rival, minimum, max_timeout = GATES[learner.stage]
-                passed = result["win"] >= minimum and result["timeouts"] <= max_timeout
-                learner.passes = learner.passes + 1 if passed else 0
-                learner.next_gate = learner.ticks + args.gate_every
-                if learner.passes >= 2:
-                    learner.stage += 1
-                    learner.passes = 0
-                log("gate", learner, rival=rival, passed=passed, consecutive=learner.passes, probe=learner.probe)
-
-            if not stopping() and learner.ticks >= learner.next_eval:
-                learner.save(args.output)
-                evaluate(learner)
-                learner.next_eval = (learner.ticks // args.eval_every + 1) * args.eval_every
+            scheduled(learner)
+            if save_due:
+                checkpoint()
 
         final = [str(learner.save(args.output)) for learner in lineages]
         if not stopping():
@@ -447,6 +597,7 @@ def main():
         reason = ("signal" if interrupted else "STOP" if (args.output / "STOP").exists()
                   else "time" if monotonic()-start >= args.seconds else "ticks")
         log("finished", reason=reason, checkpoints=final, ticks_by_lineage={l.label: l.ticks for l in lineages})
+        checkpoint()
 
 
 if __name__ == "__main__":
