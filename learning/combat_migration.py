@@ -1,6 +1,7 @@
 """Exact frozen execution and optional trainable expansion to flat-bedwars-v2."""
 
 from functools import lru_cache
+from math import log
 
 import torch
 from torch import nn
@@ -85,7 +86,7 @@ class ExpandedActor(nn.Module):
             nn.init.zeros_(self.output.weight)
             nn.init.zeros_(self.output.bias)
 
-    def forward(self, visible, attack_mask, *, legacy=None, unlock=False):
+    def forward(self, visible, attack_mask, *, legacy=None, unlock=False, new_action_mass=None):
         state = self.encoder(visible)
         heads = self.output(state).split(self.spec.sizes, -1)
         if self.frozen is not None:
@@ -102,7 +103,12 @@ class ExpandedActor(nn.Module):
                 if indices.max() >= residual.shape[-1]:
                     raise ValueError("expanded head omits a legacy action")
                 if unlock:
-                    floor = (prior.min(-1, keepdim=True).values - 8.).expand_as(residual)
+                    n_new = residual.shape[-1] - prior.shape[-1]
+                    if new_action_mass is not None and n_new:
+                        floor = (prior.logsumexp(-1, keepdim=True)
+                                 + log(new_action_mass / ((1 - new_action_mass) * n_new))).expand_as(residual)
+                    else:
+                        floor = (prior.min(-1, keepdim=True).values - 8.).expand_as(residual)
                 else:
                     floor = torch.full_like(residual, -torch.inf)
                 expanded.append(residual + floor.scatter(-1, indices, prior))
