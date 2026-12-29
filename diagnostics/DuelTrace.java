@@ -187,6 +187,7 @@ public final class DuelTrace {
         state.addProperty("pitch", p.z);
         state.addProperty("ground", p.C);
         state.addProperty("sprinting", p.aw());
+        state.addProperty("sneaking", p.av());
         state.addProperty("blocking", p.bW());
         state.addProperty("fall", p.O);
         state.addProperty("health", p.bn());

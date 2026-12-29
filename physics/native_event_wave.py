@@ -12,13 +12,15 @@ from physics.damage import Weapon
 from physics.duel import TargetingYaw
 from physics.equipment import ArmorMaterial
 from physics.movement import ClientMovement, FlatGround, MovementInput
+from physics.terrain import Terrain
+from physics.terrain_observation import patch_width
 
 Vec = c.c_double * 3
 Spatial = c.c_double * 16
 Time = c.c_int64
 Int = c.c_int32
 _SIZE = 2
-_WAVE_ABI = 5
+_WAVE_ABI = 6
 LEGACY_WIDTH = 99
 _WEAPONS = tuple(Weapon)
 _MATERIALS = (None, *ArmorMaterial)
@@ -53,6 +55,24 @@ class WaveStage(IntEnum):
     SERVER_TICK = 5
     TARGET_PICK = 6
     HIT_RESULT = 7
+
+
+class Deadline(IntEnum):
+    OPEN = 0
+    LEGACY_TIMEOUT = 1
+    TRUNCATE = 2
+
+
+class NativeEnd(IntEnum):
+    RUNNING = 0
+    DEATH = 1
+    VOID = 2
+    TIMEOUT = 3
+    TRUNCATED = 4
+
+
+class Tile(c.Structure):
+    _fields_ = [(name, Int) for name in ("x_min", "z_min", "x_max", "z_max")]
 
 
 class Motion(c.Structure):
@@ -182,8 +202,8 @@ class Impulse(c.Structure):
 class Plan(c.Structure):
     _fields_ = [("frames", Span * _SIZE), ("deadlines", Span), ("impulses", Span),
                 ("outbound_delays", Span * _SIZE), ("inbound_delays", Span * _SIZE), ("swing_delays", Span * _SIZE),
-                ("floor", c.c_double), ("slipperiness", c.c_double),
-                ("outbound", Time * _SIZE), ("inbound", Time * _SIZE), ("first_player", Int), ("tracker", Int), ("combat", Int)]
+                ("platforms", Span), ("floor", c.c_double), ("slipperiness", c.c_double), ("void_y", c.c_double),
+                ("outbound", Time * _SIZE), ("inbound", Time * _SIZE), ("first_player", Int), ("tracker", Int), ("combat", Int), ("terrain", Int), ("end", Int)]
 
 
 class Packet(c.Structure):
@@ -225,7 +245,7 @@ class Fixture:
     state: State
     frames: tuple  # each player has (frame time, commands), or (frame time, tick count) for V2
     deadlines: tuple
-    world: FlatGround = FlatGround(4)
+    world: FlatGround | Terrain = FlatGround(4)
     outbound: tuple = (0, 0)
     first_player: int = 0
     impulses: tuple = ()  # (receipt time, raw S12 or None for a substituted stack, player)
@@ -237,6 +257,7 @@ class Fixture:
     combat: CombatSeed | None = None
 
     link_random: LinkRandom | None = None
+    end: Deadline = Deadline.LEGACY_TIMEOUT
 
     @classmethod
     def fight(cls, setups, frames, deadlines, *, seed=0, latency_ms=((None, None), (None, None)),
@@ -264,8 +285,15 @@ class WaveInputs:
         states, plans, frames, cmds, deadlines, impulses, delays = [], [], [], [], [], [], []
         tracked, combat_seeds = [], []
         action_count = 0
-        rngs = []
+        rngs, tiles = [], []
         for arena in fixtures:
+            terrain = arena.world if isinstance(arena.world, Terrain) else None
+            spawn = terrain.admits_spawn if terrain is not None else lambda p: p[1] >= arena.world.height
+            if not isinstance(arena.end, Deadline):
+                raise ValueError("invalid native deadline mode")
+            platform_span = Span(len(tiles), len(terrain.platforms) if terrain is not None else 0)
+            if terrain is not None:
+                tiles.extend(Tile(t.x_min, t.z_min, t.x_max, t.z_max) for t in terrain.platforms)
             if not 0 < arena.world.slipperiness <= 1 or not isfinite(arena.world.height):
                 raise ValueError("invalid flat floor")
             if not arena.deadlines or not increasing(arena.deadlines):
@@ -282,11 +310,11 @@ class WaveInputs:
                    or (wire is not None and (len(wire) != 3 or any(not -32768 <= q <= 32767 for q in wire)))
                    for _, wire, player in arena.impulses):
                 raise ValueError("invalid velocity packet")
-            if any(not all(isfinite(x) for x in (*p.position, *p.velocity)) or p.position[1] < arena.world.height
+            if any(not all(isfinite(x) for x in (*p.position, *p.velocity)) or not spawn(tuple(p.position))
                    or p.jump_ticks < 0 or p.sprint_ticks < 0 for p in arena.state.local):
                 raise ValueError("invalid initial client movement")
             if any(not all(isfinite(x) for x in (*p.feet, *p.velocity, p.yaw, p.pitch, p.fall))
-                   or p.feet[1] < arena.world.height or abs(p.yaw) > 1e6 for p in arena.state.server):
+                   or not spawn(tuple(p.feet)) or abs(p.yaw) > 1e6 for p in arena.state.server):
                 raise ValueError("invalid initial server movement")
             if arena.targeting not in _TRACKING_MODES:
                 raise ValueError("invalid tracker targeting mode")
@@ -369,13 +397,15 @@ class WaveInputs:
                 swing_spans.append(Span(len(delays), len(samples)))
                 delays.extend(samples)
             plans.append(Plan((Span * 2)(*frame_spans), deadline_span, impulse_span, (Span * 2)(*delay_spans),
-                              (Span * 2)(*inbound_spans), (Span * 2)(*swing_spans), arena.world.height, arena.world.slipperiness,
+                              (Span * 2)(*inbound_spans), (Span * 2)(*swing_spans), platform_span,
+                              arena.world.height, arena.world.slipperiness, terrain.void_y if terrain else 0.,
                               (Time * 2)(*arena.outbound), (Time * 2)(*arena.inbound),
-                              arena.first_player, _TRACKING_MODES[arena.targeting], arena.combat is not None))
+                              arena.first_player, _TRACKING_MODES[arena.targeting], arena.combat is not None, terrain is not None, arena.end))
         self.visible = bool(tracked) and all(tracked)
         self.link_random = ((LinkRandom * len(rngs))(*(rng or LinkRandom() for rng in rngs))
                             if any(rng is not None for rng in rngs) else None)
         self.combat_seeds = (CombatSeed * len(states))(*combat_seeds)
+        self.tiles = (Tile * len(tiles))(*tiles)
         self.states = (State * len(states))(*states)
         self.plans = (Plan * len(plans))(*plans)
         self.frames = (Frame * len(frames))(*frames)
@@ -396,7 +426,7 @@ def validate_library(library):
 class EventWave:
     def __init__(self, library, inputs):
         self.lib = lib = validate_library(library)
-        lib.swordbot_wave_new.argtypes = [c.POINTER(State), c.POINTER(Plan), c.POINTER(CombatSeed), c.POINTER(LinkRandom), PolicySpec, c.c_size_t]
+        lib.swordbot_wave_new.argtypes = [c.POINTER(State), c.POINTER(Plan), c.POINTER(CombatSeed), c.POINTER(LinkRandom), PolicySpec, c.c_size_t, c.POINTER(Tile), c.c_size_t]
         lib.swordbot_wave_new.restype = c.c_void_p
         lib.swordbot_wave_delete.argtypes = [c.c_void_p]
         lib.swordbot_wave_delete.restype = None
@@ -415,6 +445,10 @@ class EventWave:
         lib.swordbot_wave_submit_v2.restype = Int
         lib.swordbot_wave_ppo_rows.argtypes = [c.c_void_p, *([c.POINTER(c.POINTER(c.c_float))] * 2)]
         lib.swordbot_wave_ppo_rows.restype = None
+        lib.swordbot_wave_floor_patch.argtypes = [c.c_void_p, Int, c.POINTER(c.c_float), c.c_size_t]
+        lib.swordbot_wave_floor_patch.restype = Int
+        lib.swordbot_wave_end_reasons.argtypes = [c.c_void_p, c.POINTER(Int)]
+        lib.swordbot_wave_end_reasons.restype = None
         lib.swordbot_wave_ticks.argtypes = [c.c_void_p, c.POINTER(Int)]
         lib.swordbot_wave_ticks.restype = None
         lib.swordbot_wave_combat_state.argtypes = [c.c_void_p, c.POINTER(Int), c.POINTER(Damage)]
@@ -424,8 +458,8 @@ class EventWave:
         lib.swordbot_wave_trace.argtypes = [c.c_void_p, c.POINTER(c.c_size_t)]
         lib.swordbot_wave_trace.restype = c.POINTER(Trace)
         self.inputs = inputs
-        self._policy_count = 0
-        self.handle = lib.swordbot_wave_new(inputs.states, inputs.plans, inputs.combat_seeds, inputs.link_random, inputs.policy_spec, len(inputs.states))
+        self._policy_count = self._request_count = 0
+        self.handle = lib.swordbot_wave_new(inputs.states, inputs.plans, inputs.combat_seeds, inputs.link_random, inputs.policy_spec, len(inputs.states), inputs.tiles, len(inputs.tiles))
         if self.handle is None:
             raise MemoryError("could not allocate native movement shard")
 
@@ -481,6 +515,7 @@ class EventWave:
         count = self.lib.swordbot_wave_ready(self.handle, data.frames, data.deadlines, data.impulses, data.delays,
                                              server_limit, trace, c.byref(output), c.byref(features), c.byref(obs), c.byref(mask))
         self._check_count(count)
+        self._request_count = count
         return count, output, features, obs, mask
 
     def ready_policy(self, server_limit, *, trace=False):
@@ -540,7 +575,7 @@ class EventWave:
         self._check_count(result)
         if not result:
             raise ValueError("submit one legal v2 action per pending request")
-        self._policy_count = 0
+        self._policy_count = self._request_count = 0
 
     def submit(self, actions, count=None, *, trace=False):
         if self.handle is None:
@@ -555,6 +590,26 @@ class EventWave:
         self._check_count(result)
         if not result:
             raise ValueError("submit exactly one valid action for each pending request")
+        self._request_count = 0
+
+    def floor_patches(self, radius):
+        """Owned contiguous float32 terrain rows at the pending decision boundaries."""
+        import torch
+        width = patch_width(radius)
+        if self.handle is None or not self._request_count:
+            raise RuntimeError("expected pending client decisions")
+        result = torch.empty((self._request_count, width), dtype=torch.float32)
+        if not self.lib.swordbot_wave_floor_patch(self.handle, radius,
+                c.cast(result.data_ptr(), c.POINTER(c.c_float)), len(result)):
+            raise RuntimeError("could not encode terrain rows")
+        return result
+
+    def end_reasons(self):
+        if self.handle is None:
+            raise RuntimeError("shard is closed")
+        output = (Int * len(self.inputs.states))()
+        self.lib.swordbot_wave_end_reasons(self.handle, output)
+        return tuple(NativeEnd(reason) for reason in output)
 
     def states(self, output=None):
         if self.handle is None:
@@ -568,7 +623,7 @@ class EventWave:
         return output
 
     def combat_states(self):
-        """Return arena outcome codes and flat arena-major server damage snapshots."""
+        """Return arena outcomes (winner 0/1, timeout -1, running -2, truncation -3, draw -4) and damage."""
         if self.handle is None:
             raise ValueError("shard is closed")
         size = len(self.inputs.states)

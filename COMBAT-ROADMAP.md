@@ -23,3 +23,10 @@ Treat client-visible observations as partial and time-dependent. Skills should h
 The [first action and equipment stage](BEDWARS-ACTIONS.md) adds sneak, right-button press/hold/release, opt-in attack counts, unenchanted loadouts and independent starting HP. The next validation window focuses on live release-and-click timing. Stock targeting and the full-diamond V3/V4 baseline stay available for regression. Then validate enchantments against the mapped runtime and targeted localhost controls before enabling them in training. Later equipment and terrain stages can extend the same controls and client-visible observations as more right-click actions become meaningful.
 
 The existing scripted control path remains singleplayer and localhost only. Automated experiments run on controlled infrastructure.
+
+
+## Terrain and long-lived combat
+
+[Stage 1](TERRAIN-STAGE1.md) adds static platforms, bridges, missing floor, edge sneak and void elimination to the Python reference and native wave. The versioned client floor patch leaves frozen policies compatible. Validate edge and airborne knockback locally before training on these arenas.
+
+For future objectives, use natural termination and generous administrative limits. Distinguish true defeats from censored results. Collect bootstrapped fragments from live arenas so a long wait, defensive position or disengagement can span updates. Preserve existing benchmark time limits for comparisons. Extend the client observation contract when blocks, inventory, entities or strategic goals become actionable.

@@ -18,6 +18,7 @@ from physics.movement import ClientMovement, FlatGround, MovementInput, apply_ve
 
 from physics.scheduler import DuelScheduler, HealthUpdate, Stage
 from physics.trace_timing import timing_details
+from physics.terrain import Platform, Terrain
 
 
 ITEMS = {
@@ -187,13 +188,14 @@ def inspect_attacks(rows, metrics, attributes=None):
 def server_state(state):
     return ServerState(tuple(state["pos"]), tuple(state["motion"]), state["ground"],
                        state["yaw"], state["pitch"], state["sprinting"], state["fall"],
-                       weapon(state["item"]), damage_state(state), attack_damage(weapon(state["item"])))
+                       weapon(state["item"]), damage_state(state), attack_damage(weapon(state["item"])),
+                       sneaking=state.get("sneaking", False))
 
 
-def inspect_moves(rows, metrics, floor_height):
+def inspect_moves(rows, metrics, floor_height, terrain=None):
     """Compare the shadow step at each complete movement-handler boundary."""
     begin = None
-    world = FlatGround(floor_height)
+    world = terrain if terrain is not None else FlatGround(floor_height)
     for row in rows:
         if row["type"] == "move_begin":
             if begin is not None:
@@ -233,7 +235,8 @@ def client_input_edges(rows):
 def action(row, presses, opponent, block_source, *, attack_edges=None, use_released=None, mapped_client=False):
     keys = row["keys"]
     return DuelAction(
-        movement=MovementInput(keys["w"], keys["s"], keys["a"], keys["d"], keys["jump"], keys["sprint"]),
+        movement=MovementInput(keys["w"], keys["s"], keys["a"], keys["d"], keys["jump"], keys["sprint"],
+                               keys.get("sneak", False)),
         yaw=row["me"]["yaw" if mapped_client else "headYaw"], pitch=row["me"]["pitch"], attack_presses=presses.count(opponent) if attack_edges is None else attack_edges,
         attack_held=keys["attack"], block=row["me"]["blocking"] if block_source == "observed" else keys["use"],
         use_released=use_released,
@@ -242,11 +245,15 @@ def action(row, presses, opponent, block_source, *, attack_edges=None, use_relea
 
 
 def replay(server, clients, after, count, floor_height, seed, block_source="key", schedule="causal",
-           attack_source="wire", mapped_client=True, observation_sample=None, *, targeting_yaw=TargetingYaw.HEAD):
+           attack_source="wire", mapped_client=True, observation_sample=None, *, targeting_yaw=TargetingYaw.HEAD,
+           terrain=None):
     ids = tuple(rows[0]["me"] for rows in clients)
     if ids[0] == ids[1]:
         raise ValueError("the two client captures must represent distinct players")
     client_ticks = tuple(index_client(rows) for rows in clients)
+    if terrain is not None and any("sneak" not in row["keys"]
+                                   for ticks in client_ticks for row, _, _ in ticks.values()):
+        raise ValueError("terrain replay requires client key snapshots with sneak")
     edges = tuple(client_input_edges(rows) for rows in clients)
     if (block_source == "edge" or attack_source == "edge") and not all(r[0].get("timing") for r in clients):
         raise ValueError("input-edge replay requires timing captures from both clients")
@@ -278,12 +285,13 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
                 or not own["me"]["ground"] or not s["ground"] or own["me"]["blocking"] != s["blocking"]):
             raise ValueError("choose a settled baseline outside hurt resistance and sprint, with matching block state")
         setups.append(PlayerSetup(
-            ClientMovement(tuple(own["me"]["pos"]), tuple(own["motion"]), own["me"]["ground"]),
+            ClientMovement(tuple(own["me"]["pos"]), tuple(own["motion"]), own["me"]["ground"],
+                           sneaking=own["me"].get("sneaking", False)),
             damage_state(s), weapon(s["item"]), own["me"]["yaw"], own["me"]["pitch"], s["fall"],
             tuple(s["motion"]),
         ))
     duel = Duel(*setups, seed=seed, config=DuelConfig(floor_height=floor_height, max_ticks=count,
-                                                    targeting_yaw=targeting_yaw))
+                                                    targeting_yaw=targeting_yaw, terrain=terrain))
     scheduler = DuelScheduler(duel, mapped_client=mapped_client) if schedule == "causal" else None
     metrics = Metrics()
     ordering = []
@@ -295,7 +303,7 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
         tick = server_anchor + offset
         rows = events[tick]
         inspect_attacks(rows, metrics, attributes)
-        inspect_moves(rows, metrics, floor_height)
+        inspect_moves(rows, metrics, floor_height, terrain)
         health_by_player = defaultdict(list)
         if compare_health_packets:
             for row in rows:
@@ -396,9 +404,9 @@ def replay(server, clients, after, count, floor_height, seed, block_source="key"
     return metrics, ordering, compared
 
 
-def packet_trajectories(rows, floor_height, limit=20):
+def packet_trajectories(rows, floor_height, limit=20, *, terrain=None):
     """Seed at the preceding client tick and replay passive ticks once per wire update."""
-    world = FlatGround(floor_height)
+    world = terrain if terrain is not None else FlatGround(floor_height)
     target = rows[0]["me"]
     pre = None
     active = None
@@ -416,7 +424,7 @@ def packet_trajectories(rows, floor_height, limit=20):
                 active = None
                 continue
             actual = row["me"]
-            active = step_movement(active, MovementInput(), world, yaw=actual["yaw"],
+            active = step_movement(active, MovementInput(sneak=bool(row["keys"].get("sneak"))), world, yaw=actual["yaw"],
                                    using_item=actual["blocking"])
             samples.append((math.dist(active.position, actual["pos"]), math.dist(active.velocity, row["motion"]),
                             actual["ground"], active.on_ground))
@@ -461,6 +469,8 @@ def main():
     parser.add_argument("--after", nargs=3, type=int, metavar=("SERVER_TICK", "A_TICK", "B_TICK"))
     parser.add_argument("--ticks", type=int, default=40)
     parser.add_argument("--floor-height", type=int, default=4)
+    parser.add_argument("--terrain", type=Path, help="explicit platform geometry from diagnostics.terrain_lab")
+    parser.add_argument("--targeting-yaw", choices=("head", "body"), default="head")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--block-source", choices=("key", "edge", "observed"), default="key")
     parser.add_argument("--client-model", choices=("mapped", "legacy"), default="mapped")
@@ -471,6 +481,11 @@ def main():
     parser.add_argument("--events", action="store_true", help="print server phase order in every attack tick")
     args = parser.parse_args()
     try:
+        terrain = None
+        if args.terrain is not None:
+            layout = json.loads(args.terrain.read_text())
+            tiles = tuple(Platform(**p) for p in layout.pop("platforms"))
+            terrain = Terrain(platforms=tiles, **layout)
         server = read_trace(args.server, 1, "shutdown")
         clients = tuple(read_trace(path, 2, "manual") for path in args.clients)
         if args.timing:
@@ -478,7 +493,7 @@ def main():
             return
         if args.packet_trajectories:
             for label, rows in zip("AB", clients):
-                for seq, samples in packet_trajectories(rows, args.floor_height):
+                for seq, samples in packet_trajectories(rows, args.floor_height, terrain=terrain):
                     if not samples:
                         print(f"{label} S12 seq {seq}: no passive samples")
                         continue
@@ -499,7 +514,8 @@ def main():
             return
         if args.ticks < 1:
             raise ValueError("--ticks must be positive")
-        metrics, ordering, compared = replay(server, clients, args.after, args.ticks, args.floor_height, args.seed, args.block_source, args.schedule, args.attack_source, args.client_model == "mapped")
+        metrics, ordering, compared = replay(server, clients, args.after, args.ticks, args.floor_height, args.seed, args.block_source, args.schedule, args.attack_source, args.client_model == "mapped",
+                                             targeting_yaw=TargetingYaw(args.targeting_yaw), terrain=terrain)
     except (KeyError, ValueError, OSError) as error:
         parser.error(str(error))
     print(f"Anchors server/A/B {tuple(args.after)}  |  seed {args.seed}  |  schedule {args.schedule}  |  client model {args.client_model}  |  block source {args.block_source}  |  attack source {args.attack_source}  |  open-loop ticks {compared}/{args.ticks}")

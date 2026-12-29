@@ -13,7 +13,7 @@ from physics.equipment import BEDWARS_ARMOR
 from physics.event_wave_benchmark import DeadlineClock, state_values
 from physics.item_use import RightClick
 from physics.movement import ClientMovement, MovementInput
-from physics.native_event_wave import Command, EventWave, Fixture, PacketKind, WaveInputs, WaveStage, build
+from physics.native_event_wave import Command, Deadline, EventWave, Fixture, PacketKind, WaveInputs, WaveStage, build
 from physics.scheduler import (ArmSwing, DuelScheduler, HealthUpdate, HurtUpdate, RemoteHurt,
                                SelectWeapon, Stage, SwordUse)
 from physics.tracking import RemoteFlags
@@ -58,8 +58,12 @@ def packet_native(p):
 
 
 def scheduler_for(fixture, players, seed):
-    duel = Duel(*players, seed=seed, config=DuelConfig(max_ticks=len(fixture.deadlines),
-                                                       targeting_yaw=fixture.targeting))
+    from physics.terrain import Terrain
+    terrain = fixture.world if isinstance(fixture.world, Terrain) else None
+    duel = Duel(*players, seed=seed, config=DuelConfig(
+        max_ticks=None if fixture.end is Deadline.OPEN else len(fixture.deadlines),
+        administrative_limit=fixture.end is Deadline.TRUNCATE, targeting_yaw=fixture.targeting,
+        floor_height=fixture.world.height, slipperiness=fixture.world.slipperiness, terrain=terrain))
     first = fixture.first_player
     streams = [[iter(values) if values else None for values in lanes]
                for lanes in (fixture.outbound_delays, fixture.inbound_delays, fixture.swing_delays)]

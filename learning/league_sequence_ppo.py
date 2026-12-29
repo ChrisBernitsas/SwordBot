@@ -11,6 +11,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from learning.curriculum_env import HEADS
 from learning.pilot import CHUNK, CLIP, EPOCHS, GAE, balanced_batches, lambda_returns
+from learning.trajectory import Boundary, fragment_advantages
 
 
 def selected_log_probs(logits, choices):
@@ -92,8 +93,18 @@ class Sequences:
         return states[valid]
 
 
-def credit_vectors(episodes, previous, actor_lambda):
+def credit_vectors(episodes, previous, actor_lambda, *, boundaries=None):
     """Keep critic targets at the baseline GAE lambda, independent of actor credit."""
+    if boundaries is not None:
+        def collect(lam):
+            out = [v for episode, end in zip(episodes, boundaries, strict=True) for v in fragment_advantages(
+                [d.reward for d in episode], [d.value for d in episode], end, gamma=1., gae_lambda=lam)]
+            return previous.new_tensor(out)
+
+        critic_adv = collect(GAE)
+        actor_adv = critic_adv if actor_lambda == GAE else collect(actor_lambda)
+        return actor_adv, critic_adv + previous
+
     critic_adv = torch.tensor([v for e in episodes for v in lambda_returns(e, 1., GAE)])
     if actor_lambda == GAE:
         actor_adv = critic_adv
@@ -165,7 +176,12 @@ def rollout_matrices(bouts):
 
 
 def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, verify=True,
-           actor_lambda=GAE, credit_audit=False, agreement_audit=False, optimizer_audit=None):
+           actor_lambda=GAE, credit_audit=False, agreement_audit=False, optimizer_audit=None, boundaries=None):
+    if boundaries is not None:
+        if len(boundaries) != len(bouts):
+            raise ValueError("expected one boundary per rollout fragment")
+        if actor.recurrent and any(end.kind is not Boundary.TERMINATED for end in boundaries):
+            raise ValueError("partial recurrent PPO requires a prefragment hidden-state prefix")
     steps = [step for bout in bouts for step in bout.trajectory]
     visible, extra = rollout_matrices(bouts)
     sequence = Sequences(visible, [len(b.trajectory) for b in bouts])
@@ -173,7 +189,10 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
     old = torch.tensor([d.log_prob for d in steps])
     if extra.shape != (len(steps), 3):
         raise ValueError("Missing aligned decision-time critic features")
-    actual = torch.tensor([b.row["reward"] for b in bouts for _ in b.trajectory])
+    terminal = ([True] * len(bouts) if boundaries is None else
+                [end.kind is Boundary.TERMINATED for end in boundaries])
+    terminal_rows = torch.tensor([terminal[i] for i, b in enumerate(bouts) for _ in b.trajectory])
+    actual = torch.tensor([b.row["reward"] for i, b in enumerate(bouts) if terminal[i] for _ in b.trajectory])
     with torch.no_grad():
         previous = critic(sequence.x, extra)
         for d, value in zip(steps, previous.tolist(), strict=True):
@@ -190,7 +209,7 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
             # Fixed independent B-73907 prefixes estimate the expectation in the teacher KL.
             teacher_rng = torch.Generator().manual_seed(seed ^ 0xA115F100)
             prefixes = torch.stack([torch.multinomial(h.exp(), 1, generator=teacher_rng).flatten() for h in ref_logs], -1)
-    advantages, target = credit_vectors([b.trajectory for b in bouts], previous, actor_lambda)
+    advantages, target = credit_vectors([b.trajectory for b in bouts], previous, actor_lambda, boundaries=boundaries)
     credit = {}
     if credit_audit:
         credit = dict(variance=advantages.var(unbiased=False).item(),
@@ -245,7 +264,7 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
             critic_optimizer.step()
             sizes.append(len(ids))
             entropy_values.append(entropy.detach().mean().item())
-    rmse = (previous - actual).square().mean().sqrt().item()
+    rmse = (previous[terminal_rows] - actual).square().mean().sqrt().item() if len(actual) else None
     return dict(parity=parity, batch_min=min(sizes), batch_max=max(sizes),
                 entropy=sum(entropy_values) / len(entropy_values), critic_rmse=rmse, decisions=len(steps), **credit)
 

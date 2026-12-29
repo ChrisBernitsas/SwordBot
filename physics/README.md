@@ -266,3 +266,8 @@ python3 -B -m physics.benchmark --mode causal --episodes 320 --workers 1 2 4 8 1
 ```
 
 The same command can use `direct` or `latency`. `--profile /tmp/sword.prof` records a single-worker profile. See [DUEL-BENCHMARK.md](../DUEL-BENCHMARK.md) for workload, measurement scope and the optimization plan.
+
+
+## Stage 1 terrain
+
+See [terrain, void and longer fights](../TERRAIN-STAGE1.md) for coplanar block collision, edge sneak, the separate client floor feature lane, native parity, the explicit administrative end reason and the localhost runbook. Infinite flat ground remains the reference for existing recording replays and frozen benchmarks.

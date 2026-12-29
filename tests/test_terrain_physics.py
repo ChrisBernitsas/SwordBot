@@ -1,0 +1,225 @@
+from dataclasses import replace
+from pathlib import Path
+from random import Random
+from shutil import which
+from tempfile import TemporaryDirectory
+import unittest
+
+from physics._math import float32
+from physics.damage import Weapon
+from physics.duel import AttackIntent, Duel, DuelAction, DuelConfig, EndReason, PlayerSetup, TargetingYaw
+from physics.geometry import player_bounds
+from physics.movement import ClientMovement, MovementInput, step_movement
+from physics.native_event_wave import Command, Deadline, EventWave, NativeEnd, PacketKind, WaveInputs, WaveStage, Fixture, build
+from physics.targeting import ClientTarget, ClientView, PickKind, pick_player
+from physics.terrain import Platform, Terrain, bridge_arena
+from physics.terrain_observation import floor_patch
+from test_native_combat_physics import reference, packet_native
+
+MS = 1_000_000
+
+
+def spawn(x, y, z, *, velocity=(0., -.0784, 0.), ground=True, yaw=0., weapon=Weapon.EMPTY_HAND):
+    return PlayerSetup(ClientMovement((x, y, z), velocity, ground), yaw=yaw, weapon=weapon)
+
+
+class TerrainReferenceTest(unittest.TestCase):
+    def test_grounding_sides_and_gap(self):
+        terrain = Terrain(4, (Platform(0, 0, 2, 2), Platform(3, 0, 5, 2)))
+        touch = terrain.move((1., 5., 1.), (0., -1., 0.))
+        self.assertEqual(touch.position[1], 4.)
+        self.assertFalse(touch.clipped_y)
+        self.assertTrue(terrain.move(touch.position, (0., -.1, 0.)).clipped_y)
+        self.assertEqual(terrain.move((2.5, 4., 1.), (0., -.4, 0.)).position[1], 3.6)
+        side = terrain.move((2.5, 3.4, 1.), (.8, -.1, 0.))
+        self.assertTrue(side.clipped_x)
+        self.assertAlmostEqual(side.position[0], 3. - player_bounds((0., 0., 0.)).maximum[0])
+        # Y is resolved before X, so walking outward can leave the edge on a grounded tick.
+        edge = terrain.move((1.9, 4., 1.), (.5, -.08, 0.))
+        self.assertTrue(edge.clipped_y)
+        self.assertFalse(terrain.move(edge.position, (0., -.08, 0.)).clipped_y)
+        # A rising jumper from the hole can clear the side and land on the platform.
+        rising = terrain.move((2.5, 3.85, 1.), (1., .42, 0.))
+        self.assertFalse(rising.clipped_x)
+        self.assertTrue(terrain.move(rising.position, (0., -.5, 0.)).clipped_y)
+
+    def test_sneak_edge_diagonal_and_airborne(self):
+        terrain = Terrain(4, (Platform(0, 0, 1, 1),))
+        for dx, dz in ((.8, 0.), (0., .8), (.8, .8)):
+            start = ClientMovement((.9, 4., .9), (dx, -.08, dz), True)
+            guarded = step_movement(start, MovementInput(sneak=True), terrain, yaw=0)
+            self.assertLess(guarded.position[0], 1.3)
+            self.assertLess(guarded.position[2], 1.3)
+            friction = float32(float32(.6) * float32(.91))
+            self.assertEqual((guarded.velocity[0], guarded.velocity[2]), (dx * friction, dz * friction))
+            self.assertFalse(guarded.horizontal_collision)
+            airborne = step_movement(replace(start, on_ground=False), MovementInput(sneak=True), terrain, yaw=0)
+            self.assertEqual((airborne.position[0], airborne.position[2]), (.9+dx, .9+dz))
+        # A concave corner has independent X and Z support but no diagonal support.
+        l_shape = Terrain(4, (Platform(0, 0, 1, 2), Platform(1, 0, 2, 1)))
+        pos = l_shape.move((.9, 4., .9), (.8, -.08, .8), edge_sneak=True).position
+        self.assertTrue(min(pos[0], pos[2]) < 1.3)
+
+    def test_pick_block_on_platform_and_server_visibility(self):
+        terrain = Terrain(4, (Platform(0, 0, 4, 5),))
+        facing = ClientView((1.5, 4., .5), 0., 45.)
+        self.assertEqual(pick_player(facing, None, solid_cell=terrain.solid_cell).kind, PickKind.BLOCK)
+        above_hole = replace(facing, feet=(6.5, 4., .5))
+        self.assertEqual(pick_player(above_hole, None, solid_cell=terrain.solid_cell).kind, PickKind.MISS)
+        # A stale C02 within 6 blocks but out of visible range across the solid layer.
+        a = spawn(1.5, 4., .5)
+        b = spawn(1.5, .5, .5, ground=False)
+        duel = Duel(a, b, config=DuelConfig(terrain=terrain))
+        self.assertFalse(duel._resolve_attack(AttackIntent(0, 1)).admitted)
+        self.assertEqual(pick_player(facing, ClientTarget(1, player_bounds(b.movement.position)),
+                                     solid_cell=terrain.solid_cell).kind, PickKind.BLOCK)
+
+    def test_natural_termination_void_and_administrative_limit(self):
+        arena = bridge_arena(void_y=-1.)
+        safe = spawn(.5, 4., -2.)
+        falling = spawn(2., -.95, 2.5, velocity=(0., -.08, 0.), ground=False)
+        duel = Duel(safe, falling, config=DuelConfig(terrain=arena, max_ticks=None))
+        result = duel.step()
+        self.assertEqual(result.outcome.reason, EndReason.VOID)
+        self.assertEqual(result.outcome.winner, 0)
+        self.assertEqual(duel.clients[1].health, 0.)
+        natural = Duel(safe, spawn(.5, 4., 10.5), config=DuelConfig(terrain=arena, max_ticks=None))
+        for _ in range(310):
+            self.assertIsNone(natural.step().outcome)
+        cap = Duel(*natural_setups(), config=DuelConfig(max_ticks=1, administrative_limit=True))
+        capped = cap.step().outcome
+        self.assertTrue(capped.truncated)
+        self.assertIsNone(capped.winner)
+        self.assertEqual([p.damage.health for p in cap.server], [20., 20.])
+        falling_too = replace(falling, movement=replace(falling.movement, position=(4., -.95, 2.5)))
+        tie = Duel(falling, falling_too, config=DuelConfig(terrain=arena, max_ticks=1, administrative_limit=True))
+        self.assertEqual(tie.step().outcome.reason, EndReason.VOID)  # Natural resolution wins a simultaneous cap.
+        self.assertIsNone(tie.outcome.winner)
+
+    def test_tile_observations_distinguish_unknown_and_hole(self):
+        arena = bridge_arena()
+        patch = floor_patch(arena, (.25, 4., 3.75), 1, loaded=lambda x, z: x >= 0)
+        self.assertEqual(patch.values[:4], (.25, .75, 0., 1.))
+        self.assertEqual(patch.values[4:10], (0., 0., 1., 1., 1., 0.))
+
+
+def natural_setups():
+    return spawn(.5, 4., -2.), spawn(.5, 4., 10.5)
+
+
+@unittest.skipUnless(which("c++"), "native terrain requires a C++ compiler")
+class NativeTerrainTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        directory = TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls.library = build(Path(directory.name) / "terrain.so")
+
+    def compare(self, arena, players, frames, ticks, *, first=0, seed=0, deadline=Deadline.TRUNCATE):
+        deadlines = tuple(50 * MS * i for i in range(1, ticks+1))
+        native_frames = tuple(tuple((t, tuple(map(Command.combat, actions))) for t, actions in lane) for lane in frames)
+        fixture = Fixture.fight(players, native_frames, deadlines, world=arena, seed=seed, end=deadline,
+                                targeting=TargetingYaw.BODY, first_player=first, outbound=(5*MS, 33*MS),
+                                inbound=(28*MS, 8*MS))
+        ref, events, hits = reference(fixture, players, seed, frames)
+        with EventWave(self.library, WaveInputs([fixture])) as wave:
+            wave.advance(ticks, trace=True)
+            log = wave.trace()
+            outcomes, damage = wave.combat_states()
+            end = wave.end_reasons()[0]
+            count = wave.ticks()[0]
+            state = wave.states()[0]
+
+        expected = ref.duel.outcome
+        self.assertEqual(end.name, expected.reason.name)
+        self.assertEqual(outcomes[0], expected.winner if expected.winner is not None else
+                         -3 if expected.truncated else -4)
+        self.assertEqual(count, ref.duel._tick)
+        self.assertEqual([d.health for d in damage], [p.damage.health for p in ref.duel.server])
+        for actual, python in zip(state.server, ref.duel.server, strict=True):
+            self.assertEqual((actual.grounded, actual.sprinting, actual.sneaking),
+                             (python.on_ground, python.sprinting, python.sneaking))
+            for a, b in zip((*actual.feet, *actual.velocity, actual.fall),
+                            (*python.feet, *python.velocity, python.fall_distance), strict=True):
+                self.assertAlmostEqual(a, b, places=10)
+        generated = [(r.time, WaveStage(r.stage), r.sequence, r.packet.player, packet_native(r.packet))
+                     for r in log if r.stage <= WaveStage.APPLIED]
+        for a, b in zip(generated, events, strict=True):
+            self.assertEqual(a[:4], b[:4])
+            if a[4][0] == PacketKind.MOVEMENT and a[4][2] is not None:
+                self.assertEqual(a[4][:2] + a[4][3:], b[4][:2] + b[4][3:])
+                for x, y in zip(a[4][2], b[4][2], strict=True):
+                    self.assertAlmostEqual(x, y, places=10)
+            else:
+                self.assertEqual(a[4], b[4])
+        native_hits = [(r.time, r.packet.player, bool(r.packet.grounded), r.packet.flag,
+                        bool(r.packet.has_position), bool(r.packet.has_look), *r.packet.feet)
+                       for r in log if r.stage == WaveStage.HIT_RESULT]
+        self.assertEqual(native_hits, hits)
+        return expected, hits
+
+    def test_upward_knockback_can_carry_both_stances_off_edge(self):
+        arena = Terrain(4, (Platform(0, 0, 5, 5),), void_y=-3.)
+        players = spawn(2.55, 4., 2.5, yaw=-90.), spawn(4.75, 4., 2.5, yaw=90.)
+        for sneak in (False, True):
+            frames = tuple(tuple((i*50*MS + (p+1)*MS, (DuelAction(
+                MovementInput(sneak=bool(p and sneak)), yaw=(-90., 90.)[p], pitch=0.,
+                attack_presses=int(p == 0 and i == 0)),)) for i in range(36)) for p in (0, 1))
+            end, hits = self.compare(arena, players, frames, 35)
+            self.assertTrue(any(hit[3] == 2 for hit in hits))
+            self.assertEqual(end.reason, EndReason.VOID)
+
+    def test_seeded_terrain_combat(self):
+        ends = set()
+        for seed in range(32):
+            with self.subTest(seed=seed):
+                rng = Random(seed)
+                arena = bridge_arena(width=1+seed%3, length=6, void_y=-1.)
+                players = tuple(spawn(.5+rng.uniform(-.28, .28), 4., 1.5+2.*p,
+                                      yaw=180.*p, weapon=(Weapon.IRON_SWORD if seed%2 else Weapon.EMPTY_HAND))
+                                for p in (0, 1))
+                frames = tuple(tuple(((i*47+11*p)*MS, tuple(DuelAction(
+                    MovementInput(forward=rng.random()<.7, left=rng.random()<.25, right=rng.random()<.25,
+                                  jump=rng.random()<.2, sprint=rng.random()<.6, sneak=rng.random()<.3),
+                    yaw=180.*p+rng.choice((0., 0., 5., -10., 55.)), pitch=rng.choice((0., 20., 50.)),
+                    attack_presses=rng.randrange(4), block=rng.random()<.12)
+                    for _ in range((0 if i%9 == 3 else 2 if i%8 == 2 else 1))))
+                    for i in range(35)) for p in (0, 1))
+                end, _ = self.compare(arena, players, frames, 30, first=seed%2, seed=seed)
+                ends.add(end.reason)
+        self.assertIn(EndReason.VOID, ends)
+
+    def test_native_same_tick_double_void_precedes_cap(self):
+        arena = bridge_arena(void_y=-1.)
+        players = tuple(spawn(x, -.95, 2.5, velocity=(0., -.08, 0.), ground=False)
+                        for x in (2., 4.))
+        action = DuelAction(yaw=0., pitch=0.)
+        frames = (((MS, (action,)),), ((2*MS, (action,)),))
+        end, _ = self.compare(arena, players, frames, 1)
+        self.assertEqual(end.reason, EndReason.VOID)
+        self.assertIsNone(end.winner)
+
+    def test_native_open_window_and_terrain_rows(self):
+        arena = bridge_arena()
+        a, b = natural_setups()
+        command = Command.combat(DuelAction(yaw=0., pitch=0.))
+        fixture = Fixture.fight((a, b), (((0, (command,)),), ((0, (command,)),)), (0, 50*MS),
+                                world=arena, end=Deadline.OPEN)
+        with EventWave(self.library, WaveInputs((fixture,))) as wave:
+            n, requests = wave.ready(1)
+            self.assertEqual(n, 1)
+            try:
+                rows = wave.floor_patches(2)
+            except ModuleNotFoundError:
+                rows = None
+            if rows is not None:
+                self.assertEqual(rows[0].tolist(), list(floor_patch(arena, tuple(requests[0].local.position), 2).values))
+            wave.submit((Command * 1)(command))
+            n, _ = wave.ready(1)
+            self.assertEqual(n, 1)
+            wave.submit((Command * 1)(command))
+            n, _ = wave.ready(2)
+            self.assertEqual(n, 0)
+            self.assertEqual(wave.ticks()[0], 2)
+            self.assertEqual(wave.end_reasons(), (NativeEnd.RUNNING,))
+            self.assertEqual(wave.combat_states()[0][0], -2)
