@@ -76,13 +76,17 @@ def attack_outcomes(server):
 
 
 def timing_class(downs, ticks):
-    if len(downs) != 2:
+    if len(downs) not in (2, 3):
         return f"{len(downs)} down edges"
     for row in downs:
         tick = ticks.get(row["tick"])
         if not tick or not tick.end or not tick.start["seq"] < row["seq"] < tick.end["seq"]:
             return "incomplete tick markers"
-    delta = downs[1]["tick"] - downs[0]["tick"]
+    delta = downs[-1]["tick"] - downs[0]["tick"]
+    if len(downs) == 3 and delta and len({d["tick"] for d in downs}) < 3:
+        return "mixed ticks"
+    if len(downs) == 3 and delta == 2:
+        return "consecutive ticks"
     return ("same tick" if delta == 0 else "consecutive ticks" if delta == 1 else "separate ticks")
 
 
@@ -110,7 +114,10 @@ def report_trial(metadata, edges, ticks, server_attacks, wires=None):
     caches = [(aim.get("cached") or {}).get("kind") for aim in samples]
     ids = [(aim.get("cached") or {}).get("id") for aim in samples]
     device_ns = [row.get("device_event_ns") for row in downs]
-    device_gap = (device_ns[1] - device_ns[0]) / 1e6 if len(device_ns) == 2 and None not in device_ns else None
+    device_gap = None
+    if len(device_ns) in (2, 3) and None not in device_ns:
+        gaps = [(b - a) / 1e6 for a, b in zip(device_ns, device_ns[1:])]
+        device_gap = gaps[0] if len(gaps) == 1 else gaps
     print(json.dumps(dict(trial=metadata["trial"], experiment=metadata.get("experiment", "click-burst"),
                           route=metadata.get("route"),
                           target_mode="off" if metadata.get("pick", "MISS" if metadata["yaw"] else "ENTITY") == "MISS" else "on",
@@ -163,6 +170,7 @@ def automated(run_dir):
     totals = Counter()
     failures = []
     coverage = set()
+    triple_coverage = set()
     missing_edges = set()
     valid_edges = set()
     for trial in trials.values():
@@ -189,7 +197,7 @@ def automated(run_dir):
         sends = [row for row in wire if trial["start_ms"] <= row["ms"] <= trial["end_ms"]]
         timing, caches, swings, dispositions = report_trial(trial, selected, ticks, attacks, sends)
         totals[(experiment, expected, timing, caches, swings, dispositions)] += 1
-        count = 1 if action == "tap" else 2
+        count = {"tap": 1, "pair": 2, "triple": 3}[action]
         if ([row["down"] for row in selected] != [True, False] * count
                 or any(row.get("device") != "mouse" for row in selected)):
             missing_edges.add(case)
@@ -201,6 +209,12 @@ def automated(run_dir):
         elif experiment == "combat":
             if dispositions != ("accepted", "hurt-resistance rejection"):
                 failures.append(f"Trial {number} did not show both expected damage outcomes")
+        elif experiment == "click-triple" and timing == "same tick":
+            expected_outcomes = ("accepted", "hurt-resistance rejection", "hurt-resistance rejection") if expected == "ENTITY" else ()
+            if caches == (expected,) * 3 and swings == (3 if expected == "ENTITY" else 1) and dispositions == expected_outcomes:
+                triple_coverage.add(expected)
+            else:
+                failures.append(f"Trial {number} did not match the same-tick triple control")
         elif experiment == "click-burst":
             if (caches == ("ENTITY", "ENTITY") and swings == 2
                     and dispositions == ("accepted", "hurt-resistance rejection")):
@@ -221,6 +235,8 @@ def automated(run_dir):
         print(f"Click-burst coverage: {sorted(coverage)}")
         if missing := required - coverage:
             failures.append(f"Missing click-burst controls: {sorted(missing)}")
+    if "click-triple" in config.get("experiments", ()) and triple_coverage != {"ENTITY", "MISS"}:
+        failures.append(f"Missing same-tick triple controls: {sorted({'ENTITY', 'MISS'} - triple_coverage)}")
     if extras:
         failures.append("Unassigned native attack edges")
     if unresolved := missing_edges - valid_edges:

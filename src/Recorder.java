@@ -37,6 +37,7 @@ import net.minecraft.network.play.client.C09PacketHeldItemChange;
 import net.minecraft.network.play.client.C0APacketAnimation;
 import net.minecraft.network.play.client.C0BPacketEntityAction;
 import net.minecraft.network.play.server.S06PacketUpdateHealth;
+import net.minecraft.network.play.server.S0BPacketAnimation;
 import net.minecraft.network.play.server.S12PacketEntityVelocity;
 import net.minecraft.network.play.server.S14PacketEntity;
 import net.minecraft.network.play.server.S18PacketEntityTeleport;
@@ -327,7 +328,12 @@ public class Recorder {
             super.write(ctx, msg, promise);
         }
         private void recordTrackingPacket(Object msg) throws IOException {
-            if (msg instanceof S14PacketEntity) {
+            if (msg instanceof S0BPacketAnimation) {
+                S0BPacketAnimation p = (S0BPacketAnimation) msg;
+                if (p.getAnimationType() == 0) {
+                    events.add("swing_receive", ",\"id\":" + p.getEntityID());
+                }
+            } else if (msg instanceof S14PacketEntity) {
                 S14PacketEntity p = (S14PacketEntity) msg;
                 String look = p.func_149060_h() ? ",\"look\":[" + p.func_149066_f() + "," + p.func_149063_g() + "]" : "";
                 events.add("track_relative", ",\"id\":" + packetEntityId(p)
@@ -413,7 +419,8 @@ public class Recorder {
         return "{\"id\":" + p.getEntityId() + ",\"pos\":" + vec(p.posX, p.posY, p.posZ)
                 + ",\"yaw\":" + p.rotationYaw + ",\"headYaw\":" + p.rotationYawHead + ",\"pitch\":" + p.rotationPitch
                 + ",\"ground\":" + p.onGround + ",\"sprinting\":" + p.isSprinting() + ",\"blocking\":" + p.isBlocking()
-                + ",\"swinging\":" + p.isSwingInProgress + ",\"hurt\":" + p.hurtTime + "}";
+                + ",\"swinging\":" + p.isSwingInProgress + ",\"swingProgress\":" + p.swingProgress
+                + ",\"hurt\":" + p.hurtTime + "}";
     }
 
     private static int heldItem(EntityPlayer player) {

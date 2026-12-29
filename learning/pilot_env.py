@@ -106,7 +106,7 @@ class Match:
 def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4), yaw_offset=15,
              approach_motion=((0., 0.), (0., 0.)), yaw_bias=(0., 0.), max_ticks=MAX_TICKS,
              loadouts=(LoadoutOptions(), LoadoutOptions()), role_rtt_caps=None, role_rtt_ranges=None,
-             equipment_override=None):
+             equipment_override=None, client_feedback=False):
     seeds = Random(seed)
     geometry, transport, clocks = (Random(seeds.getrandbits(64)) for _ in range(3))
     aim_seeds = tuple(seeds.getrandbits(48) for _ in range(2))
@@ -158,7 +158,8 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
     duel = Duel(*(setups[i] for i in order), seed=seed,
                 config=DuelConfig(max_ticks=max_ticks, targeting_yaw=targeting))
     scheduler = DuelScheduler(duel, client_clocks=tuple(frames[i] for i in order),
-                              links=tuple(links[i] for i in order), timing_seed=timing_seed, client_order=order)
+                              links=tuple(links[i] for i in order), timing_seed=timing_seed, client_order=order,
+                              client_feedback=client_feedback)
     return scheduler, aim_seeds, tuple(link.rtt_ns / MS_NS for link in links)
 
 

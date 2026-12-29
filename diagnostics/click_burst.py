@@ -409,7 +409,8 @@ def collect(repeats, seed, *, setup_only=False, prepare_clients=None, experiment
                         print(f"Case {case}/{len(schedule)} attempt {attempt}: native input helper exited {error.returncode}",
                               flush=True)
                         return False
-                    actual_gap = float(posted) if trial.action == "pair" else None
+                    actual_gap = (float(posted) if trial.action == "pair" else
+                                  [float(x) for x in posted.split()] if trial.action == "triple" else None)
                     time.sleep(.5)
                     lab_command("oneclient", "flush")
                     rows = [row for row in recent_rows(paths["oneclient"]) if row["ms"] >= before_ms]
@@ -417,7 +418,8 @@ def collect(repeats, seed, *, setup_only=False, prepare_clients=None, experiment
                         captured = any(row["type"] == "tick" and row["keys"]["w"] for row in rows)
                     else:
                         edges = [row["down"] for row in rows if row["type"] == "input" and row.get("binding") == "attack"]
-                        captured = edges == ([True, False] if trial.action == "tap" else [True, False] * 2)
+                        count = {"tap": 1, "pair": 2, "triple": 3}[trial.action]
+                        captured = edges == [True, False] * count
                     print(json.dumps(dict(trial=index, posted_gap_ms=actual_gap, end_ms=time.time_ns() // 1_000_000)),
                           file=manifest)
                     print(f"Case {case}/{len(schedule)} {trial.experiment}, {trial.pick}, {trial.ms} ms, "

@@ -188,28 +188,31 @@ int main(int argc, const char **argv) {
             return 0;
         }
         bool single = [mode isEqualToString:@"tap"] && gap == 0;
-        if (!single && (![mode isEqualToString:@"pair"] || gap < 5 || gap > 250)) return 1;
+        bool triple = [mode isEqualToString:@"triple"];
+        if (!single && ((!triple && ![mode isEqualToString:@"pair"]) || gap < 5 || gap > 250)) return 1;
         CGEventRef location = CGEventCreate(NULL);
         if (location == NULL) return 1;
         CGPoint point = CGEventGetLocation(location);
         CFRelease(location);
         game_window_point(pid, &point);
-        require_focus(pid);
         useconds_t dwell = single ? 12000 : (useconds_t)MIN(10000, gap * 500);
-        uint64_t first = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-        mouse(point, kCGEventLeftMouseDown, route);
-        usleep(dwell);
-        mouse(point, kCGEventLeftMouseUp, route);
-        if (single) return 0;
-        uint64_t second_at = first + (uint64_t)gap * 1000000;
-        uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-        if (now < second_at) usleep((useconds_t)((second_at - now) / 1000));
-        require_focus(pid);
-        uint64_t second = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-        mouse(point, kCGEventLeftMouseDown, route);
-        usleep(dwell);
-        mouse(point, kCGEventLeftMouseUp, route);
-        printf("%.6f\n", (second - first) / 1000000.0);
+        int count = single ? 1 : triple ? 3 : 2;
+        uint64_t last = 0;
+        for (int i = 0; i < count; ++i) {
+            if (i) {
+                uint64_t due = last + (uint64_t)gap * 1000000;
+                uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+                if (now < due) usleep((useconds_t)((due - now) / 1000));
+            }
+            require_focus(pid);
+            uint64_t posted = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+            mouse(point, kCGEventLeftMouseDown, route);
+            usleep(dwell);
+            mouse(point, kCGEventLeftMouseUp, route);
+            if (i) printf("%s%.6f", i == 1 ? "" : " ", (posted - last) / 1000000.0);
+            last = posted;
+        }
+        if (!single) printf("\n");
         return 0;
     }
 }

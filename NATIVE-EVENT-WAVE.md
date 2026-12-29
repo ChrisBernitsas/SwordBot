@@ -76,3 +76,5 @@ PY=../SwordBot/out/rl-venv/bin/python
 python3 -B -m physics.event_wave_benchmark --build --library out/acceleration-wave-v1/wave.so \
   --recordings ../SwordBot/recordings --widths 1 8 32 128 512 2048 4096
 ```
+
+The [combat schema v2 benchmark](COMBAT-SCHEMA-V2.md#acceleration-and-throughput) adds the v2 spatial observation prefix to the wave library. It measures resident buffers and Python conversions separately and preserves the existing movement replay checks.

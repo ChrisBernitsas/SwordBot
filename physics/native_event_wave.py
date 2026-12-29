@@ -290,5 +290,5 @@ def build(output):
     output.parent.mkdir(parents=True, exist_ok=True)
     source = Path(__file__).parent / "native" / "event_wave.cpp"
     subprocess.run(["c++", "-std=c++20", "-O3", "-ffp-contract=off", "-shared",
-                    "-fPIC", str(source), "-o", str(output)], check=True)
+                    "-fPIC", str(source), str(source.with_name("combat_observation.cpp")), "-o", str(output)], check=True)
     return output

@@ -63,6 +63,10 @@ def frozen_weights(version, weights):
 
 
 def rival_for(style, seed):
+    if style == "HumanReentry":
+        from learning.human_reentry import HumanReentry
+
+        return HumanReentry(seed)
     if style == "Retreat":
         return RetreatOpponent(seed)
     if style in ("CatchableRetreat", "HeldoutRetreat"):

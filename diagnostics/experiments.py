@@ -6,7 +6,7 @@ import random
 
 TARGET = (-443.5, 4, -617.5)
 GAPS_MS = (6, 15, 30, 45, 55, 75, 100, 150, 200)
-EXPERIMENTS = ("click-burst", "movement", "targeting", "combat")
+EXPERIMENTS = ("click-burst", "movement", "targeting", "combat", "click-triple")
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,11 @@ def plan(experiments, repeats, seed):
                       for yaw in (0, 30) for gap in GAPS_MS for _ in range(repeats)]
             rng.shuffle(bursts)
             yield from bursts
+        elif experiment == "click-triple":
+            triples = [Trial(experiment, "triple", yaw, gap, pick="MISS" if yaw else "ENTITY")
+                       for yaw in (0, 30) for gap in (6, 12, 24, 55) for _ in range(repeats)]
+            rng.shuffle(triples)
+            yield from triples
         elif experiment == "movement":
             yield from (Trial(experiment, "walk", 180, 450, pick="MISS") for _ in range(repeats))
         elif experiment == "targeting":

@@ -75,6 +75,8 @@ n127.0.0.1:50002->127.0.0.1:25565
         self.assertEqual(timing_class([down(1, 10), down(9, 11)], ticks), "consecutive ticks")
         self.assertEqual(timing_class([down(9, 11), down(14, 12)], ticks), "incomplete tick markers")
         self.assertEqual(timing_class([down(1, 10)], ticks), "1 down edges")
+        self.assertEqual(timing_class([down(1, 10), down(4, 10), down(6, 10)], ticks), "same tick")
+        self.assertEqual(timing_class([down(1, 10), down(4, 10), down(9, 11)], ticks), "mixed ticks")
 
     def test_same_tick_wire_drains_and_damage_rejection_remain_distinct(self):
         client = [{"type": "tick_start", "tick": 10, "seq": 0}, down(1, 10), down(3, 10),

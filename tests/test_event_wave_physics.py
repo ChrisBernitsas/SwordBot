@@ -1,8 +1,11 @@
 from pathlib import Path
+from random import Random
 import shutil
 from tempfile import TemporaryDirectory
 import unittest
 
+from learning.combat_space import relative_features
+from physics.native_combat_observation import SpatialBatch
 from physics.duel import PlayerSetup
 from physics.event_wave_benchmark import differential
 from physics.movement import ClientMovement, FlatGround, MovementInput, apply_velocity_packet, step_movement
@@ -16,6 +19,18 @@ class NativeWaveTest(unittest.TestCase):
         cls.directory = TemporaryDirectory()
         cls.addClassCleanup(cls.directory.cleanup)
         cls.library = build(Path(cls.directory.name) / "wave.so")
+
+    def test_native_v2_spatial_prefix(self):
+        batch = SpatialBatch(self.library, 64)
+        rng = Random(889)
+        for i in range(batch.capacity):
+            batch.inputs[i][:] = (0.,) * 12 if i == 0 else tuple(rng.uniform(-720., 720.) for _ in range(12))
+        output = batch.run(batch.capacity)
+        for i, row in enumerate(batch.inputs):
+            for a, b in zip(output[i], relative_features(row), strict=True):
+                self.assertAlmostEqual(a, b, places=11)
+        with self.assertRaises(ValueError):
+            batch.run(batch.capacity + 1)
 
     def test_order_and_movement_match_python(self):
         counts = differential(self.library, arenas=8, ticks=48)
