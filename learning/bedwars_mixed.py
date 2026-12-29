@@ -46,6 +46,7 @@ class MixedJob:
     rival_sampled: bool = True
     equipment_focus: str | None = None
     equipment_override: tuple[tuple[Armor, Weapon], tuple[Armor, Weapon]] | None = None
+    tick_limit: int | None = None
 
     def loadouts(self):
         if self.stratum == "anchor":

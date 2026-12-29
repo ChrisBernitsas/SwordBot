@@ -88,9 +88,10 @@ class DuelMatch(Match):
 
     def init_mixed(self, job, historical_models, current_rival, archived):
         distance = tuple(d / 2 for d in DISTANCE_BANDS[job.band])
+        budget = {} if job.tick_limit is None else {"max_ticks": job.tick_limit}
         scheduler, seeds, self.rtt = scenario(job.seed, bool(job.side), 0, TargetingYaw.BODY,
             half_separation=distance, yaw_offset=job.yaw, loadouts=job.loadouts(), role_rtt_ranges=job.rtt,
-            equipment_override=job.equipment_override)
+            equipment_override=job.equipment_override, **budget)
         if job.rival == CURRENT:
             if current_rival is None:
                 raise ValueError("Current-policy matchup requires a frozen opponent snapshot")

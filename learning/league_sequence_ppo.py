@@ -1,5 +1,6 @@
 """Balanced PPO over ordered client decisions for the league architecture pilot."""
 
+from functools import cached_property
 from itertools import accumulate
 from math import ceil
 
@@ -33,13 +34,25 @@ class Sequences:
         self.starts = (0, *accumulate(self.lengths))
         if not self.lengths or min(self.lengths) <= 0 or self.starts[-1] != len(visible):
             raise ValueError("Expected nonempty complete decision sequences")
-        self.padded = pad_sequence(visible.split(self.lengths), batch_first=True)
-        self.valid = torch.arange(self.padded.shape[1])[None, :] < torch.tensor(self.lengths)[:, None]
-        self.episode = torch.tensor([i for i, n in enumerate(self.lengths) for _ in range(n)])
-        self.time = torch.tensor([j for n in self.lengths for j in range(n)])
         self.chunks = tuple(torch.arange(start, min(start + CHUNK, end))
                             for begin, end in zip(self.starts[:-1], self.starts[1:], strict=True)
                             for start in range(begin, end, CHUNK))
+
+    @cached_property
+    def padded(self):
+        return pad_sequence(self.x.split(self.lengths), batch_first=True)
+
+    @cached_property
+    def valid(self):
+        return torch.arange(self.padded.shape[1])[None, :] < torch.tensor(self.lengths)[:, None]
+
+    @cached_property
+    def episode(self):
+        return torch.tensor([i for i, n in enumerate(self.lengths) for _ in range(n)])
+
+    @cached_property
+    def time(self):
+        return torch.tensor([j for n in self.lengths for j in range(n)])
 
     def minibatches(self, generator, count):
         order = torch.randperm(len(self.chunks), generator=generator).tolist()
@@ -160,13 +173,14 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
         parity = (old - old_chosen.sum(-1)).abs().max().item()
         if verify and parity > 0.00005:
             raise AssertionError(f"Rollout joint log-probability mismatch {parity:g}")
-        use = torch.tensor([b.row["stratum"] == "rehearsal" for b in bouts for _ in b.trajectory])
-        use &= sequence.x[:, 0] <= 1.
-        ref_logits = teacher(sequence.x, None)[0].split(actor.heads, -1)
-        ref_logs = tuple(h.log_softmax(-1) for h in ref_logits)
-        # Fixed independent B-73907 prefixes estimate the expectation in the teacher KL.
-        teacher_rng = torch.Generator().manual_seed(seed ^ 0xA115F100)
-        prefixes = torch.stack([torch.multinomial(h.exp(), 1, generator=teacher_rng).flatten() for h in ref_logs], -1)
+        if teacher is not None:
+            use = torch.tensor([b.row["stratum"] == "rehearsal" for b in bouts for _ in b.trajectory])
+            use &= sequence.x[:, 0] <= 1.
+            ref_logits = teacher(sequence.x, None)[0].split(actor.heads, -1)
+            ref_logs = tuple(h.log_softmax(-1) for h in ref_logits)
+            # Fixed independent B-73907 prefixes estimate the expectation in the teacher KL.
+            teacher_rng = torch.Generator().manual_seed(seed ^ 0xA115F100)
+            prefixes = torch.stack([torch.multinomial(h.exp(), 1, generator=teacher_rng).flatten() for h in ref_logs], -1)
     advantages, target = credit_vectors([b.trajectory for b in bouts], previous, actor_lambda)
     credit = {}
     if credit_audit:
@@ -192,18 +206,19 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
             else:
                 entropy = sum(-(h.softmax(-1) * h.log_softmax(-1)).sum(-1) for h in new_heads)
             loss = (-surrogate - .004 * entropy).mean()
-            active = use[ids]
-            if active.any():
-                examples = ids[active]
-                conditioned = actor.given(states[active], prefixes[examples])
-                terms = []
-                for i, (ref, h) in enumerate(zip(ref_logs, conditioned, strict=True)):
-                    if i == len(HEADS):
-                        break
-                    ref = ref[examples]
-                    probs = ref.exp()
-                    terms.append((probs * (ref - h.log_softmax(-1))).sum(-1) * (probs.amax(-1) >= .8))
-                loss = loss + .03 * torch.stack(terms).mean()
+            if teacher is not None:
+                active = use[ids]
+                if active.any():
+                    examples = ids[active]
+                    conditioned = actor.given(states[active], prefixes[examples])
+                    terms = []
+                    for i, (ref, h) in enumerate(zip(ref_logs, conditioned, strict=True)):
+                        if i == len(HEADS):
+                            break
+                        ref = ref[examples]
+                        probs = ref.exp()
+                        terms.append((probs * (ref - h.log_softmax(-1))).sum(-1) * (probs.amax(-1) >= .8))
+                    loss = loss + .03 * torch.stack(terms).mean()
             value_loss = .5 * F.mse_loss(critic(sequence.x[ids], extra[ids]), target[ids])
             optimizer.zero_grad()
             critic_optimizer.zero_grad()
