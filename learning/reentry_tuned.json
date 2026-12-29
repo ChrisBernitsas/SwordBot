@@ -1,0 +1,16 @@
+{
+  "reset_gap": 8.894136150531937,
+  "exit_angle": 18.812281770111312,
+  "exit_jump": false,
+  "jump_gap": 7.307942703660157,
+  "use_block": true,
+  "block_gap": 4.784736270406157,
+  "release_gap": 3.711155034835126,
+  "release_vy": 0.1407050678343666,
+  "early_hit": true,
+  "exit_delay": 0.3197687374553262,
+  "jump_reset": false,
+  "combo_window": 30.673734611469374,
+  "trade_ticks": 2.085232618394296,
+  "back_gap": 3.319446068624077
+}

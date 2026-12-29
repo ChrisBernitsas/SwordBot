@@ -138,7 +138,11 @@ def analyze(folder):
     spans = windows(server)
     client_spans = {side: windows(rows, nested=True) for side, rows in clients.items()}
     for key, boundaries in spans.items():
-        start, end = boundaries["round_start"], boundaries["round_end"]
+        end = boundaries["round_end"]
+        # A cancelled countdown emits an end marker without a scored start.
+        if "round_start" not in boundaries and end.get("result") == "aborted" and end["duration_ms"] == 0:
+            continue
+        start = boundaries["round_start"]
         rows = server[start["seq"] + 1:end["seq"]]
         entities = {side: start[f"{side}_entity"] for side in clients}
         roles = {eid: side for side, eid in entities.items()}
