@@ -29,7 +29,7 @@ def complete_ticks(rows):
             edges.append(row)
 
 
-def compare(attacker_rows, target_rows, server):
+def compare(attacker_rows, target_rows, server, *, dispatch=step_attack_input, use_input=step_item_use):
     attacker, target = attacker_rows[0]["me"], target_rows[0]["me"]
     packets = {}
     lines = []
@@ -75,11 +75,11 @@ def compare(attacker_rows, target_rows, server):
         cache = aim["cached"]
         pick = MouseOver(PickKind(cache["kind"].lower()), target_id=cache.get("id"))
         right = RightClick(use, end["keys"]["use"])
-        exact = step_item_use(right, frame_delay, active=start["blocking"], same_slot=True, sword=True)
+        exact = use_input(right, frame_delay, active=start["blocking"], same_slot=True, sword=True)
         held = end["keys"]["attack"]
-        click = step_attack_input(local_miss, pick, queued_presses=attack, held=held, using_item=start["blocking"])
-        model = step_item_use(right, continuous_delay, active=continuous, same_slot=True, sword=True)
-        model_click = step_attack_input(continuous_miss, pick, queued_presses=attack, held=held, using_item=continuous)
+        click = dispatch(local_miss, pick, queued_presses=attack, held=held, using_item=start["blocking"])
+        model = use_input(right, continuous_delay, active=continuous, same_slot=True, sword=True)
+        model_click = dispatch(continuous_miss, pick, queued_presses=attack, held=held, using_item=continuous)
         frame_delay, continuous_delay, continuous = exact.delay, model.delay, model.blocking
         local_miss, continuous_miss = click.miss_counter, model_click.miss_counter
         observed = [WIRE[e["type"]] for e in wires]

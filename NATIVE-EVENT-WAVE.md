@@ -1,5 +1,7 @@
 # Native event-wave milestone
 
+The [resident combat follow-up](NATIVE-RESIDENT-COMBAT.md) adds the complete flat-ground combat path and V2 policy batches. This document records the earlier milestone.
+
 This milestone measures two changes inside the existing Python PPO collector and adds a native flat-ground movement shard. Production still uses Python. The native prototype runs offline and sends no network traffic. Frozen models and the final promotion holdout were left untouched.
 
 ## Historical inference and rollout transport

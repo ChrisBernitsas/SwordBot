@@ -28,7 +28,7 @@ def rolling_peak(times):
     return peak
 
 
-def click_trials(rows, trials, attacks):
+def click_trials(rows, trials, attacks, *, dispatch=step_attack_input):
     ticks = index_ticks(rows)
     for trial in trials:
         action = trial.get("action")
@@ -54,7 +54,7 @@ def click_trials(rows, trials, attacks):
                     continue
                 cache = (tick.start.get("aim") or {}).get("cached") or {}
                 kind = PickKind[cache.get("kind", "MISS")]
-                tick_it = step_attack_input(counter, MouseOver(kind, target_id=cache.get("id")),
+                tick_it = dispatch(counter, MouseOver(kind, target_id=cache.get("id")),
                                             queued_presses=tick_counts[i], held=tick.end["keys"]["attack"],
                                             using_item=tick.start["blocking"])
                 counter = tick_it.miss_counter
@@ -82,7 +82,7 @@ def click_trials(rows, trials, attacks):
                    tick_start_rolling=rolling_peak(press_times), projected_rejected=suppressed)
 
 
-def landing_reset(start, finish, cooldown):
+def landing_reset(start, finish, cooldown, *, travel=step_movement):
     """Use the recorded START state and resulting key bits for one free movement step."""
     pose = start["jump_state"]
     controls = finish["keys"]
@@ -91,14 +91,14 @@ def landing_reset(start, finish, cooldown):
     keys = MovementInput(forward=controls["w"], back=controls["s"], left=controls["a"], right=controls["d"],
                          jump=controls["jump"], sprint=finish["me"]["sprinting"])
     # Earlier frames have no lateral collisions in these marked stationary controls.
-    predicted = step_movement(move, keys, FlatGround(4), yaw=finish["me"]["yaw"],
+    predicted = travel(move, keys, FlatGround(4), yaw=finish["me"]["yaw"],
                               using_item=finish["me"]["blocking"])
     matched_axis = dist(predicted.position, finish["me"]["pos"])
     matched_motion = dist(predicted.velocity, finish["motion"])
     return predicted, matched_axis, matched_motion
 
 
-def jump_trials(rows, config, trials, server):
+def jump_trials(rows, config, trials, server, *, travel=step_movement):
     ticks = index_ticks(rows)
     starts = [t.start for t in ticks.values() if t.end and "jump_state" in t.start]
     starts_seq = [e["seq"] for e in starts]
@@ -138,7 +138,7 @@ def jump_trials(rows, config, trials, server):
                     if pressed and start_ground and cooldown == 0:
                         cooldown = 10
                         prior_jump = True
-                predicted, position_error, velocity_error = landing_reset(applied, end, cooldown)
+                predicted, position_error, velocity_error = landing_reset(applied, end, cooldown, travel=travel)
                 item.update(apply_tick=applied["tick"], receipt_to_start_ms=(applied["elapsed_ns"]-wire["elapsed_ns"]) / 1e6,
                             jump_down_tick=downs[-1]["tick"] if downs else None,
                             jump_down_minus_receipt_ms=((jumping[0]["elapsed_ns"]-wire["elapsed_ns"]) / 1e6

@@ -26,18 +26,28 @@ ITEMS = {
 }
 
 
-def read_trace(path, schema, reason):
+def iter_trace(path, schema, reason):
+    """Stream a capture while checking its sequence, clock and termination."""
+    last_elapsed = None
+    row = None
     with Path(path).open(encoding="utf-8") as stream:
-        rows = [json.loads(line) for line in stream]
-    if (not rows or rows[0]["type"] != "start" or rows[0].get("schema") != schema
-            or rows[-1]["type"] != "end" or rows[-1].get("reason") != reason):
+        for seq, line in enumerate(stream):
+            row = json.loads(line)
+            if seq == 0 and (row["type"] != "start" or row.get("schema") != schema):
+                raise ValueError(f"{path}: expected a schema {schema} start")
+            if row["seq"] != seq or row["type"] == "capture_error":
+                raise ValueError(f"{path}: invalid capture at row {seq + 1}")
+            elapsed = row["elapsed_ns"]
+            if last_elapsed is not None and elapsed < last_elapsed:
+                raise ValueError(f"{path}: elapsed clock regressed at row {seq + 1}")
+            last_elapsed = elapsed
+            yield row
+    if row is None or row["type"] != "end" or row.get("reason") != reason:
         raise ValueError(f"{path}: expected a clean schema {schema} trace ending with {reason}")
-    for seq, row in enumerate(rows):
-        if row["seq"] != seq or row["type"] == "capture_error":
-            raise ValueError(f"{path}: invalid capture at row {seq + 1}")
-        if seq and row["elapsed_ns"] < rows[seq - 1]["elapsed_ns"]:
-            raise ValueError(f"{path}: elapsed clock regressed at row {seq + 1}")
-    return rows
+
+
+def read_trace(path, schema, reason):
+    return list(iter_trace(path, schema, reason))
 
 
 def index_client(rows):

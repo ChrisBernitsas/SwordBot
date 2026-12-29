@@ -1,5 +1,7 @@
 # Resident tracking, targeting and spatial observations
 
+The [resident combat follow-up](NATIVE-RESIDENT-COMBAT.md) adds the complete flat-ground combat path and V2 policy batches. This document records the earlier milestone.
+
 The opt-in offline C++ event wave now retains the tracker sender and client receiver for each player. The Python scheduler and sustained training runner remain the combat reference. This work was developed in `SwordBot-native-tracker` from `4ca2056`, separate from the running training worktree.
 
 ## Scope and boundaries

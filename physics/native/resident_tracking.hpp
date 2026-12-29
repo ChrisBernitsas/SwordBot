@@ -31,6 +31,7 @@ struct TrackedBody {
     Vec feet;
     double yaw, pitch, head;
     bool grounded, sprinting, sneaking;
+    int weapon = 0, blocking = 0;
 };
 
 struct Pose {
@@ -44,16 +45,18 @@ struct Tracker {
     WireLook look{};
     int head = 0, age = 2, since_absolute = 0;
     bool grounded = false, sprinting = false, sneaking = false;
+    int weapon = 0, blocking = 0;
 
     void reset(const TrackedBody& body) {
         *this = {wire_position(body.feet), {wire_angle(body.yaw), wire_angle(body.pitch)}, wire_angle(body.head),
-                 2, 0, body.grounded, body.sprinting, body.sneaking};
+                 2, 0, body.grounded, body.sprinting, body.sneaking, body.weapon, body.blocking};
     }
 
     template <typename PoseSink, typename FlagSink, typename HeadSink>
     void tick(const TrackedBody& body, bool airborne_dirty, PoseSink pose, FlagSink flags, HeadSink head_update) {
         const int now = age++;
-        const bool changed = body.sprinting != sprinting || body.sneaking != sneaking;
+        const bool changed = body.sprinting != sprinting || body.sneaking != sneaking ||
+                             body.weapon != weapon || body.blocking != blocking;
         if (now % 2 && !airborne_dirty && !changed) return;
 
         const auto pos = wire_position(body.feet);
@@ -80,7 +83,9 @@ struct Tracker {
         if (changed) {
             sprinting = body.sprinting;
             sneaking = body.sneaking;
-            flags(sprinting, sneaking);
+            weapon = body.weapon;
+            blocking = body.blocking;
+            flags(sprinting, sneaking, weapon, blocking);
         }
         const int heading = wire_angle(body.head);
         if (std::abs(heading - head) >= 4) {

@@ -1,13 +1,16 @@
-"""Offline native movement and tracked-input waves over reusable contiguous buffers."""
+"""Offline native event waves, combat and V2 batches over reusable contiguous buffers."""
 
 import ctypes as c
 from dataclasses import dataclass
 from enum import IntEnum
 from math import isfinite
 from pathlib import Path
+from random import Random
 import subprocess
 
+from physics.damage import Weapon
 from physics.duel import TargetingYaw
+from physics.equipment import ArmorMaterial
 from physics.movement import ClientMovement, FlatGround, MovementInput
 
 Vec = c.c_double * 3
@@ -15,7 +18,9 @@ Spatial = c.c_double * 16
 Time = c.c_int64
 Int = c.c_int32
 _SIZE = 2
-_WAVE_ABI = 2
+_WAVE_ABI = 4
+_WEAPONS = tuple(Weapon)
+_MATERIALS = (None, *ArmorMaterial)
 _TRACKING_MODES = {None: 0, TargetingYaw.HEAD: 1, TargetingYaw.BODY: 2}
 
 
@@ -27,6 +32,15 @@ class PacketKind(IntEnum):
     TRACK_POSE = 4
     TRACK_FLAGS = 5
     TRACK_HEAD = 6
+    SELECT = 7
+    SWORD_USE = 8
+    SWING = 9
+    ATTACK = 10
+    OWN_HURT = 11
+    REMOTE_HURT = 12
+    HEALTH = 13
+    REMOTE_SWING = 14
+    REPLACE_STACK = 15
 
 
 class WaveStage(IntEnum):
@@ -37,6 +51,7 @@ class WaveStage(IntEnum):
     CLIENT_TICK = 4
     SERVER_TICK = 5
     TARGET_PICK = 6
+    HIT_RESULT = 7
 
 
 class Motion(c.Structure):
@@ -69,16 +84,75 @@ class State(c.Structure):
 
 
 class Command(c.Structure):
-    _fields_ = [("yaw", c.c_double), ("pitch", c.c_double), ("keys", Int)]
+    _fields_ = [("yaw", c.c_double), ("pitch", c.c_double), ("keys", Int), ("attack", Int),
+                ("held", Int), ("selection", Int), ("right_presses", Int), ("right_held", Int), ("release", Int)]
 
     @classmethod
     def input(cls, control, yaw, pitch=0., *, using_item=False):
         keys = (control.forward, control.back, control.left, control.right, control.jump,
                 control.sprint, control.sneak, using_item)
-        return cls(yaw, pitch, sum(1 << i for i, held in enumerate(keys) if held))
+        return cls(yaw, pitch, sum(1 << i for i, held in enumerate(keys) if held), 0, 0, -1, -1, 0, -1)
+
+    @classmethod
+    def combat(cls, action):
+        """Pack explicit angles and the flat-ground combat action."""
+        from physics.duel import validate_action
+        validate_action(action)
+        if action.yaw is None or action.pitch is None:
+            raise ValueError("native absolute commands require explicit angles")
+        cmd = cls.input(action.movement, action.yaw, action.pitch, using_item=action.block)
+        cmd.attack = action.attack_presses
+        cmd.held = action.attack_held
+        cmd.selection = -1 if action.weapon is None else _WEAPONS.index(action.weapon)
+        cmd.release = -1 if action.use_released is None else int(action.use_released)
+        if action.right_click is not None:
+            cmd.right_presses = action.right_click.presses
+            cmd.right_held = action.right_click.held
+        return cmd
 
     def controls(self):
         return MovementInput(*(bool(self.keys & (1 << i)) for i in range(7)))
+
+
+class Damage(c.Structure):
+    _fields_ = [("health", c.c_double), ("maximum", c.c_double), ("last", c.c_double), ("resistance", Int),
+                ("max_resistance", Int), ("hurt", Int), ("armor", Int), ("blocking", Int)]
+
+    @classmethod
+    def from_setup(cls, setup):
+        d = setup.damage
+        return cls(d.health, d.max_health, d.last_damage, d.hurt_resistant_time, d.max_hurt_resistant_time,
+                   d.hurt_time, d.armor_points if setup.armor is None else setup.armor.points, d.blocking)
+
+    def values(self):
+        return tuple(getattr(self, key) for key, _ in self._fields_)
+
+
+class RandomState(c.Structure):
+    _fields_ = [("state", c.c_uint32 * 624), ("index", Int)]
+
+
+class PolicySpec(c.Structure):
+    _fields_ = [("attacks", Int), ("cps", Int), ("history", Int)]
+
+
+class CombatSeed(c.Structure):
+    _fields_ = [("damage", Damage * 2), ("weapon", Int * 2), ("armor", (Int * 4) * 2), ("random", RandomState), ("latency_ms", (c.c_double * 2) * 2)]
+
+    @classmethod
+    def from_setups(cls, setups, seed, latency_ms):
+        if len(latency_ms) != 2 or any(len(pair) != 2 for pair in latency_ms) or any(
+            value is not None and (not isfinite(value) or value < 0) for pair in latency_ms for value in pair
+        ):
+            raise ValueError("latency estimates must be nonnegative milliseconds or unknown")
+        state = Random(seed).getstate()[1]
+        slots = ((Int * 4)(*([-1] * 4 if setup.armor is None else
+                             [_MATERIALS.index(piece) for piece in setup.armor.slots])) for setup in setups)
+        return cls((Damage * 2)(*(Damage.from_setup(setup) for setup in setups)),
+                   (Int * 2)(*(_WEAPONS.index(setup.weapon) for setup in setups)), ((Int * 4) * 2)(*slots),
+                   RandomState((c.c_uint32 * 624)(*state[:-1]), state[-1]),
+                   ((c.c_double * 2) * 2)(*((c.c_double * 2)(*(-1 if x is None else x for x in pair))
+                                           for pair in latency_ms)))
 
 
 class Frame(c.Structure):
@@ -90,14 +164,14 @@ class Span(c.Structure):
 
 
 class Impulse(c.Structure):
-    _fields_ = [("arrival", Time), ("wire", Int * 3), ("player", Int)]
+    _fields_ = [("arrival", Time), ("wire", Int * 3), ("player", Int), ("replacement", Int)]
 
 
 class Plan(c.Structure):
     _fields_ = [("frames", Span * _SIZE), ("deadlines", Span), ("impulses", Span),
-                ("outbound_delays", Span * _SIZE), ("inbound_delays", Span * _SIZE),
+                ("outbound_delays", Span * _SIZE), ("inbound_delays", Span * _SIZE), ("swing_delays", Span * _SIZE),
                 ("floor", c.c_double), ("slipperiness", c.c_double),
-                ("outbound", Time * _SIZE), ("inbound", Time * _SIZE), ("first_player", Int), ("tracker", Int)]
+                ("outbound", Time * _SIZE), ("inbound", Time * _SIZE), ("first_player", Int), ("tracker", Int), ("combat", Int)]
 
 
 class Packet(c.Structure):
@@ -133,16 +207,23 @@ def initial_state(setups):
 @dataclass(frozen=True)
 class Fixture:
     state: State
-    frames: tuple  # each player has (frame time, iterable of logical-tick commands)
+    frames: tuple  # each player has (frame time, commands), or (frame time, tick count) for V2
     deadlines: tuple
     world: FlatGround = FlatGround(4)
     outbound: tuple = (0, 0)
     first_player: int = 0
-    impulses: tuple = ()  # (recorded receipt time, raw S12 vector, target)
+    impulses: tuple = ()  # (receipt time, raw S12 or None for a substituted stack, player)
     outbound_delays: tuple = ((), ())  # optional pre-seeded samples, one per generated packet
     targeting: TargetingYaw | None = None  # opt in to resident movement-only tracking and picking
     inbound: tuple = (0, 0)
-    inbound_delays: tuple = ((), ())  # tracker packets only; prerecorded S12s are already at receipt
+    inbound_delays: tuple = ((), ())
+    swing_delays: tuple = ((), ())  # optional separate S0B delay RNG; shares inbound FIFO
+    combat: CombatSeed | None = None
+
+    @classmethod
+    def fight(cls, setups, frames, deadlines, *, seed=0, latency_ms=((None, None), (None, None)), **kwargs):
+        kwargs.setdefault("targeting", TargetingYaw.HEAD)
+        return cls(initial_state(setups), frames, deadlines, combat=CombatSeed.from_setups(setups, seed, latency_ms), **kwargs)
 
 
 def increasing(times, *, tied=False):
@@ -153,22 +234,32 @@ def increasing(times, *, tied=False):
 class WaveInputs:
     """Flatten clocks and actions once, then retain them for each native wave."""
 
-    def __init__(self, fixtures):
+    def __init__(self, fixtures, *, policy=None):
+        if policy is not None:
+            from learning.combat_space import CombatSpec
+            if not isinstance(policy, CombatSpec) or (policy.clicks_per_second or 0) >= 1 << 31:
+                raise ValueError("expected a v2 combat spec with a supported CPS limit")
+        self.policy = policy
+        self.policy_spec = PolicySpec() if policy is None else PolicySpec(
+            policy.max_attack_presses, policy.clicks_per_second or 0, policy.history)
         states, plans, frames, cmds, deadlines, impulses, delays = [], [], [], [], [], [], []
-        tracked = []
+        tracked, combat_seeds = [], []
+        action_count = 0
         for arena in fixtures:
             if not 0 < arena.world.slipperiness <= 1 or not isfinite(arena.world.height):
                 raise ValueError("invalid flat floor")
             if not arena.deadlines or not increasing(arena.deadlines):
                 raise ValueError("expected increasing server deadlines")
             if any(len(lanes) != 2 for lanes in (arena.frames, arena.outbound, arena.outbound_delays,
-                                                  arena.inbound, arena.inbound_delays)):
+                                                  arena.inbound, arena.inbound_delays, arena.swing_delays)):
                 raise ValueError("expected a frame schedule and link for each client")
             if arena.first_player not in (0, 1) or any(d < 0 or d >= 1 << 61 for d in (*arena.outbound, *arena.inbound)):
                 raise ValueError("invalid client order or link timing")
             if not increasing([time for time, _, _ in arena.impulses], tied=True):
                 raise ValueError("expected ordered velocity receipts")
-            if any(player not in (0, 1) or len(wire) != 3 or any(not -32768 <= q <= 32767 for q in wire)
+            if any(player not in (0, 1)
+                   or (wire is None and arena.combat is None)
+                   or (wire is not None and (len(wire) != 3 or any(not -32768 <= q <= 32767 for q in wire)))
                    for _, wire, player in arena.impulses):
                 raise ValueError("invalid velocity packet")
             if any(not all(isfinite(x) for x in (*p.position, *p.velocity)) or p.position[1] < arena.world.height
@@ -179,6 +270,22 @@ class WaveInputs:
                 raise ValueError("invalid initial server movement")
             if arena.targeting not in _TRACKING_MODES:
                 raise ValueError("invalid tracker targeting mode")
+            if policy is not None and arena.combat is None:
+                raise ValueError("v2 decision batches require native combat in every arena")
+            if arena.combat is not None:
+                if arena.targeting is None:
+                    raise ValueError("native combat requires tracked clients")
+                for i, d in enumerate(arena.combat.damage):
+                    armor = tuple(arena.combat.armor[i])
+                    if (not all(map(isfinite, (d.health, d.maximum, d.last))) or not 0 < d.health <= d.maximum
+                        or not 0 <= d.armor <= 20 or min(d.resistance, d.max_resistance, d.hurt) < 0
+                        or not 0 <= arena.combat.weapon[i] < len(_WEAPONS)
+                        or (armor != (-1,) * 4 and not all(0 <= piece < len(_MATERIALS) for piece in armor))
+                        or (d.blocking and arena.combat.weapon[i] == 0)):
+                        raise ValueError("invalid native initial combat state")
+                if not 0 <= arena.combat.random.index <= 624:
+                    raise ValueError("invalid overlap random index")
+            combat_seeds.append(arena.combat or CombatSeed())
             tracked.append(arena.targeting is not None)
             if arena.targeting is not None and (
                 int(arena.world.height) != arena.world.height or
@@ -189,7 +296,8 @@ class WaveInputs:
             deadline_span = Span(len(deadlines), len(arena.deadlines))
             deadlines.extend(arena.deadlines)
             impulse_span = Span(len(impulses), len(arena.impulses))
-            impulses.extend(Impulse(time, (Int * 3)(*wire), player) for time, wire, player in arena.impulses)
+            impulses.extend(Impulse(time, (Int * 3)(*(wire or (0, 0, 0))), player, wire is None)
+                            for time, wire, player in arena.impulses)
             frame_spans, delay_spans = [], []
             for lane, samples in zip(arena.frames, arena.outbound_delays, strict=True):
                 if not increasing([time for time, _ in lane]):
@@ -197,27 +305,49 @@ class WaveInputs:
                 frame_spans.append(Span(len(frames), len(lane)))
                 upper = 0
                 for time, commands in lane:
-                    frames.append(Frame(time, len(cmds), len(commands)))
-                    if any(not (-1e6 <= x.yaw <= 1e6 and -90 <= x.pitch <= 90) for x in commands):
-                        raise ValueError("invalid client orientation")
-                    upper += 3 * len(commands)
-                    cmds.extend(commands)
-                if samples and (len(samples) < upper or any(d < 0 or d >= 1 << 61 for d in samples)):
+                    if policy is not None and type(commands) is int:
+                        if not 0 <= commands < 1 << 31:
+                            raise ValueError("invalid number of logical ticks in client frame")
+                        count = commands
+                    else:
+                        if any(not (-1e6 <= x.yaw <= 1e6 and -90 <= x.pitch <= 90) for x in commands):
+                            raise ValueError("invalid client orientation")
+                        if arena.combat and any(not (0 <= x.attack <= 3 and 0 <= x.held <= 1
+                                                      and -1 <= x.selection < len(_WEAPONS)
+                                                      and -1 <= x.right_presses <= 3 and 0 <= x.right_held <= 1
+                                                      and -1 <= x.release <= 1) for x in commands):
+                            raise ValueError("invalid native combat input")
+                        count = len(commands)
+                        if policy is None:
+                            cmds.extend(commands)
+                    if action_count + count >= 1 << 31:
+                        raise ValueError("too many logical client ticks in the shard")
+                    frames.append(Frame(time, action_count, count))
+                    action_count += count
+                    upper += 3 * count
+                if samples and ((arena.combat is None and len(samples) < upper) or any(d < 0 or d >= 1 << 61 for d in samples)):
                     raise ValueError("expected up to three outbound delay samples per command")
                 delay_spans.append(Span(len(delays), len(samples)))
                 delays.extend(samples)
             inbound_spans = []
             for samples in arena.inbound_delays:
-                if samples and (len(samples) < 3 * len(arena.deadlines)
+                if samples and ((arena.combat is None and len(samples) < 3 * len(arena.deadlines))
                                 or any(d < 0 or d >= 1 << 61 for d in samples)):
                     raise ValueError("expected up to three inbound delay samples per server tick")
                 inbound_spans.append(Span(len(delays), len(samples)))
                 delays.extend(samples)
+            swing_spans = []
+            for samples in arena.swing_delays:
+                if any(d < 0 or d >= 1 << 61 for d in samples):
+                    raise ValueError("invalid swing delay sample")
+                swing_spans.append(Span(len(delays), len(samples)))
+                delays.extend(samples)
             plans.append(Plan((Span * 2)(*frame_spans), deadline_span, impulse_span, (Span * 2)(*delay_spans),
-                              (Span * 2)(*inbound_spans), arena.world.height, arena.world.slipperiness,
+                              (Span * 2)(*inbound_spans), (Span * 2)(*swing_spans), arena.world.height, arena.world.slipperiness,
                               (Time * 2)(*arena.outbound), (Time * 2)(*arena.inbound),
-                              arena.first_player, _TRACKING_MODES[arena.targeting]))
+                              arena.first_player, _TRACKING_MODES[arena.targeting], arena.combat is not None))
         self.visible = bool(tracked) and all(tracked)
+        self.combat_seeds = (CombatSeed * len(states))(*combat_seeds)
         self.states = (State * len(states))(*states)
         self.plans = (Plan * len(plans))(*plans)
         self.frames = (Frame * len(frames))(*frames)
@@ -233,7 +363,7 @@ class EventWave:
         abi = getattr(lib, "swordbot_wave_abi", None)
         if abi is None or abi() != _WAVE_ABI:
             raise ValueError("rebuild the native event-wave library for this checkout")
-        lib.swordbot_wave_new.argtypes = [c.POINTER(State), c.POINTER(Plan), c.c_size_t]
+        lib.swordbot_wave_new.argtypes = [c.POINTER(State), c.POINTER(Plan), c.POINTER(CombatSeed), PolicySpec, c.c_size_t]
         lib.swordbot_wave_new.restype = c.c_void_p
         lib.swordbot_wave_delete.argtypes = [c.c_void_p]
         lib.swordbot_wave_delete.restype = None
@@ -242,16 +372,21 @@ class EventWave:
         lib.swordbot_wave_advance.restype = c.c_int64
         lib.swordbot_wave_ready.argtypes = [c.c_void_p, c.POINTER(Frame), c.POINTER(Time), c.POINTER(Impulse),
                                            c.POINTER(Time), Int, Int, c.POINTER(c.POINTER(Request)),
-                                           c.POINTER(c.POINTER(Spatial))]
+                                           c.POINTER(c.POINTER(Spatial)), c.POINTER(c.POINTER(c.c_float)),
+                                           c.POINTER(c.POINTER(c.c_uint8))]
         lib.swordbot_wave_ready.restype = c.c_int64
         lib.swordbot_wave_submit.argtypes = [c.c_void_p, c.POINTER(Command), c.POINTER(Time), c.c_size_t, Int]
         lib.swordbot_wave_submit.restype = Int
+        lib.swordbot_wave_submit_v2.argtypes = [c.c_void_p, c.POINTER(Int), c.POINTER(Time), c.c_size_t, Int]
+        lib.swordbot_wave_submit_v2.restype = Int
+        lib.swordbot_wave_combat_state.argtypes = [c.c_void_p, c.POINTER(Int), c.POINTER(Damage)]
+        lib.swordbot_wave_combat_state.restype = None
         lib.swordbot_wave_states.argtypes = [c.c_void_p, c.POINTER(State)]
         lib.swordbot_wave_states.restype = None
         lib.swordbot_wave_trace.argtypes = [c.c_void_p, c.POINTER(c.c_size_t)]
         lib.swordbot_wave_trace.restype = c.POINTER(Trace)
         self.inputs = inputs
-        self.handle = lib.swordbot_wave_new(inputs.states, inputs.plans, len(inputs.states))
+        self.handle = lib.swordbot_wave_new(inputs.states, inputs.plans, inputs.combat_seeds, inputs.policy_spec, len(inputs.states))
         if self.handle is None:
             raise MemoryError("could not allocate native movement shard")
 
@@ -267,6 +402,8 @@ class EventWave:
         self.close()
 
     def advance(self, waves, *, trace=False):
+        if self.inputs.policy is not None:
+            raise ValueError("policy shards require ready_policy and submit_policy")
         if self.handle is None or not 0 < waves < 1 << 31:
             raise ValueError("expected open shard and positive server-wave count")
         data = self.inputs
@@ -280,18 +417,20 @@ class EventWave:
             raise RuntimeError("submit all ready actions before advancing the shard")
         if count < 0:
             self.close()
-            raise MemoryError("native movement shard failed during advance")
+            raise RuntimeError("native wave failed (allocation or exhausted packet delay tape)")
 
     def ready(self, server_limit, *, trace=False):
         """Return borrowed local input rows, valid until submit or close."""
-        count, requests, _ = self._ready(server_limit, trace)
+        if self.inputs.policy is not None:
+            raise ValueError("policy shards require ready_policy")
+        count, requests, *_ = self._ready(server_limit, trace)
         return count, requests
 
     def ready_visible(self, server_limit, *, trace=False):
         """Return count, request rows and dense v2 spatial rows in the same order."""
-        if not self.inputs.visible:
+        if self.inputs.policy is not None or not self.inputs.visible:
             raise ValueError("visible batches require tracking in every arena")
-        return self._ready(server_limit, trace)
+        return self._ready(server_limit, trace)[:3]
 
     def _ready(self, server_limit, trace):
         if self.handle is None or not 0 < server_limit < 1 << 31:
@@ -299,10 +438,45 @@ class EventWave:
         data = self.inputs
         output = c.POINTER(Request)()
         features = c.POINTER(Spatial)()
+        obs, mask = c.POINTER(c.c_float)(), c.POINTER(c.c_uint8)()
         count = self.lib.swordbot_wave_ready(self.handle, data.frames, data.deadlines, data.impulses, data.delays,
-                                             server_limit, trace, c.byref(output), c.byref(features))
+                                             server_limit, trace, c.byref(output), c.byref(features), c.byref(obs), c.byref(mask))
         self._check_count(count)
-        return count, output, features
+        return count, output, features, obs, mask
+
+    def ready_policy(self, server_limit, *, trace=False):
+        """Return count, request metadata, C-contiguous float32 observations and bool attack masks.
+
+        The CPU tensors borrow native storage. Consume or clone before calling
+        ready_policy again or closing the wave. Treat the returned tensors as read-only.
+        """
+        if self.inputs.policy is None:
+            raise ValueError("policy batches require a v2 combat spec")
+        import torch
+        count, requests, _, obs, mask = self._ready(server_limit, trace)
+        width = self.inputs.policy.features
+        actions = self.inputs.policy.max_attack_presses + 1
+        if not count:
+            return count, requests, torch.empty((0, width), dtype=torch.float32), torch.empty((0, actions), dtype=torch.bool)
+        rows = torch.frombuffer((c.c_float * (count * width)).from_address(c.addressof(obs.contents)),
+                                dtype=torch.float32).view(count, width)
+        masks = torch.frombuffer((c.c_uint8 * (count * actions)).from_address(c.addressof(mask.contents)),
+                                 dtype=torch.bool).view(count, actions)
+        return count, requests, rows, masks
+
+    def submit_policy(self, choices, *, trace=False):
+        """Accept one contiguous CPU int32 action row per pending request."""
+        import torch
+        if self.handle is None or self.inputs.policy is None:
+            raise ValueError("expected an open v2 policy shard")
+        if (not isinstance(choices, torch.Tensor) or choices.device.type != "cpu" or choices.dtype != torch.int32
+                or choices.ndim != 2 or choices.shape[1] != 9 or not choices.is_contiguous()):
+            raise ValueError("expected a contiguous CPU int32 tensor with nine columns")
+        result = self.lib.swordbot_wave_submit_v2(self.handle, c.cast(choices.data_ptr(), c.POINTER(Int)),
+                                                  self.inputs.delays, len(choices), trace)
+        self._check_count(result)
+        if not result:
+            raise ValueError("submit one legal v2 action per pending request")
 
     def submit(self, actions, count=None, *, trace=False):
         if self.handle is None:
@@ -328,6 +502,15 @@ class EventWave:
             raise ValueError("state buffer does not match the shard")
         self.lib.swordbot_wave_states(self.handle, output)
         return output
+
+    def combat_states(self):
+        """Return arena outcome codes and flat arena-major server damage snapshots."""
+        if self.handle is None:
+            raise ValueError("shard is closed")
+        size = len(self.inputs.states)
+        outcomes, damage = (Int * size)(), (Damage * (2 * size))()
+        self.lib.swordbot_wave_combat_state(self.handle, outcomes, damage)
+        return outcomes, damage
 
     def trace(self):
         if self.handle is None:
