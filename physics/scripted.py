@@ -43,11 +43,16 @@ class _JavaRandom:
         return self.state >> (48 - n)
 
     def strafe_ticks(self) -> int:
-        # BotBrain calls nextInt(12), which rejects the incomplete last bucket.
+        return self.next_int(12)
+
+    def next_int(self, bound: int) -> int:
+        # Match Random.nextInt, including rejection of the incomplete last bucket.
+        if bound & (bound - 1) == 0:
+            return bound * self.bits(31) >> 31
         while True:
             value = self.bits(31)
-            if value < (1 << 31) - (1 << 31) % 12:
-                return value % 12
+            if value < (1 << 31) - (1 << 31) % bound:
+                return value % bound
 
     def uniform(self) -> float:
         return ((self.bits(26) << 27) + self.bits(27)) / (1 << 53)

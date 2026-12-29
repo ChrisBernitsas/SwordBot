@@ -81,7 +81,7 @@ Join `127.0.0.1:25565` on both accounts. Leave OneClient in gameplay and stay in
 | Command | Action |
 |---|---|
 | `/round start` | Start a round using the previous settings. Defaults are 8 blocks and Fixed. |
-| `/round start 6 fixed` | Start at 6 blocks. Opponents are `fixed`, `easy`, `medium`, `hard`, and `max`. Distance accepts 1.5–24 blocks. |
+| `/round start 6 fixed` | Start at 6 blocks. Scripted opponents include `fixed`, `easy`, `medium`, `hard`, `max`, and `p4`. Distance accepts 1.5–24 blocks. |
 | `/round reset` | End any current round without scoring it and start again at the same settings. |
 | `/round status` | Show the phase, settings, score and last round's result. |
 | `/round stop` | Disable managed play, close the two recordings and restore the original PvP and gamerule settings. Keeps the server open. |
@@ -89,6 +89,29 @@ Join `127.0.0.1:25565` on both accounts. Leave OneClient in gameplay and stay in
 The manager requires exactly the two configured loopback players in the Overworld. It uses the established flat arena, Survival, slot 1, and fresh unenchanted diamond sword and armor. It heals and resets the players, puts them at the start again when the 100-server-tick countdown ends, and enables the chosen bot at **Fight**. You can move during the countdown. The server repositions both players at **Fight** and enables PvP then. A death records the result and respawns the player automatically. A reset, disconnect, or normal server shutdown ends any unfinished round without scoring it. Score counters last for the server run. The trace preserves measured duration and both players' health at the end.
 
 Both recorders start automatically if needed, keep writing across rounds when the channel and world remain usable, and create a new file with a `round_resume` marker if a managed capture is interrupted. Existing files stay in place. Use the session and round IDs to join `round_ready`, `round_start`, `round_end`, and `round_stop` markers across both clients and the server trace. Pressing **J** during managed play interrupts that file and recording resumes automatically. Use `/round stop` before closing the games to flush the final client markers. If a client has already disconnected, use the server trace for its terminal marker.
+
+### PracticeHacker (P4) rounds
+
+P4 is an opt-in scripted opponent for controlled offline simulation and the localhost round manager. The adapter uses client-visible positions and the opponent's hurt animation. It keeps the upstream spacing, randomized direction changes and hops, capped aim, click cooldown, critical window and W-release/repress sequence. Its pre-turn aim gate requests ordinary client attack taps. The game still resolves cached targeting and damage. See the [P4 adaptation and validation notes](PRACTICE-HACKER.md).
+
+Close both games and stop any old server. In the configured rollout worktree, deploy the updated bot to OneClient and the passive recorder to Lunar. Include `--trained` to keep the frozen V3/V4 rounds available in the same installation.
+
+```sh
+cd "$HOME/Desktop/Bedwars AI/SwordBot-rollout-mp"
+printf 'Lunar Minecraft account name: '; read -r HUMAN
+printf 'OneClient Minecraft account name: '; read -r BOT
+../SwordBot/out/rl-venv/bin/python -B -m diagnostics.fixed_duel --trained --launch --rounds "$HUMAN" "$BOT"
+```
+
+Join `127.0.0.1:25565` on both 1.8.9 accounts, with Lunar on its Forge profile. Enter the commands from Lunar. The managed countdown, equipment resets and recordings work as for other opponents.
+
+```text
+/round start 8 p4
+/round reset
+/round start 12 p4
+/round status
+/round stop
+```
 
 ### Trained v3 and v4 rounds
 

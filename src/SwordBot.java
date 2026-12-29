@@ -27,7 +27,8 @@ public class SwordBot {
     private final Minecraft mc = Minecraft.getMinecraft();
     private final BotBrain brain = new BotBrain(System.nanoTime());
     private final BotBrain fixedBrain = new BotBrain(System.nanoTime());
-    private boolean fixedRule;
+    private boolean fixedRule, practiceRound;
+    private final PracticeHacker practice = new PracticeHacker(System.nanoTime());
     private final KeyBinding toggleKey = new KeyBinding("Toggle sword bot", Keyboard.KEY_B, "SwordBot");
     private final KeyBinding levelKey = new KeyBinding("Bot difficulty", Keyboard.KEY_N, "SwordBot");
     private boolean enabled = false;
@@ -90,6 +91,7 @@ public class SwordBot {
             activeRound = -1;
             policyName = null;
             policy = null;
+            practiceRound = false;
             if (managed) {
                 if (enabled) disable(null);
                 roundPause = mc.gameSettings.pauseOnLostFocus;
@@ -108,7 +110,7 @@ public class SwordBot {
             }
             if (activeRound != rounds.roundId()) {
                 selectRoundOpponent(rounds.opponent());
-                activeBrain().reset();
+                if (!practiceRound) activeBrain().reset();
                 activeRound = rounds.roundId();
             }
         } else if (!enabled) return;
@@ -129,7 +131,7 @@ public class SwordBot {
         EntityPlayer target = nearest(me, managed ? rounds.targetId() : null);
         if (mc.currentScreen != null || target == null) {
             releaseAll();
-            activeBrain().reset();
+            if (!practiceRound) activeBrain().reset();
             if (policy != null) resetPolicy();
             return;
         }
@@ -149,9 +151,9 @@ public class SwordBot {
         v.tx = target.posX; v.ty = target.posY; v.tz = target.posZ;
         v.targetHurtTime = target.hurtTime;
 
-        BotBrain.Action a = activeBrain().tick(v);
+        BotBrain.Action a = practiceRound ? practice.tick(v) : activeBrain().tick(v);
         turn(me, a.yawDelta, a.pitchDelta);
-        if (fixedRule) BotBrain.applyFixedRule(v, a, me.rotationYaw, me.rotationPitch);
+        if (fixedRule && !practiceRound) BotBrain.applyFixedRule(v, a, me.rotationYaw, me.rotationPitch);
 
         GameSettings keys = mc.gameSettings;
         hold(keys.keyBindForward, a.forward);
@@ -167,6 +169,11 @@ public class SwordBot {
     private void selectRoundOpponent(String name) {
         policyName = null;
         policy = null;
+        practiceRound = "p4".equals(name);
+        if (practiceRound) {
+            practice.reset();
+            return;
+        }
         if (name.matches("v[34]-(greedy|sampled)")) {
             policyName = name.substring(0, 2);
             sampled = name.endsWith("-sampled");
