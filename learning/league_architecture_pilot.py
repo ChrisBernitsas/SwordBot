@@ -24,12 +24,15 @@ from learning.league_coordination_probe import probe_bank
 from learning.league_critic import PrivilegedCritic
 from learning.league_critic_probe import initial_league
 from learning.league_ppo_comparison import MATCHED, Candidate
-from learning.league_sequence_ppo import Sequences, selected_log_probs, sequence_kl, update
+from learning.league_sequence_ppo import Sequences, frozen_credit_diagnostics, selected_log_probs, sequence_kl, update
+from learning.pilot import GAE
 
 SEEDS = (69161, 71437)
 ARMS = {"A": (False, False), "B": (False, True), "C": (True, False), "D": (True, True)}
 START = "Dquarter-55261"
 ACTOR_LR = LR / 4
+CREDIT_SEEDS = (140273, 167519, 192743)
+CREDIT_ESTIMATORS = {"A": GAE, "B": .99, "C": 1.}
 REPLICATION_SEEDS = (81263, 85009, 89741)
 REPLICATION_ARCHIVE = {
     "PriorIndependent": ("A-71437", "8ce9416ddd37a7e359a1e8f5d2f0d6b871a0d9fe0cd8c8c5bb58743201a497f8"),
@@ -66,6 +69,48 @@ def replication_jobs():
               tuple(replace(j, seed=j.seed + 70_000) for j in monitor), direct)
     assert all(j.seed < FINAL_SEED_BASE for group in result for j in group)
     return result
+
+
+def credit_jobs():
+    script, monitor, _ = replication_jobs()
+    # A full distance/kit/RTT cross, plus a second seed in half the cells.
+    direct = []
+    for i, job in enumerate(direct_bank()):
+        cell, revision = i // 8, (i // 2) % 4
+        if revision == 0 or (revision == 1 and (cell // 4 + cell % 4) % 2 == 0):
+            direct.append(replace(job, seed=job.seed + 334_000))
+    banks = (tuple(replace(j, seed=j.seed + 45_000) for j in script),
+             tuple(replace(j, seed=j.seed + 45_000) for j in monitor), tuple(direct))
+    assert all(j.seed < FINAL_SEED_BASE for group in banks for j in group)
+    return banks
+
+
+def reuse_credit_controls(source, panel, direct, rivals, digest):
+    """Return the previously completed initializer cells and paired variance probes."""
+    with (source / "progress.jsonl").open() as stream:
+        progress = [json.loads(line) for line in stream]
+    manifest = next(row for row in progress if row["event"] == "start")
+    if manifest["sha256"] != digest or manifest["actor_estimators"] != CREDIT_ESTIMATORS:
+        raise ValueError("Frozen credit controls do not match the requested comparison")
+    probes = [row for row in progress if row["event"] == "frozen_credit"]
+    scripts = {(j.seed, j.side, j.rival) for j in panel}
+    direct_keys = {(j.seed, j.side) for j in direct}
+    found = {}
+    with (source / "evaluation.jsonl").open() as stream:
+        for line in stream:
+            row = json.loads(line)
+            if row["policy"] != START or row["update"] != 0:
+                continue
+            match = (row["seed"], row["side"])
+            name = row["rival"]
+            if (name in rivals and match in direct_keys) or (name is None and (*match, row["style"]) in scripts):
+                key = (name, row["mode"], row["reversed"], *match, row["style"])
+                if key in found:
+                    raise ValueError("Duplicate frozen evaluation")
+                found[key] = row
+    if len(probes) != 4 or len(found) != 2 * len(panel) + 4 * len(rivals) * len(direct):
+        raise ValueError("Incomplete frozen evaluation")
+    return probes, tuple(found.values())
 
 
 def replication_references():
@@ -155,7 +200,12 @@ def run(args):
     _, archive, weights = initial_league()
     arms = {name: ARMS[name] for name in ("A", "B")} if args.replicate_ab else ARMS
     seeds = REPLICATION_SEEDS if args.replicate_ab else SEEDS
-    rivals = replication_references() if args.replicate_ab else references()
+    if args.credit_assignment:
+        arms = dict.fromkeys(CREDIT_ESTIMATORS, (False, False))
+        seeds = CREDIT_SEEDS
+        rivals = replication_references()
+    else:
+        rivals = replication_references() if args.replicate_ab else references()
 
     def check():
         if monotonic() >= limit - 5:
@@ -174,7 +224,9 @@ def run(args):
     output.mkdir(parents=True, exist_ok=False)
     log(output, "start", initializer=START, sha256=digest, seeds=seeds, architectures=arms, updates=args.updates,
         workers=WORKERS, actor_lr=ACTOR_LR, critic_lr=LR, budget_seconds=args.seconds, final_holdout=False,
-        direct_rivals=list(rivals), competitive_gate=COMPETITIVE_GATE if args.replicate_ab else None)
+        direct_rivals=list(rivals), competitive_gate=COMPETITIVE_GATE if args.replicate_ab else None,
+        actor_estimators=CREDIT_ESTIMATORS if args.credit_assignment else None, critic_lambda=GAE,
+        reused_baseline=str(args.reuse_credit_baseline) if args.reuse_credit_baseline else None)
     anchor = initialized(template, temperatures, False, False).eval().requires_grad_(False)
     frozen = policy_snapshot(anchor, temperatures)
     teacher = load_snapshot(initial_league()[0])
@@ -191,10 +243,22 @@ def run(args):
     def save():
         for c in candidates:
             a = c.arm
+            study = (dict(actor_lambda=CREDIT_ESTIMATORS[a.name], critic_lambda=GAE)
+                     if args.credit_assignment else {})
             a.save(output, temperatures, architecture=a.model.architecture, condition=a.name, reward="terminal",
-                   privileged_critic=c.critic.state_dict(), critic_optimizer=c.critic_optimizer.state_dict())
+                   privileged_critic=c.critic.state_dict(), critic_optimizer=c.critic_optimizer.state_dict(), **study)
 
-    panel, monitor, direct = replication_jobs() if args.replicate_ab else evaluation_jobs()
+    panel, monitor, direct = evaluation_jobs()
+    if args.replicate_ab:
+        panel, monitor, direct = replication_jobs()
+    elif args.credit_assignment:
+        panel, monitor, direct = credit_jobs()
+    reused = None
+    if args.reuse_credit_baseline:
+        panel = tuple(j for j in panel if j.seed % 2 == 0)
+        monitor = tuple(j for j in monitor if j.seed % 2 == 0)
+        direct = tuple(j for j in direct if j.seed % 4 == 0)
+        reused = reuse_credit_controls(args.reuse_credit_baseline, panel, direct, rivals, digest)
     monitor_direct = tuple(j for i, j in enumerate(direct) if (i // 2) % 4 == (i // 8) % 4)
 
 
@@ -209,6 +273,18 @@ def run(args):
     try:
         errors = parity_fixture(pool, template, temperatures, archive, weights, check, arms)
         log(output, "parity", maximum_joint_errors=errors)
+        if reused:
+            for row in reused[0]:
+                log(output, "frozen_credit", seed=row["seed"], estimates=row["estimates"])
+        elif args.credit_assignment:
+            probe_actor = initialized(template, temperatures, False, False)
+            probe_critic = PrivilegedCritic(FEATURES)
+            probe_critic.load_state_dict(critic_state)
+            for seed in (830016, 830141, 831185, 831269):
+                bouts, _ = pool.collect(frozen, Random(seed), jobs_for(seed, 0, weights), None,
+                                        check, cohorts=COHORTS, archived=archive, with_critic=True)
+                log(output, "frozen_credit", seed=seed,
+                    estimates=frozen_credit_diagnostics(probe_actor, probe_critic, bouts, CREDIT_ESTIMATORS))
         # Independent frozen actor trajectories preserve the temporal context for drift measurement.
         bank, _ = pool.collect(frozen, Random(727221), jobs_for(727221, 0, weights), None,
                                check, cohorts=4, archived=archive)
@@ -219,10 +295,18 @@ def run(args):
         with ((output / "evaluation.jsonl").open("w") as evaluations,
               (output / "diagnostics.jsonl").open("w", buffering=1) as diagnostics,
               (output / "training.jsonl").open("w", buffering=1) as stream):
-            began = monotonic()
-            endpoint(evaluations, frozen, START, 0)
-            evaluation_seconds = monotonic() - began
-            reserve = max(135., evaluation_seconds * (len(candidates) + .8) + 25.)
+            if reused:
+                for row in reused[1]:
+                    evaluations.write(json.dumps(row) + "\n")
+                evaluations.flush()
+                reserve = 640.
+            else:
+                began = monotonic()
+                endpoint(evaluations, frozen, START, 0)
+                evaluation_seconds = monotonic() - began
+                reserve = max(135., evaluation_seconds * (len(candidates) + .8) + 25.)
+            log(output, "evaluation_budget", reserve_seconds=reserve,
+                scripted=len(panel), direct=len(direct), rivals=len(rivals))
             duration = 0.
             for step in range(1, args.updates + 1):
                 if (output / "STOP").exists() or monotonic() + reserve + duration >= limit:
@@ -246,7 +330,10 @@ def run(args):
                         for b in bouts:
                             assert_return(b.row, [d.reward for d in b.trajectory])
                         result = update(a.model, a.optimizer, c.critic, c.critic_optimizer, bouts, teacher,
-                                        a.seed * 1_000_003 + a.updates)
+                                        a.seed * 1_000_003 + a.updates,
+                                        actor_lambda=CREDIT_ESTIMATORS[a.name] if args.credit_assignment else GAE,
+                                        credit_audit=args.credit_assignment,
+                                        agreement_audit=args.credit_assignment and (step == 1 or step % 5 == 0))
                         optimized = monotonic()
                         a.updates += 1
                         for row in rows:
@@ -261,18 +348,23 @@ def run(args):
                 if step % 10 == 0:
                     save()
                     log(output, "checkpoint", updates=matched, seconds=round(monotonic() - start, 2))
-                if step == 50 and monotonic() + reserve + (75 if args.replicate_ab else 30) < limit:
+                if step == 50 and monotonic() + reserve + (75 if args.replicate_ab else 45 if args.credit_assignment else 30) < limit:
                     for c in candidates:
                         a = c.arm
                         snap = policy_snapshot(a.model, temperatures)
                         score(pool, evaluations, snap, monitor, a.label, matched, check, phase="monitor")
-                        if args.replicate_ab:
+                        if args.replicate_ab or (args.credit_assignment and not reused):
+                            midpoint = monitor_direct
+                            if args.credit_assignment:
+                                midpoint = tuple(j for i, j in enumerate(monitor_direct) if (i // 2) % 2 == 0)
                             for name, rival in rivals.items():
-                                score(pool, evaluations, snap, monitor_direct, a.label, matched, check,
+                                score(pool, evaluations, snap, midpoint, a.label, matched, check,
                                       phase="monitor", rival=rival, name=name)
-                                score(pool, evaluations, snap, monitor_direct, a.label, matched, check,
+                                score(pool, evaluations, snap, midpoint, a.label, matched, check,
                                       phase="monitor", rival=rival, name=name, reverse=True)
             save()
+            if matched == 0:
+                raise Deadline
             for c in candidates:
                 a = c.arm
                 log(output, "endpoint_kl", label=a.label, update=matched,
@@ -294,11 +386,16 @@ def main():
     parser.add_argument("--updates", type=int, default=100)
     parser.add_argument("--seconds", type=int)
     parser.add_argument("--verify-only", action="store_true")
-    parser.add_argument("--replicate-ab", action="store_true", help="Use the three fresh A/B replication seeds")
+    study = parser.add_mutually_exclusive_group()
+    study.add_argument("--replicate-ab", action="store_true", help="Use the three fresh A/B replication seeds")
+    study.add_argument("--credit-assignment", action="store_true", help="Compare actor GAE .95/.99 and Monte Carlo")
+    parser.add_argument("--reuse-credit-baseline", type=Path, help="Reuse verified credit controls with a smaller endpoint")
     args = parser.parse_args()
+    if args.reuse_credit_baseline and not args.credit_assignment:
+        parser.error("A reusable credit baseline requires --credit-assignment.")
     if args.seconds is None:
-        args.seconds = 1170 if args.replicate_ab else 1770
-    max_seconds = 1200 if args.replicate_ab else 1800
+        args.seconds = 1170 if args.replicate_ab else 1465 if args.credit_assignment else 1770
+    max_seconds = 1200 if args.replicate_ab else 1500 if args.credit_assignment else 1800
     if not 1 <= args.seconds <= max_seconds or not 1 <= args.updates <= 100 or not (args.output or args.verify_only):
         parser.error(f"Use an output, at most 100 updates and a {max_seconds}-second cap.")
     signal(SIGALRM, expired)

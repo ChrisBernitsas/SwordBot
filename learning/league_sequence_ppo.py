@@ -79,7 +79,71 @@ class Sequences:
         return states[valid]
 
 
-def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, verify=True):
+def credit_vectors(episodes, previous, actor_lambda):
+    """Keep critic targets at the baseline GAE lambda, independent of actor credit."""
+    critic_adv = torch.tensor([v for e in episodes for v in lambda_returns(e, 1., GAE)])
+    if actor_lambda == GAE:
+        actor_adv = critic_adv
+    elif actor_lambda == 1.:
+        returns = []
+        for e in episodes:
+            # Undiscounted returns; this also gives the correct target for a dense fixture.
+            returns.extend(reversed(tuple(accumulate(step.reward for step in reversed(e)))))
+        actor_adv = torch.tensor(returns) - previous
+    elif 0 <= actor_lambda < 1.:
+        actor_adv = torch.tensor([v for e in episodes for v in lambda_returns(e, 1., actor_lambda)])
+    else:
+        raise ValueError("Actor lambda must be between zero and one")
+    return actor_adv, critic_adv + previous
+
+
+def variance_by_horizon(advantages, lengths):
+    remaining = torch.tensor([n for length in lengths for n in range(length - 1, -1, -1)])
+    groups = {"under20": remaining < 20, "20to59": (remaining >= 20) & (remaining < 60), "60plus": remaining >= 60}
+    return {name: dict(decisions=int(mask.sum()), variance=advantages[mask].var(unbiased=False).item())
+            for name, mask in groups.items() if mask.any()}
+
+
+def gradient_agreement(actor, sequence, choices, advantage, seeds):
+    """Compare the policy-only gradient on two disjoint sets of complete duels."""
+    if len(seeds) < 2:
+        raise ValueError("Gradient agreement requires at least two episodes")
+    chosen = sorted(range(len(seeds)), key=seeds.__getitem__)[::2]
+    first = torch.zeros(len(seeds), dtype=torch.bool)
+    first[chosen] = True
+    halves = first[sequence.episode]
+    normalized = (advantage - advantage.mean()) / advantage.std(unbiased=False).clamp_min(1e-6)
+    logits = actor.given(sequence.encoded(actor), choices)
+    log_prob = selected_log_probs(logits, choices).sum(-1)
+    parameters = (*actor.encoder.parameters(), *actor.logits.parameters())
+    vectors = []
+    for i, mask in enumerate((halves, ~halves)):
+        loss = -(normalized[mask] * log_prob[mask]).mean()
+        derivatives = torch.autograd.grad(loss, parameters, retain_graph=i == 0)
+        vectors.append(torch.cat([g.reshape(-1) for g in derivatives]))
+    return dict(cosine=F.cosine_similarity(*vectors, dim=0).item(), norms=[v.norm().item() for v in vectors])
+
+
+def frozen_credit_diagnostics(actor, critic, bouts, estimators):
+    """Measure all estimators on exactly the same untouched actor and critic states."""
+    steps = [d for b in bouts for d in b.trajectory]
+    sequence = Sequences(torch.tensor([d.features for d in steps]), [len(b.trajectory) for b in bouts])
+    choices = torch.tensor([d.choices for d in steps])
+    with torch.no_grad():
+        values = critic(sequence.x, torch.tensor([row for b in bouts for row in b.critic_inputs]))
+        for step, value in zip(steps, values.tolist(), strict=True):
+            step.value = value
+    results = {}
+    for name, actor_lambda in estimators.items():
+        advantage, _ = credit_vectors([b.trajectory for b in bouts], values, actor_lambda)
+        results[name] = dict(variance=advantage.var(unbiased=False).item(),
+                             horizons=variance_by_horizon(advantage, sequence.lengths),
+                             gradient=gradient_agreement(actor, sequence, choices, advantage, [b.row["seed"] for b in bouts]))
+    return results
+
+
+def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, verify=True,
+           actor_lambda=GAE, credit_audit=False, agreement_audit=False):
     steps = [step for bout in bouts for step in bout.trajectory]
     sequence = Sequences(torch.tensor([d.features for d in steps]), [len(b.trajectory) for b in bouts])
     choices = torch.tensor([d.choices for d in steps])
@@ -103,8 +167,13 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
         # Fixed independent B-73907 prefixes estimate the expectation in the teacher KL.
         teacher_rng = torch.Generator().manual_seed(seed ^ 0xA115F100)
         prefixes = torch.stack([torch.multinomial(h.exp(), 1, generator=teacher_rng).flatten() for h in ref_logs], -1)
-    advantages = torch.tensor([v for b in bouts for v in lambda_returns(b.trajectory, 1., GAE)])
-    target = advantages + previous
+    advantages, target = credit_vectors([b.trajectory for b in bouts], previous, actor_lambda)
+    credit = {}
+    if credit_audit:
+        credit = dict(variance=advantages.var(unbiased=False).item(),
+                      horizons=variance_by_horizon(advantages, sequence.lengths))
+        if agreement_audit:
+            credit["gradient"] = gradient_agreement(actor, sequence, choices, advantages, [b.row["seed"] for b in bouts])
     advantages = (advantages - advantages.mean()) / advantages.std(unbiased=False).clamp_min(1e-6)
     count = ceil(len(sequence.chunks) / 32)
     generator = torch.Generator().manual_seed(seed)
@@ -148,7 +217,7 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
             entropy_values.append(entropy.detach().mean().item())
     rmse = (previous - actual).square().mean().sqrt().item()
     return dict(parity=parity, batch_min=min(sizes), batch_max=max(sizes),
-                entropy=sum(entropy_values) / len(entropy_values), critic_rmse=rmse, decisions=len(steps))
+                entropy=sum(entropy_values) / len(entropy_values), critic_rmse=rmse, decisions=len(steps), **credit)
 
 
 @torch.no_grad()
