@@ -117,6 +117,8 @@ def provision(restart):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--setup-only", action="store_true")
+    parser.add_argument("--accounts", nargs=2, metavar=("LUNAR", "ONECLIENT"))
+    parser.add_argument("--isolated-world", action="store_true", help="use a new flat test world and player inventories")
     parser.add_argument("--restart", action="store_true", help="reload both test clients even if deployed bytes match")
     parser.add_argument("--repeats", default=3, type=int)
     parser.add_argument("--max-attempts", default=4, type=int)
@@ -141,7 +143,8 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             prepare = provision(args.restart)
             output = collect(args.repeats, args.seed, setup_only=args.setup_only, prepare_clients=prepare,
-                             experiments=tuple(args.experiment or ("click-burst",)), max_attempts=args.max_attempts)
+                             experiments=tuple(args.experiment or ("click-burst",)), max_attempts=args.max_attempts,
+                             isolated_world=args.isolated_world, accounts=args.accounts)
             if not args.setup_only:
                 automated(output)
     except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:

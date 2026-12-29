@@ -29,6 +29,11 @@ spawn-npcs=false
 PROPS
 fi
 trace=()
+world=()
+if [ "${1:-}" = "--duel-trace" ] && [ "${2:-}" = "--isolated-world" ]; then
+  work_world="$(mktemp -d ./swordbot-lab.XXXXXXXX)"
+  world=(--world "${work_world#./}")
+fi
 if [ "${1:-}" = "--fixed-rounds" ]; then
   if [ "$#" -ne 3 ] || ! [[ "$2" =~ ^[A-Za-z0-9_]{1,16}$ && "$3" =~ ^[A-Za-z0-9_]{1,16}$ ]]; then
     echo "Usage: bash server.sh --fixed-rounds HUMAN_ACCOUNT BOT_ACCOUNT" >&2
@@ -47,4 +52,4 @@ if [ "${1:-}" = "--duel-trace" ] || [ "${1:-}" = "--fixed-rounds" ]; then
   trace+=("-javaagent:../out/duel-trace-agent.jar=$dir/server.jsonl")
   echo "Recording authoritative duel events to $dir/server.jsonl"
 fi
-"$(/usr/libexec/java_home -v 1.8)/bin/java" -Xmx2G "${trace[@]}" -jar server.jar nogui
+"$(/usr/libexec/java_home -v 1.8)/bin/java" -Xmx2G "${trace[@]}" -jar server.jar nogui "${world[@]}"

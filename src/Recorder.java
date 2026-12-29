@@ -105,6 +105,7 @@ public class Recorder {
         GameSettings keys = mc.gameSettings;
         if (code == keys.keyBindAttack.getKeyCode()) recordInputEdge("attack", down, device, deviceTime);
         if (code == keys.keyBindUseItem.getKeyCode()) recordInputEdge("use", down, device, deviceTime);
+        if (code == keys.keyBindJump.getKeyCode()) recordInputEdge("jump", down, device, deviceTime);
     }
 
     private void recordInputEdge(String binding, boolean down, String device, String deviceTime) {
@@ -171,7 +172,14 @@ public class Recorder {
         if (event.phase == TickEvent.Phase.START) {
             events.add("tick_start", ",\"tick\":" + tick
                     + ",\"use\":" + mc.gameSettings.keyBindUseItem.isKeyDown()
-                    + ",\"blocking\":" + mc.thePlayer.isBlocking() + targetingSnapshot(false));
+                    + ",\"blocking\":" + mc.thePlayer.isBlocking()
+                    + ",\"jump_state\":{\"position\":" + exactVector(
+                            new Vec3(mc.thePlayer.posX, mc.thePlayer.posY, mc.thePlayer.posZ))
+                    + ",\"motion\":" + exactVector(new Vec3(
+                            mc.thePlayer.motionX, mc.thePlayer.motionY, mc.thePlayer.motionZ))
+                    + ",\"ground\":" + mc.thePlayer.onGround
+                    + ",\"held\":" + mc.gameSettings.keyBindJump.isKeyDown() + "}"
+                    + targetingSnapshot(false));
             return;
         }
         try {

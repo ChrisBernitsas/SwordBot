@@ -187,32 +187,73 @@ int main(int argc, const char **argv) {
             post(CGEventCreateKeyboardEvent(NULL, 13, false), pid);
             return 0;
         }
+        if ([mode isEqualToString:@"quiet"] && gap == 0) {
+            usleep(160000);
+            return 0;
+        }
+        if ([mode isEqualToString:@"jump-probe"] && gap >= -1 && gap <= 160) {
+            require_focus(pid);
+            puts("ready");
+            fflush(stdout);
+            // The caller acknowledges that the localhost arrow command has been queued.
+            if (getchar() != '\n') return 1;
+            if (gap >= 0) {
+                usleep((useconds_t)gap * 1000);
+                require_focus(pid);
+                post(CGEventCreateKeyboardEvent(NULL, 49, true), pid);
+                usleep(115000);
+                post(CGEventCreateKeyboardEvent(NULL, 49, false), pid);
+            }
+            return 0;
+        }
+        bool cadence = [mode isEqualToString:@"cadence"];
+        bool unbudgeted = [mode isEqualToString:@"cadence-unlimited"];
+        bool burst = cadence || unbudgeted;
+        if (burst && gap != 80) return 1;
         bool single = [mode isEqualToString:@"tap"] && gap == 0;
         bool triple = [mode isEqualToString:@"triple"];
-        if (!single && ((!triple && ![mode isEqualToString:@"pair"]) || gap < 5 || gap > 250)) return 1;
+        if (!burst && !single && ((!triple && ![mode isEqualToString:@"pair"]) || gap < 5 || gap > 250)) return 1;
         CGEventRef location = CGEventCreate(NULL);
         if (location == NULL) return 1;
         CGPoint point = CGEventGetLocation(location);
         CFRelease(location);
         game_window_point(pid, &point);
-        useconds_t dwell = single ? 12000 : (useconds_t)MIN(10000, gap * 500);
-        int count = single ? 1 : triple ? 3 : 2;
+        useconds_t dwell = burst ? 3000 : single ? 12000 : (useconds_t)MIN(10000, gap * 500);
+        int count = burst ? 36 : single ? 1 : triple ? 3 : 2;
+        uint64_t sent[36] = {0};
+        int budget_waits = 0;
         uint64_t last = 0;
         for (int i = 0; i < count; ++i) {
             if (i) {
-                uint64_t due = last + (uint64_t)gap * 1000000;
+                uint64_t due = burst ? (i % 3 ? last + 7000000 : sent[i - 3] + 80000000)
+                                     : last + (uint64_t)gap * 1000000;
+                if (cadence && i % 3 == 0 && i >= 30) {
+                    uint64_t refill = sent[i - 28] + 1000000000;
+                    if (refill > due) {
+                        due = refill;
+                        budget_waits++;
+                    }
+                }
                 uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-                if (now < due) usleep((useconds_t)((due - now) / 1000));
+                while (now < due) {
+                    usleep((useconds_t)((due - now + 999) / 1000));
+                    now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+                }
             }
             require_focus(pid);
             uint64_t posted = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
             mouse(point, kCGEventLeftMouseDown, route);
             usleep(dwell);
             mouse(point, kCGEventLeftMouseUp, route);
-            if (i) printf("%s%.6f", i == 1 ? "" : " ", (posted - last) / 1000000.0);
+            sent[i] = posted;
+            if (i && !burst) printf("%s%.6f", i == 1 ? "" : " ", (posted - last) / 1000000.0);
             last = posted;
         }
-        if (!single) printf("\n");
+        if (burst) {
+            printf("{\"budget_waits\":%d,\"posted_ns\":[", budget_waits);
+            for (int i = 0; i < count; ++i) printf("%s%llu", i ? "," : "", (unsigned long long)sent[i]);
+            puts("]}");
+        } else if (!single) printf("\n");
         return 0;
     }
 }

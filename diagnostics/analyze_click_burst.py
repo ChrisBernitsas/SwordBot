@@ -187,6 +187,12 @@ def automated(run_dir):
             continue
         selected = [row for row in edges if trial["start_ms"] <= row["ms"] <= trial["end_ms"]]
         claimed.update(row["seq"] for row in selected)
+        if action in ("jump-probe", "quiet", "cadence", "cadence-unlimited"):
+            if trial.get("captured"):
+                valid_edges.add(case)
+            else:
+                missing_edges.add(case)
+            continue
         if action == "walk":
             if selected or not report_movement(trial, oneclient, pairs):
                 missing_edges.add(case)

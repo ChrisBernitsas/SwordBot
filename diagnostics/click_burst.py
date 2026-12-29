@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import random
 import re
+import select
 import shutil
 import subprocess
 import tempfile
@@ -251,7 +252,28 @@ def restore_players(command, names, yaw, target=TARGET):
         command(f"effect {name} 6 1 4 true")
 
 
-def collect(repeats, seed, *, setup_only=False, prepare_clients=None, experiments=("click-burst",), max_attempts=3):
+def jump_probe(pid, delay, command):
+    """Pair a native Space press with a real projectile impulse in an isolated lab world."""
+    args = (str(HELPER), "jump-probe", str(pid), str(delay))
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as helper:
+        try:
+            if not select.select([helper.stdout], [], [], 8)[0] or helper.stdout.readline().strip() != "ready":
+                raise RuntimeError("No native jump readiness acknowledgement")
+            arrow_at = time.time_ns()
+            command("summon Arrow -444.35 5.1 -619.5 {pickup:0b,life:1195s,Motion:[0.9d,0d,0d],damage:1d}")
+            helper.communicate("\n", timeout=3)
+            if helper.returncode:
+                raise RuntimeError(f"Native jump helper exited {helper.returncode}")
+            return arrow_at
+        finally:
+            if helper.poll() is None:
+                helper.kill()
+
+
+def collect(repeats, seed, *, setup_only=False, prepare_clients=None, experiments=("click-burst",), max_attempts=3,
+            isolated_world=False, accounts=None):
+    if {"jump-timing", "jump-window"}.intersection(experiments) and not isolated_world:
+        raise ValueError("jump-timing requires a fresh isolated lab world")
     build_helper()
     if not setup_only and subprocess.call((str(HELPER), "probe")):
         raise RuntimeError("Open Terminal, grant it Accessibility permission, and rerun the input probe there.")
@@ -270,7 +292,8 @@ def collect(repeats, seed, *, setup_only=False, prepare_clients=None, experiment
     game_peers = None
     trace = None
     with console_path.open("w") as log:
-        server = subprocess.Popen(("bash", "server.sh", "--duel-trace"), stdin=subprocess.PIPE,
+        server_args = ("bash", "server.sh", "--duel-trace", *(("--isolated-world",) if isolated_world else ()))
+        server = subprocess.Popen(server_args, stdin=subprocess.PIPE,
                                   stdout=log, stderr=subprocess.STDOUT, cwd=ROOT, text=True)
 
         def command(line):
@@ -326,6 +349,8 @@ def collect(repeats, seed, *, setup_only=False, prepare_clients=None, experiment
                 if not re.fullmatch(r"[a-zA-Z0-9_]{1,16}", name) or name.casefold() in (n.casefold() for n in names.values()):
                     raise RuntimeError("Lab clients must report distinct, valid names")
                 names[profile], ids[profile] = name, state["id"]
+            if accounts and tuple(names[p].casefold() for p in ("lunar", "oneclient")) != tuple(n.casefold() for n in accounts):
+                raise RuntimeError("The connected accounts do not match the requested Lunar and OneClient assignments")
             ports = wait_for(lambda: logged_in_peers(console_path.read_text(), names, dict.fromkeys(names)), 4,
                              "both authenticated loopback player endpoints")
             profiles = identify_clients(client_sockets(socket_owners(), listener, set(ports)))
@@ -395,32 +420,43 @@ def collect(repeats, seed, *, setup_only=False, prepare_clients=None, experiment
                     phase_ms = rng.randrange(50)
                     time.sleep(phase_ms / 1000)
                     before_ms = time.time_ns() // 1_000_000
-                    route = "keyboard" if trial.action == "walk" else ("hid", "session")[(attempt - 1) % 2]
+                    route = "keyboard" if trial.action in ("walk", "jump-probe") else ("hid", "session")[(attempt - 1) % 2]
                     print(json.dumps(dict(trial=index, case=case, attempt=attempt, experiment=trial.experiment, action=trial.action,
                                           yaw=trial.yaw, gap_ms=trial.ms, pick=trial.pick, target_feet=trial.target,
                                           route=route, phase_ms=phase_ms, start_ms=before_ms)),
                           file=manifest)
                     args = (str(trial.ms),) if route == "keyboard" else (str(trial.ms), route)
+                    details = {}
                     try:
-                        posted = run(str(HELPER), trial.action, str(profiles["oneclient"]), *args)
-                    except subprocess.CalledProcessError as error:
-                        print(json.dumps(dict(trial=index, native_error=error.returncode,
+                        if trial.action == "jump-probe":
+                            details["arrow_command_ns"] = jump_probe(profiles["oneclient"], trial.ms, command)
+                            posted = ""
+                        else:
+                            posted = run(str(HELPER), trial.action, str(profiles["oneclient"]), *args)
+                            if trial.action in ("cadence", "cadence-unlimited"):
+                                details.update(json.loads(posted))
+                    except (RuntimeError, subprocess.SubprocessError) as error:
+                        print(json.dumps(dict(trial=index, native_error=str(error),
                                               end_ms=time.time_ns() // 1_000_000)), file=manifest)
-                        print(f"Case {case}/{len(schedule)} attempt {attempt}: native input helper exited {error.returncode}",
-                              flush=True)
+                        print(f"Case {case}/{len(schedule)} attempt {attempt}: {error}", flush=True)
                         return False
                     actual_gap = (float(posted) if trial.action == "pair" else
                                   [float(x) for x in posted.split()] if trial.action == "triple" else None)
                     time.sleep(.5)
                     lab_command("oneclient", "flush")
-                    rows = [row for row in recent_rows(paths["oneclient"]) if row["ms"] >= before_ms]
+                    rows = [row for row in recent_rows(paths["oneclient"], 1_000_000) if row["ms"] >= before_ms]
                     if trial.action == "walk":
                         captured = any(row["type"] == "tick" and row["keys"]["w"] for row in rows)
+                    elif trial.action == "jump-probe":
+                        edges = [row["down"] for row in rows if row["type"] == "input" and row.get("binding") == "jump"]
+                        captured = (edges == ([True, False] if trial.ms >= 0 else [])
+                                    and any(r["type"] == "velocity" and r["id"] == ids["oneclient"] for r in rows))
                     else:
                         edges = [row["down"] for row in rows if row["type"] == "input" and row.get("binding") == "attack"]
-                        count = {"tap": 1, "pair": 2, "triple": 3}[trial.action]
+                        count = {"quiet": 0, "tap": 1, "pair": 2, "triple": 3, "cadence": 36, "cadence-unlimited": 36}[trial.action]
                         captured = edges == [True, False] * count
-                    print(json.dumps(dict(trial=index, posted_gap_ms=actual_gap, end_ms=time.time_ns() // 1_000_000)),
+                    print(json.dumps(dict(trial=index, posted_gap_ms=actual_gap, captured=captured,
+                                          end_ms=time.time_ns() // 1_000_000, **details)),
                           file=manifest)
                     print(f"Case {case}/{len(schedule)} {trial.experiment}, {trial.pick}, {trial.ms} ms, "
                           f"attempt {attempt}{'' if captured else ' — no input acknowledgement'}", flush=True)

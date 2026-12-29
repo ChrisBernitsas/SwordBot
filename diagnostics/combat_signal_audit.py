@@ -72,7 +72,6 @@ def measures(folder, name):
                 dict(minimum=min(leads), median=median(leads), maximum=max(leads))))
 
 
-
 def lab(folder):
     """Bracket receiver-side wire lead by real START callbacks from the same trace."""
     rows = read_trace(folder / "lunar-main.jsonl", 2, "manual")
@@ -102,11 +101,18 @@ def lab(folder):
                 evidence.append(dict(velocity_seq=v["seq"], earliest_swing_seq=None))
         yield dict(trial=number, case=trial["case"], pick=trial["pick"], swings=len(swings), velocity=evidence)
 
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("captures", type=Path, nargs="*")
     parser.add_argument("--lab", type=Path, help="score a native click experiment with S0B instrumentation")
-    for capture in parser.parse_args().captures:
+    args = parser.parse_args()
+    if not args.captures and args.lab is None:
+        parser.error("provide a managed capture or --lab folder")
+    if args.lab:
+        for row in lab(args.lab):
+            print(json.dumps(row))
+    for capture in args.captures:
         for name in ("lunar", "oneclient"):
             print(json.dumps(dict(capture=capture.name, **measures(capture, name))))
 
