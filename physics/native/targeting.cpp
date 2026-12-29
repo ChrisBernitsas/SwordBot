@@ -7,23 +7,10 @@
 #include <optional>
 #include "trig.hpp"
 
+#include "targeting.hpp"
+
+namespace swordbot {
 namespace {
-using Vec = std::array<double, 3>;
-enum Kind : std::int32_t { Miss, Block, Entity };
-
-struct Query {
-    Vec eyes;
-    Vec minimum;
-    Vec maximum;
-    double yaw, pitch, floor_height;
-    std::int32_t has_floor, pickable;
-};
-
-struct Pick {
-    Vec point{};
-    std::int32_t kind = Miss, has_point = 0;
-};
-
 constexpr double block_reach = 4.5;
 constexpr double entity_reach = 3.0;
 
@@ -31,8 +18,6 @@ double squared_distance(const Vec& a, const Vec& b) {
     const auto x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
     return x*x + y*y + z*z;
 }
-
-using swordbot::sin_cos;
 
 Vec look(double yaw, double pitch) {
     const auto [ys, yc] = sin_cos(-static_cast<float>(yaw) * 0.017453292f - std::numbers::pi_v<float>);
@@ -110,6 +95,8 @@ Pick trace_floor(Vec cursor, const Vec& end, const Query& input) {
     return result;
 }
 
+}  // namespace
+
 Pick pick(const Query& input) {
     const Vec& eyes = input.eyes;
     const auto direction = look(input.yaw, input.pitch);
@@ -136,8 +123,8 @@ Pick pick(const Query& input) {
     if (block.has_point && selected >= limit) return block;
     return {point, Entity, 1};
 }
-}  // namespace
+}  // namespace swordbot
 
-extern "C" void swordbot_pick_batch(const Query* inputs, Pick* outputs, std::size_t count) {
-    for (std::size_t i = 0; i < count; ++i) outputs[i] = pick(inputs[i]);
+extern "C" void swordbot_pick_batch(const swordbot::Query* inputs, swordbot::Pick* outputs, std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) outputs[i] = swordbot::pick(inputs[i]);
 }

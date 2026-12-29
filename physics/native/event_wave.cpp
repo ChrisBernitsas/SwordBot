@@ -1,4 +1,4 @@
-// Flat-ground movement shard. Each arena owns its clocks, FIFO lanes and state.
+// Flat-ground event shard. Each arena owns its clocks, FIFO lanes and visible state.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -6,13 +6,18 @@
 #include <new>
 #include <vector>
 #include "trig.hpp"
+#include "resident_tracking.hpp"
+
+extern "C" void swordbot_combat_spatial_v2(const double*, double*, std::size_t);
 
 namespace {
-using Vec = std::array<double, 3>;
+using swordbot::Vec;
+using Spatial = std::array<double, 16>;
 using Time = std::int64_t;
 enum Keys : int { Forward=1, Back=2, Left=4, Right=8, Jump=16, Sprint=32, Sneak=64, Use=128 };
-enum PacketKind : int { Move=0, SprintFlag=1, SneakFlag=2, Velocity=3 };
-enum Stage : int { Generated=0, Delivered=1, Processed=2, Applied=3, ClientTick=4, ServerTick=5 };
+enum PacketKind : int { Move=0, SprintFlag=1, SneakFlag=2, Velocity=3, TrackerPose=4, TrackerFlags=5, TrackerHead=6 };
+enum TrackerMode : int { Disabled=0, HeadYaw=1, BodyYaw=2 };
+enum Stage : int { Generated=0, Delivered=1, Processed=2, Applied=3, ClientTick=4, ServerTick=5, TargetPick=6 };
 
 struct Motion {
     Vec position, velocity;
@@ -42,10 +47,10 @@ struct Impulse {
 };
 struct Span { int first, count; };
 struct Plan {
-    Span client_frames[2], deadlines, impulses, outbound_delays[2];
+    Span client_frames[2], deadlines, impulses, outbound_delays[2], inbound_delays[2];
     double floor, slipperiness;
-    Time outbound[2];
-    int first_player;
+    Time outbound[2], inbound[2];
+    int first_player, tracker;
 };
 struct Packet {
     Vec feet;
@@ -64,7 +69,27 @@ struct Request {
     Time time;
     Motion local;
     int arena, player, action_index;
+    swordbot::RemoteView remote;
+    double own_yaw, own_pitch;
+    int has_previous;
 };
+void apply_tracking(swordbot::Remote& receiver, const Packet& p, Time now) {
+    switch (p.type) {
+        case TrackerPose:
+            receiver.apply({{static_cast<std::int64_t>(p.feet[0]), static_cast<std::int64_t>(p.feet[1]),
+                             static_cast<std::int64_t>(p.feet[2])}, {static_cast<int>(p.yaw), static_cast<int>(p.pitch)},
+                            bool(p.has_look), bool(p.grounded), bool(p.has_position)}, now);
+            break;
+        case TrackerFlags:
+            receiver.view.sprinting = bool(p.flag & 1);
+            receiver.view.sneaking = bool(p.flag & 2);
+            break;
+        case TrackerHead:
+            receiver.view.head = swordbot::decode_angle(static_cast<int>(p.yaw));
+            break;
+    }
+}
+
 constexpr bool later(const Transit& a, const Transit& b) {
     return a.due > b.due || (a.due == b.due && a.sequence > b.sequence);
 }
@@ -161,16 +186,18 @@ void push(Motion& travel, Server& other) {
     other.velocity[2] -= z;
 }
 
-void handle_move(Server& state, Server& neighbor, const Packet& report, const Plan& plan) {
+bool handle_move(Server& state, Server& neighbor, const Packet& report, const Plan& plan) {
     const Vec& feet = report.has_position ? report.feet : state.feet;
     const double yaw = report.has_look ? report.yaw : state.yaw;
     const double pitch = report.has_look ? report.pitch : state.pitch;
     auto motion = travel({state.feet, state.velocity, state.grounded, 0, state.sprinting, 0, -1, 0},
                          {state.yaw, state.pitch, 0}, plan, state.sprinting);
+    const auto before_push = motion.velocity;
     push(motion, neighbor);
     const double dy = feet[1] - state.feet[1];
     auto velocity = motion.velocity;
-    if (motion.grounded && !report.grounded && dy > 0) velocity = jump(velocity, yaw, state.sprinting);
+    const bool jumped = motion.grounded && !report.grounded && dy > 0;
+    if (jumped) velocity = jump(velocity, yaw, state.sprinting);
     if (dy < plan.floor - state.feet[1]) velocity[1] = 0;
     if (report.grounded) state.fall = 0;
     else if (dy < 0) state.fall = static_cast<float>(state.fall + static_cast<float>(-dy));
@@ -179,13 +206,32 @@ void handle_move(Server& state, Server& neighbor, const Packet& report, const Pl
     state.yaw = yaw;
     state.pitch = pitch;
     state.grounded = report.grounded;
+    return jumped || motion.velocity != before_push;
 }
 
 struct Reporter { Vec feet; float yaw, pitch; int ticks; };
+struct TrackingLane {
+    swordbot::Tracker sender;
+    swordbot::Remote receiver;
+    double server_head = 0., yaw = 0., pitch = 0.;
+    bool dirty = false, has_previous = false;
+    Vec previous{};
+    swordbot::Pick cached_pick;
+    int delay_at = 0;
+    Time due = 0;
+};
+
 struct Arena {
     State state;
     Plan plan;
     Reporter reporter[2];
+    TrackingLane tracking[2];
+
+    swordbot::TrackedBody body(int player) const {
+        const auto& s = state.server[player];
+        return {s.feet, s.yaw, s.pitch, tracking[player].server_head,
+                bool(s.grounded), bool(s.sprinting), bool(s.sneaking)};
+    }
     std::array<int, 2> frame_at{};
     int server_at = 0, impulse_at = 0;
     std::array<Time, 2> lane_due{};
@@ -208,12 +254,23 @@ public:
                 const auto& s = a.state.server[player];
                 a.reporter[player] = {a.state.local[player].position,
                                       static_cast<float>(s.yaw), static_cast<float>(s.pitch), 0};
+                auto& lane = a.tracking[player];
+                lane.yaw = lane.server_head = s.yaw;
+                lane.pitch = s.pitch;
+                if (a.plan.tracker) lane.sender.reset(a.body(player));
+            }
+            if (a.plan.tracker) {
+                for (int p = 0; p < 2; ++p) a.tracking[p].receiver.reset(a.body(1 - p));
             }
         }
+        requests.reserve(size);
+        if (std::any_of(arenas.begin(), arenas.end(), [](const Arena& a) { return a.plan.tracker; }))
+            spatial.reserve(size);
     }
     std::vector<Arena> arenas;
     std::vector<Trace> trace;
     std::vector<Request> requests;
+    std::vector<Spatial> spatial;
 
     void record(const Arena& a, Time time, const Transit& entry, int stage, bool log) {
         if (log) trace.push_back({time, entry.sequence, entry.packet, stage, static_cast<int>(&a - arenas.data()), a.state});
@@ -238,7 +295,7 @@ public:
             std::pop_heap(a.transit.begin(), a.transit.end(), later);
             const auto entry = a.transit.back();
             a.transit.pop_back();
-            if (entry.packet.type == Velocity) a.client_inbox[entry.packet.player].push_back(entry);
+            if (entry.packet.type >= Velocity) a.client_inbox[entry.packet.player].push_back(entry);
             else a.server_inbox.push_back(entry);
             record(a, now, entry, Delivered, log);
         }
@@ -267,18 +324,59 @@ public:
         record(a, now, {-1, -1, packet}, ClientTick, log);
     }
 
-    void server(Arena& a, Time now, bool log) {
+    void track_server(Arena& a, int player, Time now, const Time* delays, bool log) {
+        auto& source = a.tracking[player];
+        const int receiver = 1 - player;
+        auto& lane = a.tracking[receiver];
+        const auto send_inbound = [&](const Packet& packet) {
+            const auto span = a.plan.inbound_delays[receiver];
+            const auto delay = span.count ? delays[span.first + lane.delay_at++] : a.plan.inbound[receiver];
+            lane.due = std::max(now + delay, lane.due);
+            queue(a, now, lane.due, packet, log);
+        };
+        source.sender.tick(a.body(player), source.dirty,
+            [&](const swordbot::Pose& p) {
+                send_inbound({{static_cast<double>(p.coordinates[0]), static_cast<double>(p.coordinates[1]),
+                               static_cast<double>(p.coordinates[2])}, static_cast<float>(p.look[0]),
+                              static_cast<float>(p.look[1]), TrackerPose, receiver, p.grounded,
+                              p.absolute, p.has_look, 0});
+            },
+            [&](bool sprint, bool sneak) {
+                send_inbound({.type=TrackerFlags, .player=receiver, .flag=sprint | (sneak << 1)});
+            },
+            [&](int head) {
+                send_inbound({.yaw=static_cast<float>(head), .type=TrackerHead, .player=receiver});
+            });
+        source.dirty = false;
+    }
+
+    void server(Arena& a, Time now, const Time* delays, bool log) {
         for (const auto& entry : a.server_inbox) {
             const auto& packet = entry.packet;
             auto& state = a.state.server[packet.player];
             auto& neighbor = a.state.server[1 - packet.player];
-            if (packet.type == Move) handle_move(state, neighbor, packet, a.plan);
-            else if (packet.type == SprintFlag) state.sprinting = packet.flag;
+            if (packet.type == Move) {
+                if (a.plan.tracker) {
+                    auto& lane = a.tracking[packet.player];
+                    auto& other = a.tracking[1 - packet.player];
+                    lane.server_head = state.yaw;
+                    const auto before = neighbor.velocity;
+                    lane.dirty |= handle_move(state, neighbor, packet, a.plan);
+                    other.dirty |= neighbor.velocity != before;
+                } else {
+                    handle_move(state, neighbor, packet, a.plan);
+                }
+            } else if (packet.type == SprintFlag) state.sprinting = packet.flag;
             else if (packet.type == SneakFlag) state.sneaking = packet.flag;
             record(a, now, entry, Processed, log);
         }
         a.server_inbox.clear();
+        if (a.plan.tracker) {
+            track_server(a, a.plan.first_player, now, delays, log);
+            track_server(a, 1 - a.plan.first_player, now, delays, log);
+        }
         record(a, now, {-1, -1, {}}, ServerTick, log);
+        deliver(a, now, log);
     }
 
     const Frame* upcoming(const Arena& a, const Frame* frames, int player) const {
@@ -312,7 +410,8 @@ public:
         return a.client_phase == 0 ? a.plan.first_player : 1 - a.plan.first_player;
     }
 
-    bool seek_input(Arena& a, const Frame* frames, const Time* deadlines, const Impulse* impulses, bool log) {
+    bool seek_input(Arena& a, const Frame* frames, const Time* deadlines, const Impulse* impulses,
+                    const Time* delays, bool log) {
         const Time deadline = deadlines[a.plan.deadlines.first + a.server_at];
         for (;;) {
             if (a.client_phase == 2) begin_time(a, frames, impulses, deadline, log);
@@ -322,8 +421,12 @@ public:
                 if (frame && frame->time == a.now) {
                     if (!a.logical_tick) {
                         for (const auto& entry : a.client_inbox[player]) {
-                            const auto& wire = entry.packet.feet;
-                            a.state.local[player].velocity = {wire[0] / 8000., wire[1] / 8000., wire[2] / 8000.};
+                            if (entry.packet.type == Velocity) {
+                                const auto& w = entry.packet.feet;
+                                a.state.local[player].velocity = {w[0] / 8000., w[1] / 8000., w[2] / 8000.};
+                            } else {
+                                apply_tracking(a.tracking[player].receiver, entry.packet, a.now);
+                            }
                             record(a, a.now, entry, Applied, log);
                         }
                         a.client_inbox[player].clear();
@@ -338,7 +441,7 @@ public:
             }
             deliver(a, a.now, log);
             if (a.now == deadline) {
-                server(a, a.now, log);
+                server(a, a.now, delays, log);
                 ++a.server_at;
                 return false;
             }
@@ -350,24 +453,58 @@ public:
     }
 
     void accept(Arena& a, const Command& command, const Time* delays, bool log) {
-        move_client(a, player_at(a), command, a.now, delays, log);
+        const int player = player_at(a);
+        auto& lane = a.tracking[player];
+        if (a.plan.tracker) {
+            const auto& motion = a.state.local[player];
+            const auto& feet = lane.receiver.view.feet;
+            constexpr double radius = 0.6f / 2.;
+            const float eye = motion.sneaking ? 1.62f - 0.08f : 1.62f;
+            const auto& p = motion.position;
+            lane.cached_pick = swordbot::pick({{p[0], p[1] + eye, p[2]},
+                {feet[0]-radius, feet[1], feet[2]-radius}, {feet[0]+radius, feet[1]+1.8f, feet[2]+radius},
+                a.plan.tracker == HeadYaw ? lane.yaw : command.yaw, command.pitch, a.plan.floor, 1, 1});
+            const auto& pick = lane.cached_pick;
+            record(a, a.now, {-1, -1, {.feet=pick.point, .player=player, .has_position=pick.has_point,
+                                      .flag=pick.kind}}, TargetPick, log);
+            lane.previous = feet;
+            lane.has_previous = true;
+            lane.yaw = command.yaw;
+            lane.pitch = command.pitch;
+        }
+        move_client(a, player, command, a.now, delays, log);
+        if (a.plan.tracker) lane.receiver.tick();
         ++a.logical_tick;
     }
 
     void step(Arena& a, const Frame* frames, const Command* commands, const Time* deadlines,
               const Impulse* impulses, const Time* delays, bool log) {
-        while (seek_input(a, frames, deadlines, impulses, log)) {
+        while (seek_input(a, frames, deadlines, impulses, delays, log)) {
             accept(a, commands[action_index(a, frames)], delays, log);
         }
     }
 
-    void ready(const Frame* frames, const Time* deadlines, const Impulse* impulses, int server_limit, bool log) {
+    void ready(const Frame* frames, const Time* deadlines, const Impulse* impulses, const Time* delays,
+               int server_limit, bool log) {
         for (auto& a : arenas) {
             while (a.server_at < std::min(server_limit, a.plan.deadlines.count)) {
-                if (!seek_input(a, frames, deadlines, impulses, log)) continue;
+                if (!seek_input(a, frames, deadlines, impulses, delays, log)) continue;
                 const int player = player_at(a);
-                requests.push_back({a.now, a.state.local[player], static_cast<int>(&a - arenas.data()), player,
-                                    action_index(a, frames)});
+                const auto& lane = a.tracking[player];
+                const auto& view = lane.receiver.view;
+                const auto& local = a.state.local[player];
+                requests.push_back({a.now, local, static_cast<int>(&a - arenas.data()), player,
+                                    action_index(a, frames), view, lane.yaw, lane.pitch, lane.has_previous});
+                if (spatial.capacity()) {
+                    const auto& p = local.position;
+                    const auto& v = local.velocity;
+                    const auto prior = lane.has_previous ? lane.previous : view.feet;
+                    const double input[]{view.feet[0]-p[0], view.feet[1]-p[1], view.feet[2]-p[2],
+                        v[0], v[1], v[2], view.feet[0]-prior[0], view.feet[1]-prior[1], view.feet[2]-prior[2],
+                        lane.yaw, view.yaw, view.head};
+                    spatial.emplace_back();
+                    if (a.plan.tracker) swordbot_combat_spatial_v2(input, spatial.back().data(), 1);
+                }
                 break;
             }
         }
@@ -377,6 +514,25 @@ public:
 }
 
 extern "C" {
+int swordbot_wave_abi() { return 2; }
+
+// Arrival-to-view diagnostic replay. The caller supplies a settled initial view
+// and one frame per logical interpolation step, with its ordered receipts.
+void swordbot_replay_remote(const swordbot::RemoteView* initial, const Packet* packets, const Frame* frames,
+                            std::size_t count, swordbot::RemoteView* output) {
+    swordbot::Remote receiver;
+    receiver.wire = swordbot::wire_position(initial->feet);
+    receiver.view = *initial;
+    receiver.view.feet = swordbot::decode_position(receiver.wire);
+    for (std::size_t i = 0; i < count; ++i) {
+        for (int j = 0; j < frames[i].count; ++j) {
+            apply_tracking(receiver, packets[frames[i].first + j], frames[i].time);
+        }
+        receiver.tick();
+        output[i] = receiver.view;
+    }
+}
+
 Wave* swordbot_wave_new(const State* states, const Plan* plans, std::size_t size) {
     try { return new Wave(states, plans, size); } catch (...) { return nullptr; }
 }
@@ -399,11 +555,14 @@ std::int64_t swordbot_wave_advance(Wave* wave, const Frame* frames, const Comman
     } catch (...) { return -1; }
 }
 std::int64_t swordbot_wave_ready(Wave* wave, const Frame* frames, const Time* deadlines, const Impulse* impulses,
-                                int server_limit, int log, const Request** output) {
+                                const Time* delays, int server_limit, int log, const Request** output,
+                                const Spatial** features) {
     try {
         if (!wave->requests.empty()) return -2;
         wave->trace.clear();
-        wave->ready(frames, deadlines, impulses, server_limit, log != 0);
+        wave->spatial.clear();
+        wave->ready(frames, deadlines, impulses, delays, server_limit, log != 0);
+        *features = wave->spatial.empty() ? nullptr : wave->spatial.data();
         *output = wave->requests.data();
         return static_cast<std::int64_t>(wave->requests.size());
     } catch (...) { return -1; }

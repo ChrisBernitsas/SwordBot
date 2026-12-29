@@ -1,4 +1,4 @@
-"""Offline native movement event waves over reusable contiguous buffers."""
+"""Offline native movement and tracked-input waves over reusable contiguous buffers."""
 
 import ctypes as c
 from dataclasses import dataclass
@@ -7,12 +7,16 @@ from math import isfinite
 from pathlib import Path
 import subprocess
 
+from physics.duel import TargetingYaw
 from physics.movement import ClientMovement, FlatGround, MovementInput
 
 Vec = c.c_double * 3
+Spatial = c.c_double * 16
 Time = c.c_int64
 Int = c.c_int32
 _SIZE = 2
+_WAVE_ABI = 2
+_TRACKING_MODES = {None: 0, TargetingYaw.HEAD: 1, TargetingYaw.BODY: 2}
 
 
 class PacketKind(IntEnum):
@@ -20,6 +24,9 @@ class PacketKind(IntEnum):
     SPRINT = 1
     SNEAK = 2
     VELOCITY = 3
+    TRACK_POSE = 4
+    TRACK_FLAGS = 5
+    TRACK_HEAD = 6
 
 
 class WaveStage(IntEnum):
@@ -29,6 +36,7 @@ class WaveStage(IntEnum):
     APPLIED = 3
     CLIENT_TICK = 4
     SERVER_TICK = 5
+    TARGET_PICK = 6
 
 
 class Motion(c.Structure):
@@ -87,8 +95,9 @@ class Impulse(c.Structure):
 
 class Plan(c.Structure):
     _fields_ = [("frames", Span * _SIZE), ("deadlines", Span), ("impulses", Span),
-                ("outbound_delays", Span * _SIZE), ("floor", c.c_double), ("slipperiness", c.c_double),
-                ("outbound", Time * _SIZE), ("first_player", Int)]
+                ("outbound_delays", Span * _SIZE), ("inbound_delays", Span * _SIZE),
+                ("floor", c.c_double), ("slipperiness", c.c_double),
+                ("outbound", Time * _SIZE), ("inbound", Time * _SIZE), ("first_player", Int), ("tracker", Int)]
 
 
 class Packet(c.Structure):
@@ -100,8 +109,14 @@ class Trace(c.Structure):
     _fields_ = [("time", Time), ("sequence", c.c_int64), ("packet", Packet), ("stage", Int), ("arena", Int), ("state", State)]
 
 
+class RemoteView(c.Structure):
+    _fields_ = [("feet", Vec), ("yaw", c.c_double), ("pitch", c.c_double), ("head", c.c_double),
+                ("pose_at", Time), ("grounded", Int), ("sprinting", Int), ("sneaking", Int)]
+
+
 class Request(c.Structure):
-    _fields_ = [("time", Time), ("local", Motion), ("arena", Int), ("player", Int), ("action_index", Int)]
+    _fields_ = [("time", Time), ("local", Motion), ("arena", Int), ("player", Int), ("action_index", Int),
+                ("remote", RemoteView), ("own_yaw", c.c_double), ("own_pitch", c.c_double), ("has_previous", Int)]
 
 
 def initial_state(setups):
@@ -125,6 +140,9 @@ class Fixture:
     first_player: int = 0
     impulses: tuple = ()  # (recorded receipt time, raw S12 vector, target)
     outbound_delays: tuple = ((), ())  # optional pre-seeded samples, one per generated packet
+    targeting: TargetingYaw | None = None  # opt in to resident movement-only tracking and picking
+    inbound: tuple = (0, 0)
+    inbound_delays: tuple = ((), ())  # tracker packets only; prerecorded S12s are already at receipt
 
 
 def increasing(times, *, tied=False):
@@ -137,14 +155,16 @@ class WaveInputs:
 
     def __init__(self, fixtures):
         states, plans, frames, cmds, deadlines, impulses, delays = [], [], [], [], [], [], []
+        tracked = []
         for arena in fixtures:
             if not 0 < arena.world.slipperiness <= 1 or not isfinite(arena.world.height):
                 raise ValueError("invalid flat floor")
             if not arena.deadlines or not increasing(arena.deadlines):
                 raise ValueError("expected increasing server deadlines")
-            if len(arena.frames) != 2 or len(arena.outbound) != 2 or len(arena.outbound_delays) != 2:
+            if any(len(lanes) != 2 for lanes in (arena.frames, arena.outbound, arena.outbound_delays,
+                                                  arena.inbound, arena.inbound_delays)):
                 raise ValueError("expected a frame schedule and link for each client")
-            if arena.first_player not in (0, 1) or any(d < 0 or d >= 1 << 61 for d in arena.outbound):
+            if arena.first_player not in (0, 1) or any(d < 0 or d >= 1 << 61 for d in (*arena.outbound, *arena.inbound)):
                 raise ValueError("invalid client order or link timing")
             if not increasing([time for time, _, _ in arena.impulses], tied=True):
                 raise ValueError("expected ordered velocity receipts")
@@ -157,6 +177,14 @@ class WaveInputs:
             if any(not all(isfinite(x) for x in (*p.feet, *p.velocity, p.yaw, p.pitch, p.fall))
                    or p.feet[1] < arena.world.height or abs(p.yaw) > 1e6 for p in arena.state.server):
                 raise ValueError("invalid initial server movement")
+            if arena.targeting not in _TRACKING_MODES:
+                raise ValueError("invalid tracker targeting mode")
+            tracked.append(arena.targeting is not None)
+            if arena.targeting is not None and (
+                int(arena.world.height) != arena.world.height or
+                any(max(map(abs, p.feet)) > 30_000_000 or abs(p.pitch) > 90 for p in arena.state.server)
+            ):
+                raise ValueError("tracking requires an integral floor and a valid initial entity pose")
             states.append(arena.state)
             deadline_span = Span(len(deadlines), len(arena.deadlines))
             deadlines.extend(arena.deadlines)
@@ -178,9 +206,18 @@ class WaveInputs:
                     raise ValueError("expected up to three outbound delay samples per command")
                 delay_spans.append(Span(len(delays), len(samples)))
                 delays.extend(samples)
+            inbound_spans = []
+            for samples in arena.inbound_delays:
+                if samples and (len(samples) < 3 * len(arena.deadlines)
+                                or any(d < 0 or d >= 1 << 61 for d in samples)):
+                    raise ValueError("expected up to three inbound delay samples per server tick")
+                inbound_spans.append(Span(len(delays), len(samples)))
+                delays.extend(samples)
             plans.append(Plan((Span * 2)(*frame_spans), deadline_span, impulse_span, (Span * 2)(*delay_spans),
-                              arena.world.height, arena.world.slipperiness, (Time * 2)(*arena.outbound),
-                              arena.first_player))
+                              (Span * 2)(*inbound_spans), arena.world.height, arena.world.slipperiness,
+                              (Time * 2)(*arena.outbound), (Time * 2)(*arena.inbound),
+                              arena.first_player, _TRACKING_MODES[arena.targeting]))
+        self.visible = bool(tracked) and all(tracked)
         self.states = (State * len(states))(*states)
         self.plans = (Plan * len(plans))(*plans)
         self.frames = (Frame * len(frames))(*frames)
@@ -193,6 +230,9 @@ class WaveInputs:
 class EventWave:
     def __init__(self, library, inputs):
         self.lib = lib = c.CDLL(str(Path(library).resolve()))
+        abi = getattr(lib, "swordbot_wave_abi", None)
+        if abi is None or abi() != _WAVE_ABI:
+            raise ValueError("rebuild the native event-wave library for this checkout")
         lib.swordbot_wave_new.argtypes = [c.POINTER(State), c.POINTER(Plan), c.c_size_t]
         lib.swordbot_wave_new.restype = c.c_void_p
         lib.swordbot_wave_delete.argtypes = [c.c_void_p]
@@ -201,7 +241,8 @@ class EventWave:
                                              c.POINTER(Impulse), c.POINTER(Time), Int, Int]
         lib.swordbot_wave_advance.restype = c.c_int64
         lib.swordbot_wave_ready.argtypes = [c.c_void_p, c.POINTER(Frame), c.POINTER(Time), c.POINTER(Impulse),
-                                           Int, Int, c.POINTER(c.POINTER(Request))]
+                                           c.POINTER(Time), Int, Int, c.POINTER(c.POINTER(Request)),
+                                           c.POINTER(c.POINTER(Spatial))]
         lib.swordbot_wave_ready.restype = c.c_int64
         lib.swordbot_wave_submit.argtypes = [c.c_void_p, c.POINTER(Command), c.POINTER(Time), c.c_size_t, Int]
         lib.swordbot_wave_submit.restype = Int
@@ -243,14 +284,25 @@ class EventWave:
 
     def ready(self, server_limit, *, trace=False):
         """Return borrowed local input rows, valid until submit or close."""
+        count, requests, _ = self._ready(server_limit, trace)
+        return count, requests
+
+    def ready_visible(self, server_limit, *, trace=False):
+        """Return count, request rows and dense v2 spatial rows in the same order."""
+        if not self.inputs.visible:
+            raise ValueError("visible batches require tracking in every arena")
+        return self._ready(server_limit, trace)
+
+    def _ready(self, server_limit, trace):
         if self.handle is None or not 0 < server_limit < 1 << 31:
             raise ValueError("expected open shard and a positive absolute server limit")
         data = self.inputs
         output = c.POINTER(Request)()
-        count = self.lib.swordbot_wave_ready(self.handle, data.frames, data.deadlines, data.impulses,
-                                             server_limit, trace, c.byref(output))
+        features = c.POINTER(Spatial)()
+        count = self.lib.swordbot_wave_ready(self.handle, data.frames, data.deadlines, data.impulses, data.delays,
+                                             server_limit, trace, c.byref(output), c.byref(features))
         self._check_count(count)
-        return count, output
+        return count, output, features
 
     def submit(self, actions, count=None, *, trace=False):
         if self.handle is None:
@@ -290,5 +342,6 @@ def build(output):
     output.parent.mkdir(parents=True, exist_ok=True)
     source = Path(__file__).parent / "native" / "event_wave.cpp"
     subprocess.run(["c++", "-std=c++20", "-O3", "-ffp-contract=off", "-shared",
-                    "-fPIC", str(source), str(source.with_name("combat_observation.cpp")), "-o", str(output)], check=True)
+                    "-fPIC", str(source), str(source.with_name("combat_observation.cpp")),
+                    str(source.with_name("targeting.cpp")), "-o", str(output)], check=True)
     return output

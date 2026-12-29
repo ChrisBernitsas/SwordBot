@@ -58,6 +58,8 @@ Single process on the M4, three repeats at each width, 96 server waves per arena
 
 The Python scheduler with the same open-loop movement actions ran at 4.63k ticks/s in this single-process fixture and also processed its usual tracker and targeting work. This is a workload comparison. With one-time input packing charged to this short tape, the 128-arena interactive path is about 162k ticks/s. The packed input preparation dominates that short-run result. The 4,096-arena run also loses throughput after preparation, so wider is not always better.
 
+> The subsequent [resident tracking milestone](NATIVE-RESIDENT-TRACKING.md) adds causal opponent pose, targeting and a dense V2 spatial prefix to this shard.
+
 ## Next engineering gate
 
 Start with shards of roughly 128–512 arenas. Keep the arenas alive and supply reusable action buffers. Generate clocks and link samples in compact buffers or natively with exact seeded fixtures. Bring client targeting, tracker and observation encoding into the native event loop next and call Python only for flat policy batches. Validate close-range targeting and packet order in the existing recorded replays before adding melee. Then port damage and knockback, compare complete combat transcripts and outcomes, and measure end-to-end simulated ticks with actual sampling and PPO. Hundreds of thousands of *training* ticks per second remains a target. The movement numbers establish headroom for that target.
