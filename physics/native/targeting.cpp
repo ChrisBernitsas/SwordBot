@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <numbers>
+#include "trig.hpp"
 
 namespace {
 using Vec = std::array<double, 3>;
@@ -32,19 +32,7 @@ double squared_distance(const Vec& a, const Vec& b) {
     return x*x + y*y + z*z;
 }
 
-const auto sine_table = [] {
-    std::array<float, 65536> table{};
-    for (std::size_t i = 0; i < table.size(); ++i) {
-        table[i] = static_cast<float>(std::sin(i * std::numbers::pi * 2.0 / 65536.0));
-    }
-    return table;
-}();
-
-std::array<float, 2> sin_cos(float radians) {
-    const float index = radians * 10430.378f;
-    return {sine_table[static_cast<int>(index) & 65535],
-            sine_table[static_cast<int>(index + 16384.0f) & 65535]};
-}
+using swordbot::sin_cos;
 
 Vec look(double yaw, double pitch) {
     const auto [ys, yc] = sin_cos(-static_cast<float>(yaw) * 0.017453292f - std::numbers::pi_v<float>);

@@ -80,6 +80,9 @@ class Collector:
         self.profile["simulator_seconds"] += perf_counter() - start
         return None
 
+    def advance_group(self, pending):
+        return [self.advance(*row) for row in pending]
+
     def choose(self, heads, observations, hidden, updated):
         if self.sampled:
             logs = [head.log_softmax(-1) for head in heads]
@@ -121,16 +124,21 @@ class Collector:
         while True:
             self.check()
             while len(active) < self.batch:
-                job = next(jobs, None)
-                if job is None:
+                pending = []
+                for _ in range(self.batch - len(active)):
+                    job = next(jobs, None)
+                    if job is None:
+                        break
+                    match = self.make_match(job)
+                    match.hidden = torch.zeros(WIDTH)
+                    pending.append((match, None, None))
+                if not pending:
                     break
-                match = self.make_match(job)
-                match.hidden = torch.zeros(WIDTH)
-                exchange = self.advance(match)
-                if exchange is None:
-                    results.append(match)
-                else:
-                    active.append((match, exchange))
+                for (match, _, _), exchange in zip(pending, self.advance_group(pending), strict=True):
+                    if exchange is None:
+                        results.append(match)
+                    else:
+                        active.append((match, exchange))
             if not active:
                 return results
 
@@ -146,7 +154,7 @@ class Collector:
             self.profile["inference_batches"] += 1
             self.profile["decisions"] += len(active)
 
-            next_active = []
+            next_active, pending = [], []
             for i, ((match, exchange), observation, picked) in enumerate(zip(active, observations, choices)):
                 start = perf_counter()
                 executed = self.execute(match, observation, picked)
@@ -159,7 +167,8 @@ class Collector:
                                                      probabilities[i], float(estimates[i, 0]), active_heads=masks[i]))
                 match.hidden = updated[0, i].clone()
                 self.profile["control_seconds"] += perf_counter() - start
-                exchange = self.advance(match, exchange, action)
+                pending.append((match, exchange, action))
+            for (match, _, _), exchange in zip(pending, self.advance_group(pending), strict=True):
                 if exchange is None:
                     results.append(match)
                 else:

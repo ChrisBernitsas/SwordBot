@@ -15,13 +15,14 @@ from time import perf_counter, process_time
 
 import torch
 
-from learning.bedwars_rollout import COHORT_SIZE, CohortRunner, policy_snapshot
+from learning.bedwars_rollout import COHORT_SIZE, CohortRunner, Episode, policy_snapshot
 from learning.bedwars_train import FEATURES, LR
 from learning.league_architecture_pilot import ACTOR_LR, initialized, replication_references
 from learning.league_coordination import actors
 from learning.league_critic import PrivilegedCritic
 from learning.league_exploiter_jobs import TARGET, bouts
 from learning.league_sequence_ppo import update
+from learning.packed_rollout import PackedCohort, pack, unpack
 from learning.pilot import Decision, WIDTH
 
 
@@ -61,16 +62,16 @@ def profile_groups(probe):
 
 def collect(payload, detailed=False):
     begin = perf_counter()
-    snapshot, jobs, rival = pickle.loads(payload)
+    snapshot, jobs, rival, batch_rivals, packed, batch_size = pickle.loads(payload)
     decoded = perf_counter()
     probe = cProfile.Profile(timer=process_time) if detailed else None
     if probe:
         probe.enable()
-    rows, timings = runner.collect(snapshot, jobs, lambda: None, {TARGET: rival}, True)
+    rows, timings = runner.collect(snapshot, jobs, lambda: None, {TARGET: rival}, True, batch_rivals=batch_rivals, batch_size=batch_size)
     if probe:
         probe.disable()
     collected = perf_counter()
-    result = pickle.dumps(rows, protocol=5)
+    result = pickle.dumps(pack(rows) if packed else rows, protocol=5)
     encoded = perf_counter()
     return result, timings, (decoded - begin, collected - decoded, encoded - collected), (
         profile_groups(probe) if probe else {})
@@ -89,8 +90,8 @@ def run(args):
     critic_opt = torch.optim.Adam(critic.parameters(), lr=LR)
     snapshot = policy_snapshot(actor, temperatures)
     jobs = tuple(islice(bouts(Random(args.seed)), args.fights))
-    payloads = [(snapshot, jobs[i:i + COHORT_SIZE], rival)
-                for i in range(0, len(jobs), COHORT_SIZE)]
+    payloads = [(snapshot, jobs[i:i + args.cohort_size], rival, args.batch_rivals, args.packed, args.cohort_size)
+                for i in range(0, len(jobs), args.cohort_size)]
     aggregate = defaultdict(float)
     games = []
     parent_codec = worker_codec = worker_work = dispatch = 0.
@@ -117,13 +118,18 @@ def run(args):
             for data, timing, (decode, work, encode), _ in buffers:
                 payload_bytes += len(data)
                 began = perf_counter()
-                games.extend(pickle.loads(data))
+                decoded = pickle.loads(data)
+                games.extend(unpack(decoded, Episode) if isinstance(decoded, PackedCohort) else decoded)
                 parent_codec += perf_counter() - began
                 worker_codec += decode + encode
                 worker_work += work
                 for key, value in timing.items():
                     aggregate[key] += value
         digest = sha256()
+        behavior = sha256()
+        for game in sorted(games, key=lambda g: g.row["seed"]):
+            behavior.update(repr((game.row, game.actions, [(f, a, r) for f, a, _, _, r in game.trajectory],
+                                  game.critic_inputs)).encode())
         hidden = torch.zeros(WIDTH)
         for game in games:
             digest.update(repr((game.row, game.actions, game.trajectory, game.critic_inputs)).encode())
@@ -150,8 +156,9 @@ def run(args):
             detail = {"profile_cpu_seconds": dict(group_totals),
                       "profiled_collector_wall_seconds": dict(collector_totals)}
     ticks = sum(game.ticks for game in games)
-    return dict(fights=len(games), ticks=ticks, workers=args.workers,
-                result_sha256=digest.hexdigest(), collection_seconds=collection,
+    return dict(fights=len(games), ticks=ticks, workers=args.workers, cohort_size=args.cohort_size,
+                batched_rivals=args.batch_rivals, packed=args.packed,
+                result_sha256=digest.hexdigest(), behavior_sha256=behavior.hexdigest(), collection_seconds=collection,
                 rehydrate_seconds=rehydrate, ppo_seconds=optimize_seconds, ticks_s=ticks / (collection + optimize_seconds),
                 worker_collector_seconds=aggregate, worker_work_seconds=worker_work,
                 worker_serialization_seconds=worker_codec, parent_serialization_seconds=parent_codec,
@@ -167,8 +174,11 @@ def main():
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--seed", type=int, default=456039)
     parser.add_argument("--detailed", action="store_true")
+    parser.add_argument("--batch-rivals", action="store_true")
+    parser.add_argument("--packed", action="store_true")
+    parser.add_argument("--cohort-size", type=int, default=COHORT_SIZE)
     args = parser.parse_args()
-    if not 1 <= args.workers <= 8 or not COHORT_SIZE * args.workers <= args.fights <= 384:
+    if not 1 <= args.workers <= 8 or not COHORT_SIZE <= args.cohort_size <= 64 or not args.cohort_size * args.workers <= args.fights <= 384:
         parser.error("use 1–8 workers and one to 384 fights, with at least one full wave")
     print(json.dumps(run(args), indent=2, allow_nan=False))
 

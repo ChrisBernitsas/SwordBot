@@ -74,6 +74,46 @@ class RolloutMultiprocessingTests(unittest.TestCase):
                 for a, b in zip(result[-1], results[0][-1], strict=True):
                     self.assertTrue(torch.equal(a, b))
 
+    def test_batched_historical_and_packed_transport_preserve_seeded_duels(self):
+        from learning.action_study import FeedForward
+        from learning.bedwars_mixed import MixedJob
+        from learning.bedwars_rollout import Rollouts, policy_snapshot
+        from learning.bedwars_train import FEATURES, SIZES
+        from learning.league_architecture import LeagueActor
+
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(772)
+            temps = (1.,) * len(SIZES)
+            actor = LeagueActor(SIZES, input_features=FEATURES, temperatures=temps)
+            learners = policy_snapshot(actor, temps)
+            rivals = {
+                "ff": policy_snapshot(FeedForward(SIZES, input_features=FEATURES), temps),
+                "conditional": policy_snapshot(LeagueActor(SIZES, input_features=FEATURES, temperatures=temps,
+                                                          conditional=True), temps),
+            }
+
+            def jobs(rng):
+                for i, name in enumerate(("ff", "conditional", "ff", "conditional", "ff", "conditional")):
+                    yield MixedJob(rng.randrange(1 << 48), i % 2, name, "historical", "close",
+                                   ("diamond", "mixed"), ((12, 28), (0, 20)), 20, tick_limit=36,
+                                   rival_sampled=i < 4)
+
+            def collect(workers, batch_rivals, packed):
+                pool = Rollouts(workers, batch_rivals=batch_rivals, packed=packed)
+                try:
+                    episodes, profile = pool.collect(learners, Random(23), jobs, None, lambda: None, cohorts=2,
+                                                     archived=rivals, with_critic=True)
+                finally:
+                    pool.close()
+                return [(b.row, b.actions, b.critic_inputs,
+                         [(d.features, d.choices, d.log_prob, d.value, d.reward) for d in b.trajectory])
+                        for b in episodes], profile
+
+            baseline, _ = collect(1, False, False)
+            batched, profile = collect(2, True, True)
+            self.assertGreater(profile["rival_decisions"], profile["rival_batches"])
+            self.assertEqual(baseline, batched)
+
     def test_per_duel_sampling_is_independent_of_other_matches(self):
         from learning.action_study import FeedForward
         from learning.bedwars_rollout import SeededCollector

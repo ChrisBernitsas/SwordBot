@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from multiprocessing import get_context
 from random import Random
+from time import perf_counter
 
 import torch
 
@@ -16,6 +17,7 @@ from learning.curriculum_env import HEADS, Features, Match, controls
 from learning.engagement_benchmark import DISTANCES, MOTION, rival_for
 from learning.league_architecture import LeagueActor
 from learning.league_critic import critic_features
+from learning.packed_rollout import PackedCohort, pack, unpack
 from learning.pilot import Decision, WIDTH
 from learning.pilot_env import scenario
 from learning.scripted_population import HOLDOUT_STYLES, PILOT_STYLES, TRAIN_STYLES, SparringOpponent
@@ -40,28 +42,62 @@ class Historical:
         self.random = torch.Generator().manual_seed(seed)
         self.hidden = None
 
-    @torch.no_grad()
-    def act(self, observation):
+    def encode(self, observation):
         values = self.features.encode(observation)
         if not self.expanded:
             values, self.older = (*values, *self.older, 0.), values[-7:]
+        return values
+
+    def uniforms(self):
+        return torch.rand((1, len(self.model.heads)), dtype=torch.float64, generator=self.random)
+
+    @torch.no_grad()
+    def act(self, observation):
+        values = self.encode(observation)
         if isinstance(self.model, LeagueActor):
             state, self.hidden = self.model.encode_sequence(torch.tensor([[values]]), self.hidden)
-            uniforms = (torch.rand((1, len(self.model.heads)), dtype=torch.float64, generator=self.random)
-                        if self.sampled else None)
+            uniforms = self.uniforms() if self.sampled else None
             choices = tuple(self.model.choose(state[:, 0], uniforms)[0][0].tolist())
         else:
             logits, _, _ = self.model(torch.tensor(values), None)
-            heads = logits.split(self.model.heads)
-            if self.sampled:
-                choices = tuple(torch.multinomial(h.softmax(-1), 1, generator=self.random).item() for h in heads)
-            else:
-                choices = tuple(head.argmax().item() for head in heads)
+            choices = self.choose_legacy(logits)
+        return self.apply(observation, choices)
+
+    def choose_legacy(self, logits):
+        heads = logits.split(self.model.heads)
+        if self.sampled:
+            return tuple(torch.multinomial(h.softmax(-1), 1, generator=self.random).item() for h in heads)
+        return tuple(head.argmax().item() for head in heads)
+
+    def apply(self, observation, choices):
         if self.expanded:
             self.features.record(choices)
             return decode(observation, choices)
         self.features.last_action = choices
         return controls(observation, choices)
+
+
+@torch.no_grad()
+def historical_batch(model, group):
+    """Process one decision per independent rival at its actual input boundary."""
+    if len(group) == 1:
+        (rival, observation), = group
+        return [rival.act(observation)]
+    rows = torch.tensor([rival.encode(obs) for rival, obs in group])
+    if isinstance(model, LeagueActor):
+        uniforms = torch.cat([rival.uniforms() for rival, _ in group]) if group[0][0].sampled else None
+        state, _ = model.encode_sequence(rows)
+        choices = model.choose(state, uniforms)[0].tolist()
+    else:
+        heads = model(rows, None)[0].split(model.heads, dim=-1)
+        if group[0][0].sampled:
+            probabilities = [head.softmax(-1) for head in heads]
+            # Preserve one multinomial draw per original head and per-duel stream.
+            choices = [tuple(torch.multinomial(head[i], 1, generator=rival.random).item()
+                             for head in probabilities) for i, (rival, _) in enumerate(group)]
+        else:
+            choices = torch.stack([head.argmax(-1) for head in heads], dim=-1).tolist()
+    return [rival.apply(obs, tuple(pick)) for (rival, obs), pick in zip(group, choices, strict=True)]
 
 
 class DuelMatch(Match):
@@ -84,6 +120,7 @@ class DuelMatch(Match):
         else:
             rival = rival_for(style, opponent_seeds[1])
         super().__init__(scheduler, side, getattr(rival, "act", rival), seed)
+        self.historical = rival if isinstance(rival, Historical) else None
         self.band, self.style = band, style
 
     def init_mixed(self, job, historical_models, current_rival, archived):
@@ -106,6 +143,7 @@ class DuelMatch(Match):
         else:
             opponent = rival_for(job.rival, seeds[1])
         super().__init__(scheduler, job.side, getattr(opponent, "act", opponent), job.seed)
+        self.historical = opponent if isinstance(opponent, Historical) else None
         self.band, self.style = job.band, job.rival
         self.initial_total = sum(self.starting_health)
         if job.record_behavior:
@@ -174,11 +212,58 @@ class DuelMatch(Match):
 
 class ReferenceCollector(StudyCollector):
     def __init__(self, policy, generator, check, joint, *, training=False, sampled=False, historical_models=(),
-                 current_rival=None, archived=None):
+                 current_rival=None, archived=None, batch_rivals=False):
         super().__init__(policy, generator, check, joint, training=training, sampled=sampled)
         self.historical_models = historical_models
         self.current_rival = current_rival
         self.archived = archived
+        self.batch_rivals = batch_rivals
+
+    def advance_group(self, pending):
+        if not self.batch_rivals:
+            return super().advance_group(pending)
+        started = perf_counter()
+        active = list(enumerate(pending))
+        completed = [None] * len(active)
+        rival_time = scalar_time = 0.
+        while active:
+            groups = defaultdict(list)
+            active_next = []
+            for index, (match, exchange, action) in active:
+                rival = match.historical
+                if rival is None or getattr(rival.model, "recurrent", False):
+                    # Scripted and recurrent rivals retain their original path.
+                    before = self.profile["simulator_seconds"]
+                    completed[index] = self.advance(match, exchange, action)
+                    scalar_time += self.profile["simulator_seconds"] - before
+                    continue
+                while not match.outcome:
+                    if exchange is None:
+                        exchange = match.scheduler.step_inputs()
+                    try:
+                        player, _ = exchange.send(action)
+                    except StopIteration as end:
+                        match.finish_tick(end.value, self.training)
+                        action = exchange = None
+                        continue
+                    if player == match.player:
+                        completed[index] = exchange
+                    else:
+                        groups[rival.model, rival.sampled].append(
+                            (index, match, exchange, rival, match.scheduler.observe(player)))
+                    break
+            for (model, _), entries in groups.items():
+                began = perf_counter()
+                actions = historical_batch(model, [(rival, obs) for _, _, _, rival, obs in entries])
+                rival_time += perf_counter() - began
+                self.profile["rival_batches"] += 1
+                self.profile["rival_decisions"] += len(entries)
+                active_next.extend((i, (match, exchange, action))
+                                   for (i, match, exchange, _, _), action in zip(entries, actions, strict=True))
+            active = active_next
+        self.profile["rival_seconds"] += rival_time
+        self.profile["simulator_seconds"] += perf_counter() - started - rival_time - scalar_time
+        return completed
 
     def make_match(self, job):
         return DuelMatch(job, self.historical_models, self.current_rival, self.archived)
@@ -355,7 +440,7 @@ class CohortRunner:
             self.policy = load_snapshot(snapshot)
             self.snapshot = snapshot
 
-    def collect(self, snapshot, jobs, check, archived=None, with_critic=False):
+    def collect(self, snapshot, jobs, check, archived=None, with_critic=False, *, batch_rivals=False, batch_size=COHORT_SIZE):
         self.set_policy(snapshot)
         models = {}
         for label, data in (archived or {}).items():
@@ -371,7 +456,9 @@ class CohortRunner:
         else:
             collector_type = CriticCollector if with_critic else SeededCollector
         collector = collector_type(self.policy, None, check, False, training=True, sampled=True,
-                                   historical_models=self.historical, current_rival=self.policy, archived=models)
+                                   historical_models=self.historical, current_rival=self.policy, archived=models,
+                                   batch_rivals=batch_rivals)
+        collector.batch = batch_size
         episodes = []
         for match in collector.collect(jobs):
             # Feed-forward PPO uses a zero placeholder. League recurrence replays the
@@ -404,8 +491,10 @@ def _no_check():
     pass
 
 
-def _collect_on_worker(snapshot, jobs, archived, with_critic):
-    return _worker_runner.collect(snapshot, jobs, _no_check, archived, with_critic)
+def _collect_on_worker(snapshot, jobs, archived, with_critic, batch_rivals, packed):
+    episodes, stats = _worker_runner.collect(snapshot, jobs, _no_check, archived, with_critic,
+                                              batch_rivals=batch_rivals)
+    return (pack(episodes) if packed else episodes), stats
 
 
 def _evaluate_on_worker(snapshot, jobs, sampled, rival_snapshot):
@@ -435,10 +524,12 @@ def select_archived(jobs, archived):
 class Rollouts:
     """Reuse processes across updates and commit the same cohort prefix in order."""
 
-    def __init__(self, workers, historical=()):
+    def __init__(self, workers, historical=(), *, batch_rivals=False, packed=False):
         if type(workers) is not int or workers < 1:
             raise ValueError("rollout workers must be a positive integer")
         self.workers = workers
+        self.batch_rivals = batch_rivals
+        self.packed = packed
         self.local = CohortRunner(historical) if workers == 1 else None
         self.pool = (ProcessPoolExecutor(workers, mp_context=get_context("spawn"),
                                           initializer=_worker_init, initargs=(historical,))
@@ -473,18 +564,22 @@ class Rollouts:
                 if self.pool is None:
                     jobs = tuple(jobs_for(planner))
                     selected = select_archived(jobs, archived)
-                    batch, stats = self.local.collect(snapshot, jobs, check, selected, with_critic)
+                    batch, stats = self.local.collect(snapshot, jobs, check, selected, with_critic,
+                                                      batch_rivals=self.batch_rivals)
                     state = planner.getstate()
                 else:
                     capacity = self.workers if cohorts is None else min(self.workers, cohorts - completed)
                     while len(pending) < capacity:
                         jobs = tuple(jobs_for(planner))
                         selected = select_archived(jobs, archived)
-                        pending.append((self.pool.submit(_collect_on_worker, snapshot, jobs, selected, with_critic),
-                                        planner.getstate()))
+                        future = self.pool.submit(_collect_on_worker, snapshot, jobs, selected, with_critic,
+                                                  self.batch_rivals, self.packed)
+                        pending.append((future, planner.getstate()))
                     future, state = pending[0]
                     batch, stats = _result(future, check)
                     pending.popleft()
+                    if isinstance(batch, PackedCohort):
+                        batch = unpack(batch, Episode)
                 if not batch or not any(episode.ticks for episode in batch):
                     raise ValueError("expected complete duels in a rollout cohort")
                 episodes.extend(batch)

@@ -101,3 +101,7 @@ mkdir -p out/acceleration-v1
 "$PY" -B -m learning.acceleration_benchmark --library out/acceleration-v1/targeting.so --detailed
 "$PY" -B -m learning.acceleration_inference
 ```
+
+## Follow-up
+
+The [native event-wave milestone](NATIVE-EVENT-WAVE.md) benchmarks historical inference batching, packed rollout IPC and a stateful native movement shard.
