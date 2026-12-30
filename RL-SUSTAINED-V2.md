@@ -1,5 +1,7 @@
 # Sustained V2 learning and league runbook
 
+The original two-lineage run is complete. See [Sustained V2 results](SUSTAINED-V2-RESULTS.md) for the learning curves, native backend benchmark, managed checkpoints and proposed continuation budget.
+
 ## What the previous experiments established
 
 | Evidence | What it supports for the next run |

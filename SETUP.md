@@ -178,3 +178,67 @@ for an unavailable estimate. Verify the actual future checkpoint's feature order
 and normalization before bundling it.
 
 Run the optional server integration check with `python3 -B tests/fixed_rounds_local.py`. It uses a disposable vanilla world and a separate loopback port.
+
+### Sustained V2 rounds
+
+Use the 39M checkpoint of lineage 164113 (`v2a`) and the final checkpoint of lineage 168307
+(`v2b`). See the [offline comparison](SUSTAINED-V2-RESULTS.md) for selection and full results.
+Close both games and any previous local test server. In Terminal run:
+
+```zsh
+cd "$HOME/Desktop/Bedwars AI/SwordBot-native-tracker"
+PY=../SwordBot/out/rl-venv/bin/python
+S=../SwordBot-rollout-mp/out/sustained-v2-20261229-152403
+A="$S/v2-164113-039002826.pt"
+B="$S/v2-168307-039999733.pt"
+printf 'Lunar Minecraft account name: '; read -r HUMAN
+printf 'OneClient Minecraft account name: '; read -r BOT
+"$PY" -B -m diagnostics.fixed_duel --sustained "$A" "$B" --launch --rounds "$HUMAN" "$BOT"
+```
+
+For the direct baseline, join `127.0.0.1:25565` on both clients. Select Lunar 1.8.9 Forge
+if the launcher opens at profile selection. Enter the following from Lunar:
+
+```text
+/round start 4 v2a-greedy 90
+/round reset
+/round start 4 v2a-sampled 90
+/round start 10 v2b-greedy 120
+/round start 16 v2b-sampled 120
+/round start 16 v2a-sampled 0
+/round status
+/round stop
+```
+
+The last argument is an optional server-tick limit in seconds (0 leaves fights open until
+death or a manual stop). A limit records `administrative_limit` and `truncated` and keeps
+the score unchanged. Resets repeat the previous setup. Keep toggle sprint and the chosen
+loadout consistent across runs. The manager presently uses unenchanted full diamond and
+diamond swords. Both clients use continuous recordings across rounds.
+
+For asymmetric latency, run the following in a second Terminal in the same worktree while
+the managed server is listening. Arguments are outgoing then incoming milliseconds for each player.
+
+```zsh
+../SwordBot/out/rl-venv/bin/python -B -m diagnostics.round_latency --human 5 15 --bot 35 65
+```
+
+Reconnect Lunar to `127.0.0.1:25566` and OneClient to `127.0.0.1:25567`, then use the same
+round commands. This adds nominal transport RTT of 20 and 100 ms respectively. The proxy
+preserves byte order and uses fixed per-direction delays. Server processing and client tick
+delays are additional. The headless status smoke measured roughly 5 ms direct, 24 ms on the human listener and 104 ms on the bot listener. Stop the proxy with Control-C after disconnecting both clients.
+
+V2 inference runs inside the designated bot client and queues key inputs through Minecraft.
+Private client cooldown counters use the locally checked MCP/SRG and OneClient names.
+The Java fixture agrees with Python on the selected checkpoints over 445 simulated
+observations and decisions (maximum feature difference zero and maximum logit difference
+1.91e−6). The live mapping, packet-application timestamps, opponent observations and
+resulting human matchups still need a managed capture. To verify Python inference from
+the exact feature rows recorded by OneClient, use the checkpoint paths from the launch step:
+
+```zsh
+"$PY" -B -m diagnostics.sustained_policy --replay /path/to/oneclient-recording.jsonl "$A" "$B"
+```
+
+The locally bundled `out/sustained-v2-bot.jar` contains both actors. The launcher rebuilds
+and bundles them from the paths supplied. Round recordings and checkpoints stay local.

@@ -13,7 +13,7 @@ Commands and categorical actions are submitted together in one call per frontier
 - The managed Max/Fixed trace contains four damage calls when the round manager had disabled PvP. Three otherwise classified as fresh hits. These occurred after the end markers for rounds 21 and 27, at sequences 89466, 107588 and 107622. The ungated damage model predicts 1.6, 2.4 and 1.6 HP respectively. In the installed 1.8.9 server, `lf.a(ow,float)` can reject player damage through the PvP check before delegating to superclass damage. `DuelRounds.finish` clears the same server flag before emitting the end marker. The archive replay can now apply this observed phase. All 1,608 damage attempts then match acceptance, resistance and S12 presence, with all 506 S12 vectors exact and maximum health error below 0.000001 HP. Active arena rules stay the same. The trace reports round transitions, while the installed bytecode and the round manager source establish the gate.
 - Recorded-boundary replay remains distinct from free-running differential tests. The earlier block-use interruptions and projectile-only jump evidence retain their previous limitations. [Native combat replay](NATIVE-RESIDENT-COMBAT.md)
 
-## Deferred benchmark
+## Benchmark
 
 Run these from the native worktree after sustained training finishes.
 
@@ -30,7 +30,7 @@ PY=../SwordBot/out/rl-venv/bin/python
 
 Each width/backend runs in a new process with matched weights, opponent mix and per-duel seeds. It reports setup, reference scheduling or native advancement, inference by V2 and archived V1, collection wall time, PPO wall time, process peak RSS at the end of each phase, server ticks/s and learner decisions/s. RSS includes the Python/PyTorch baseline and is a cumulative high-water mark within each process. The synthetic default checks throughput without models on disk. Optionally supply a sustained V2 checkpoint or a raw actor state via `--actor` and a frozen V1 `policy_snapshot` via `--historical` for a more representative fight-length distribution. This measures single-process width scaling. Compare its end-to-end result against the existing multi-worker runner before changing deployment defaults. Width also determines fights per update in this harness, so per-width scores are throughput measurements and do not compare learning quality.
 
-Only the 8-arena, 8-tick benchmark smoke ran. Both backends collected 64 server ticks and 56 learner decisions, with a maximum rollout-to-learner log-probability error of 0.00000191. These short, all-timeout cells check the measurement path and do not establish sustained speedup. The full-width measurements remain pending.
+[The completed benchmark](SUSTAINED-V2-RESULTS.md#native-collector) covers isolated widths 32–2,048 and matched 96-fight late-league updates against the production eight-worker Python path. The native backend matched all 480 sampled bout outcomes and achieved 1.65× median warmed end-to-end throughput at the production cohort size.
 
 ## Archive check
 
