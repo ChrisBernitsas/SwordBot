@@ -57,6 +57,13 @@ struct ObservationLane {
     double damage_sample = 0;
     int swing_sample = 0, velocity_sample = 0;
 
+    void clear() {
+        clicks.clear();
+        cursor = stored = 0;
+        damage_sample = 0;
+        swing_sample = velocity_sample = 0;
+    }
+
     void expire(std::int64_t now) {
         while (!clicks.empty() && now - clicks.front() >= second) clicks.pop_front();
     }

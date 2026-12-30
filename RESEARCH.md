@@ -32,3 +32,16 @@ The archive specifies no license and has no public source URL. The original is a
 locally and none of its implementation is vendored. Its complete quick panel, deterministic
 mechanics checks, and limitations are documented in [Sustained V2 live results](SUSTAINED-V2-LIVE-RESULTS.md).
 Hold the unseen profiles and all hash-reserved strategy combinations out of training.
+
+### Persistent rollouts and active archives in rl-mc-pvp-bot
+
+The pinned upstream collector reuses 32,768 NumPy arenas, resets completed
+episodes inside 128-step fragments, and computes a boundary value for continuing
+episodes. The league restricts active historical models, refreshes the subset at
+gates, and resets per-arena opponent memory only on assignment. The scripts see
+the upstream ungated observation lane. The repository is MIT-licensed. Its
+reported training throughput is specific to its own model, simulator and
+optimizer workload. Source and benchmark evidence, with SwordBot's separately
+verified implementation, are in [NATIVE-FRAGMENT-PPO.md](NATIVE-FRAGMENT-PPO.md).
+[Collector source](https://github.com/robbiebusinessacc/rl-mc-pvp-bot/blob/f9182eac4f2402c7ddbbaa9c237e18939f060f6d/pvpbot/train/run.py#L64-L119)
+[League source](https://github.com/robbiebusinessacc/rl-mc-pvp-bot/blob/f9182eac4f2402c7ddbbaa9c237e18939f060f6d/pvpbot/train/league.py#L195-L235)

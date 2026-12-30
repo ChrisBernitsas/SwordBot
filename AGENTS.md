@@ -219,3 +219,8 @@ The [162M live and CPS review](SUSTAINED-V2-LIVE-162-RESULTS.md) covers the 116 
 rounds, matched 4–30 CPS interventions, the observation-only timed re-entry specialist,
 and proposed cadence and native-collector experiments. Keep the specialist distinct
 from older re-entry opponents and the existing training population.
+
+The [resident fragment PPO milestone](NATIVE-FRAGMENT-PPO.md) validates per-role
+rolling CPS, automatic native resets, bootstrap cuts and full PPO throughput.
+Use the complete-fight collectors as fallbacks. The matched fixed/random/staged
+CPS study is prepared for review and has not run. Keep the promotion holdout sealed.

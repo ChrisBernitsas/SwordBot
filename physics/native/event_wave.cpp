@@ -260,6 +260,20 @@ struct TrackingLane {
     Time due = 0;
 };
 
+struct PoolClock {
+    Time phase, period, jitter;
+    swordbot::OverlapRandom rng;
+};
+struct PoolSchedule {
+    PoolClock client[2];
+    Time server_phase, server_period;
+};
+
+struct ArenaClocks {
+    std::vector<Frame> frames;
+    std::vector<Time> deadlines;
+};
+
 struct Arena {
     State state;
     Plan plan;
@@ -276,6 +290,7 @@ struct Arena {
         std::array<double, 2> latency_ms[2];
     };
     Policy* policy = nullptr;
+    int cps[2]{};
     bool running() const { return !combat || combat->outcome == -2; }
 
     swordbot::TrackedBody body(int player) const {
@@ -307,59 +322,11 @@ public:
         if (links && size) link_random.assign(links, links + size);
         std::size_t combat_index = 0;
         for (std::size_t i = 0; i < size; ++i) {
-            auto& a = arenas[i];
-            a.state = states[i];
-            a.plan = plans[i];
-            if (a.plan.combat) {
-                const auto& seed = seeds[i];
-                a.combat = &combats[combat_index++];
-                a.combat->random = seed.random;
-                if (links) {
-                    a.link_rng = &link_random[i];
-                    for (int p : {0, 1}) std::copy_n(seed.jitter[p], 2, a.jitter[p]);
-                }
-                for (int p = 0; p < 2; ++p) {
-                    auto& c = a.combat->side[p];
-                    const auto& d = c.damage = seed.damage[p];
-                    const int weapon = seed.weapon[p];
-                    c.selected = c.visible = c.own_weapon = c.sent_weapon = weapon;
-                    c.remote_weapon = seed.weapon[1-p];
-                    c.active = d.blocking ? weapon : -1;
-                    c.attribute = swordbot::weapon_damage(weapon);
-                    c.health = c.sent_health = d.health;
-                    c.own_hurt = d.hurt;
-                    c.remote_hurt = seed.damage[1-p].hurt;
-                    c.blocking = d.blocking;
-                    c.remote_blocking = c.pending_block = seed.damage[1-p].blocking;
-                    c.sent_sprint = a.state.local[p].sprint_ticks > 0;
-                    c.sent_sneak = a.state.local[p].sneaking;
-                    c.fall = a.state.local[p].grounded ? 0. : -1.;
-                }
-                if (spec.attacks) {
-                    a.policy = &policies[i];
-                    for (int p : {0, 1}) {
-                        std::copy_n(seed.armor[p], 4, a.policy->armor[p].begin());
-                        std::copy_n(seed.latency_ms[p], 2, a.policy->latency_ms[p].begin());
-                        if (spec.history) {
-                            a.policy->lane[p].history = std::span(histories).subspan((i*2 + p) * spec.history, spec.history);
-                        }
-                    }
-                }
-            }
-            for (int player = 0; player < 2; ++player) {
-                const auto& s = a.state.server[player];
-                a.reporter[player] = {a.state.local[player].position,
-                                      static_cast<float>(s.yaw), static_cast<float>(s.pitch), 0};
-                auto& lane = a.tracking[player];
-                lane.yaw = lane.server_head = s.yaw;
-                lane.pitch = s.pitch;
-                if (a.plan.tracker) lane.sender.reset(a.body(player));
-            }
-            if (a.plan.tracker) {
-                for (int p = 0; p < 2; ++p) a.tracking[p].receiver.reset(a.body(1 - p));
-            }
+            Combat* combat = plans[i].combat ? &combats[combat_index++] : nullptr;
+            initialize(i, states[i], plans[i], seeds[i], combat, links ? &link_random[i] : nullptr);
         }
         requests.reserve(size);
+        if (spec.attacks) routes.reserve(2 * size);
         if (std::any_of(arenas.begin(), arenas.end(), [](const Arena& a) { return a.plan.tracker; }))
             spatial.reserve(size);
         if (spec.attacks) {
@@ -373,6 +340,8 @@ public:
     Wave& operator=(const Wave&) = delete;
 
     std::vector<Arena> arenas;
+    std::vector<ArenaClocks> clocks;
+    std::vector<int> routes;
     std::vector<Combat> combats;
     std::vector<LinkRandom> link_random;
     std::vector<Arena::Policy> policies;
@@ -383,6 +352,106 @@ public:
     swordbot::V2Spec spec;
     std::vector<float> observations, legacy, critic;
     std::vector<std::uint8_t> masks;
+
+    void initialize(std::size_t i, const State& state, const Plan& plan, const CombatSeed& seed,
+                    Combat* combat, LinkRandom* link) {
+        auto& a = arenas[i];
+        a.state = state;
+        a.plan = plan;
+        std::fill_n(a.cps, 2, spec.cps);
+        if (a.plan.combat) {
+            a.combat = combat;
+            *a.combat = Combat{};
+            a.combat->random = seed.random;
+            if (link) {
+                a.link_rng = link;
+                for (int p : {0, 1}) std::copy_n(seed.jitter[p], 2, a.jitter[p]);
+            }
+            for (int p = 0; p < 2; ++p) {
+                auto& c = a.combat->side[p];
+                const auto& d = c.damage = seed.damage[p];
+                const int weapon = seed.weapon[p];
+                c.selected = c.visible = c.own_weapon = c.sent_weapon = weapon;
+                c.remote_weapon = seed.weapon[1-p];
+                c.active = d.blocking ? weapon : -1;
+                c.attribute = swordbot::weapon_damage(weapon);
+                c.health = c.sent_health = d.health;
+                c.own_hurt = d.hurt;
+                c.remote_hurt = seed.damage[1-p].hurt;
+                c.blocking = d.blocking;
+                c.remote_blocking = c.pending_block = seed.damage[1-p].blocking;
+                c.sent_sprint = a.state.local[p].sprint_ticks > 0;
+                c.sent_sneak = a.state.local[p].sneaking;
+                c.fall = a.state.local[p].grounded ? 0. : -1.;
+            }
+            if (spec.attacks) {
+                a.policy = &policies[i];
+                for (int p : {0, 1}) {
+                    std::copy_n(seed.armor[p], 4, a.policy->armor[p].begin());
+                    std::copy_n(seed.latency_ms[p], 2, a.policy->latency_ms[p].begin());
+                    auto& lane = a.policy->lane[p];
+                    lane.clear();
+                    a.policy->legacy[p] = {};
+                    if (spec.history) {
+                        lane.history = std::span(histories).subspan((i*2 + p) * spec.history, spec.history);
+                    }
+                }
+            }
+        }
+        for (int player = 0; player < 2; ++player) {
+            const auto& s = a.state.server[player];
+            a.reporter[player] = {a.state.local[player].position,
+                                  static_cast<float>(s.yaw), static_cast<float>(s.pitch), 0};
+            auto& lane = a.tracking[player];
+            lane = {};
+            lane.yaw = lane.server_head = s.yaw;
+            lane.pitch = s.pitch;
+            if (a.plan.tracker) lane.sender.reset(a.body(player));
+        }
+        if (a.plan.tracker) {
+            for (int p = 0; p < 2; ++p) a.tracking[p].receiver.reset(a.body(1 - p));
+        }
+    }
+
+    void reset(std::size_t i, const State& state, Plan plan, const CombatSeed& seed, const LinkRandom& link,
+               const PoolSchedule& schedule, const int* caps) {
+        if (clocks.empty()) clocks.resize(arenas.size());
+        auto& a = arenas[i];
+        auto& tape = clocks[i];
+        const Time end = schedule.server_phase + (plan.deadlines.count - 1) * schedule.server_period;
+        tape.deadlines.resize(plan.deadlines.count);
+        for (int t = 0; t < plan.deadlines.count; ++t)
+            tape.deadlines[t] = schedule.server_phase + t * schedule.server_period;
+        plan.deadlines.first = 0;
+        tape.frames.clear();
+        constexpr Time tick = 50'000'000;
+        for (int p : {0, 1}) {
+            auto clock = schedule.client[p];
+            Time accumulator = tick;
+            const int first = static_cast<int>(tape.frames.size());
+            for (Time now = clock.phase; now <= end;) {
+                tape.frames.push_back({now, 0, static_cast<int>(std::min<Time>(10, accumulator / tick))});
+                accumulator %= tick;
+                const Time delta = clock.period + (clock.jitter
+                    ? static_cast<Time>(clock.rng.below(2 * clock.jitter + 1)) - clock.jitter : 0);
+                accumulator += std::min<Time>(delta, 1'000'000'000);
+                now += delta;
+            }
+            plan.client_frames[p] = {first, static_cast<int>(tape.frames.size()) - first};
+        }
+        a.frame_at = {};
+        a.server_at = a.impulse_at = 0;
+        a.lane_due = {};
+        a.delay_at = {};
+        a.sequence = a.now = a.logical_tick = 0;
+        a.client_phase = 2;
+        a.transit.clear();
+        a.server_inbox.clear();
+        for (auto& inbox : a.client_inbox) inbox.clear();
+        link_random[i] = link;
+        initialize(i, state, plan, seed, a.combat, &link_random[i]);
+        std::copy_n(caps, 2, a.cps);
+    }
 
     void record(const Arena& a, Time time, const Transit& entry, int stage, bool log) {
         if (log) trace.push_back({time, entry.sequence, entry.packet, stage, static_cast<int>(&a - arenas.data()), a.state});
@@ -831,8 +900,6 @@ public:
         const auto ddx = history.valid ? dx-history.relative[0] : 0.;
         const auto ddy = history.valid ? dy-history.relative[1] : 0.;
         const auto ddz = history.valid ? dz-history.relative[2] : 0.;
-        history.relative = {dx, dy, dz};
-        history.valid = true;
         constexpr auto rad = std::numbers::pi / 180.;
         const auto sn = std::sin(lane.yaw*rad), cs = std::cos(lane.yaw*rad);
         const auto body = (view.yaw-lane.yaw)*rad;
@@ -878,8 +945,9 @@ public:
         const double aim_y = std::clamp(eye, view.feet[1] + .4, view.feet[1] + 1.5);
         const double aim = -std::atan2(aim_y - eye, pose[0] * 4) * (180. / std::numbers::pi) - lane.pitch;
         history.expire(a.now);
-        const int remaining = spec.cps ? spec.cps - static_cast<int>(history.clicks.size()) : 0;
-        for (int i = 0; i <= spec.attacks; ++i) masks.push_back(!spec.cps || i <= remaining);
+        const int cps = a.cps[player];
+        const int remaining = cps ? cps - static_cast<int>(history.clicks.size()) : 0;
+        for (int i = 0; i <= spec.attacks; ++i) masks.push_back(!cps || i <= remaining);
 
         const auto offset = observations.size();
         observations.resize(offset + spec.width(), 0.f);
@@ -906,7 +974,7 @@ public:
         for (const double ms : a.policy->latency_ms[player]) fields(ms >= 0, std::max(0., ms)/1000.);
         const double refill = history.clicks.empty() ? 0.
             : (swordbot::second - (a.now - history.clicks.front())) / double(swordbot::second);
-        fields(spec.cps != 0, remaining, refill, spec.cps, spec.attacks);
+        fields(cps != 0, remaining, refill, cps, spec.attacks);
         const auto equipment = [&](int slot, int weapon) {
             const auto& armor = a.policy->armor[slot];
             add(armor[0] >= 0);
@@ -918,6 +986,17 @@ public:
         equipment(player, c.own_weapon);
         equipment(1 - player, c.remote_weapon);
         history.write_history(row, a.now);
+
+    }
+
+    void consume_observation(Arena& a, int player) {
+        auto& history = a.policy->lane[player];
+        const auto& c = a.combat->side[player];
+        const auto& pos = a.state.local[player].position;
+        const auto& feet = a.tracking[player].receiver.view.feet;
+        auto& old = a.policy->legacy[player];
+        old.relative = {feet[0]-pos[0], feet[1]-pos[1], feet[2]-pos[2]};
+        old.valid = true;
         history.swing_sample = c.swing_total;
         history.damage_sample = c.damage_total;
         history.velocity_sample = c.velocity_total;
@@ -938,21 +1017,27 @@ public:
         const int press = right >= 2, held = right == 1 || right == 2;
         a.policy->legacy[r.player].record(choices, swordbot::yaw_counts[yaw], swordbot::pitch_counts[pitch]);
         lane.store(observations.data() + i * spec.width(), choices, press, held, p - rotation.pitch, a.now);
-        if (spec.cps) for (int j = 0; j < attack; ++j) lane.clicks.push_back(a.now);
+        if (a.cps[r.player]) for (int j = 0; j < attack; ++j) lane.clicks.push_back(a.now);
         accept(a, {y, p, keys, attack, 0, -1, press, held, -1}, delays, log);
     }
 
     void ready(const Frame* frames, const Time* deadlines, const Impulse* impulses, const Time* delays,
-               int server_limit, bool log) {
-        for (auto& a : arenas) {
+               int server_limit, bool log, const std::uint8_t* active) {
+        for (std::size_t index = 0; index < arenas.size(); ++index) {
+            if (active && !active[index]) continue;
+            auto& a = arenas[index];
+            const auto& tape = clocks.empty() ? nullptr : &clocks[index];
+            const auto* arena_frames = tape && !tape->deadlines.empty() ? tape->frames.data() : frames;
+            const auto* arena_deadlines = tape && !tape->deadlines.empty() ? tape->deadlines.data() : deadlines;
             while (a.running() && a.server_at < std::min(server_limit, a.plan.deadlines.count)) {
-                if (!seek_input(a, frames, deadlines, impulses, delays, log)) continue;
+                if (!seek_input(a, arena_frames, arena_deadlines, impulses, delays, log)) continue;
                 const int player = player_at(a);
                 const auto& lane = a.tracking[player];
                 const auto& view = lane.receiver.view;
                 const auto& local = a.state.local[player];
                 requests.push_back({a.now, local, static_cast<int>(&a - arenas.data()), player,
-                                    action_index(a, frames), view, lane.yaw, lane.pitch, lane.has_previous});
+                                    action_index(a, arena_frames), view, lane.yaw, lane.pitch, lane.has_previous});
+                if (active) routes.insert(routes.end(), {static_cast<int>(index), player});
                 if (spec.attacks) {
                     auto& r = requests.back();
                     const auto& c = a.combat->side[player];
@@ -1061,13 +1146,96 @@ std::int64_t swordbot_wave_ready(Wave* wave, const Frame* frames, const Time* de
         wave->legacy.clear();
         wave->critic.clear();
         wave->masks.clear();
-        wave->ready(frames, deadlines, impulses, delays, server_limit, log != 0);
+        wave->ready(frames, deadlines, impulses, delays, server_limit, log != 0, nullptr);
         *features = wave->spatial.empty() ? nullptr : wave->spatial.data();
         *output = wave->requests.data();
         *observation = wave->observations.data();
         *mask = wave->masks.data();
         return static_cast<std::int64_t>(wave->requests.size());
     } catch (...) { return -1; }
+}
+int swordbot_wave_reset_slots(Wave* wave, const int* slots, const State* states, const Plan* plans,
+                              const CombatSeed* seeds, const LinkRandom* links, const PoolSchedule* clocks,
+                              const int* caps, std::size_t count) {
+    if (!wave->requests.empty() || !wave->spec.attacks || wave->link_random.empty()) return 0;
+    for (std::size_t j = 0; j < count; ++j) {
+        const int i = slots[j];
+        const auto& plan = plans[j];
+        if (i < 0 || static_cast<std::size_t>(i) >= wave->arenas.size() || !wave->arenas[i].combat ||
+            !plan.combat || plan.impulses.count || plan.deadlines.count <= 0 ||
+            caps[2*j] <= 0 || caps[2*j+1] <= 0) return 0;
+        const auto& clock = clocks[j];
+        if (clock.server_phase < 0 || clock.server_period <= 0) return 0;
+        for (int p : {0, 1}) {
+            const auto& client = clock.client[p];
+            if (plan.outbound_delays[p].count || plan.inbound_delays[p].count || plan.swing_delays[p].count ||
+                client.phase < 0 || client.period <= client.jitter || client.jitter < 0) return 0;
+        }
+    }
+    try {
+        for (std::size_t j = 0; j < count; ++j)
+            wave->reset(slots[j], states[j], plans[j], seeds[j], links[j], clocks[j], caps + 2*j);
+        return 1;
+    } catch (...) { return -1; }
+}
+
+std::int64_t swordbot_wave_ready_pool(Wave* wave, const std::uint8_t* active, const Request** requests, const int** routes,
+                                     const float** obs, const std::uint8_t** mask) {
+    try {
+        if (!wave->requests.empty() || !wave->spec.attacks) return -2;
+        wave->observations.clear();
+        wave->legacy.clear();
+        wave->critic.clear();
+        wave->masks.clear();
+        wave->routes.clear();
+        wave->ready(nullptr, nullptr, nullptr, nullptr, 2147483647, false, active);
+        *requests = wave->requests.data();
+        *routes = wave->routes.data();
+        *obs = wave->observations.data();
+        *mask = wave->masks.data();
+        return static_cast<std::int64_t>(wave->requests.size());
+    } catch (...) { return -1; }
+}
+
+// Independent categorical V2 heads. The caller owns the per-duel random streams.
+void swordbot_wave_sample(const float* logits, const float* mask, const double* draws, int attacks,
+                          std::size_t count, int* picks, float* log_prob) {
+    const int sizes[]{std::size(swordbot::yaw_counts), std::size(swordbot::pitch_counts),
+                      3, 3, 2, 2, attacks + 1, 2, 4};
+    for (std::size_t row = 0; row < count; ++row) {
+        double joint = 0.;
+        for (int h = 0; h < 9; ++h) {
+            const int n = sizes[h];
+            const auto valid = [&](int j) { return h != 6 || mask[j] != 0.f; };
+            int mode = 0;
+            for (int j = 1; j < n; ++j)
+                if (valid(j) && logits[j] > logits[mode]) mode = j;
+            double mass[std::size(swordbot::yaw_counts)], sum = 0.;
+            for (int j = 0; j < n; ++j) {
+                sum += valid(j) ? std::exp(double(logits[j]) - logits[mode]) : 0.;
+                mass[j] = sum;
+            }
+            int pick = mode;
+            if (draws) {
+                const double sample = *draws++ * sum;
+                pick = 0;
+                while (pick + 1 < n && sample > mass[pick]) ++pick;
+                while (!valid(pick)) --pick;
+            }
+            *picks++ = pick;
+            joint += double(logits[pick]) - logits[mode] - std::log(sum);
+            logits += n;
+        }
+        *log_prob++ = static_cast<float>(joint);
+        mask += attacks + 1;
+    }
+}
+
+void swordbot_wave_status(const Wave* wave, int* ticks, int* outcomes) {
+    for (const auto& a : wave->arenas) {
+        *ticks++ = a.server_at;
+        *outcomes++ = a.combat->outcome;
+    }
 }
 bool valid_command(const Command& cmd) {
     return !(std::abs(cmd.yaw) > 1e6 || std::abs(cmd.pitch) > 90 ||
@@ -1091,13 +1259,14 @@ int swordbot_wave_submit(Wave* wave, const Command* commands, const Time* delays
         return 1;
     } catch (...) { return -1; }
 }
-int swordbot_wave_submit_v2(Wave* wave, const swordbot::Choices* choices, const Command* commands, const std::uint8_t* scripted, const Time* delays,
-                            std::size_t count, int log) {
+static int submit_v2(Wave* wave, const swordbot::Choices* choices, const Command* commands, const std::uint8_t* scripted, const Time* delays,
+                            std::size_t count, int log, bool pooled) {
     const int attacks = wave->spec.attacks;
     if (!attacks || count != wave->requests.size() || !count) return 0;
     const int sizes[]{std::size(swordbot::yaw_counts), std::size(swordbot::pitch_counts),
                       3, 3, 2, 2, attacks + 1, 2, 4};
     for (std::size_t i = 0; i < count; ++i) {
+        if (pooled && scripted[i] == 2) continue;
         if (scripted && scripted[i]) {
             if (!valid_command(commands[i])) return 0;
             continue;
@@ -1106,17 +1275,30 @@ int swordbot_wave_submit_v2(Wave* wave, const swordbot::Choices* choices, const 
             if (choices[i][j] < 0 || choices[i][j] >= sizes[j]) return 0;
         }
         const auto& r = wave->requests[i];
-        const auto& history = wave->arenas[r.arena].policy->lane[r.player];
-        if (wave->spec.cps && choices[i][6] + history.clicks.size() > static_cast<std::size_t>(wave->spec.cps)) return 0;
+        const auto& a = wave->arenas[r.arena];
+        const auto& history = a.policy->lane[r.player];
+        if (a.cps[r.player] && choices[i][6] + history.clicks.size() > static_cast<std::size_t>(a.cps[r.player])) return 0;
     }
     try {
         for (std::size_t i = 0; i < count; ++i) {
+            if (pooled && scripted[i] == 2) continue;
+            const auto& r = wave->requests[i];
+            wave->consume_observation(wave->arenas[r.arena], r.player);
             if (scripted && scripted[i]) wave->accept(wave->arenas[wave->requests[i].arena], commands[i], delays, log != 0);
             else wave->policy_action(i, choices[i], delays, log != 0);
         }
         wave->requests.clear();
         return 1;
     } catch (...) { return -1; }
+}
+
+int swordbot_wave_submit_v2(Wave* wave, const swordbot::Choices* choices, const Command* commands,
+                            const std::uint8_t* scripted, const Time* delays, std::size_t count, int log) {
+    return submit_v2(wave, choices, commands, scripted, delays, count, log, false);
+}
+int swordbot_wave_submit_pool(Wave* wave, const swordbot::Choices* choices, const Command* commands,
+                              const std::uint8_t* dispatch, std::size_t count) {
+    return submit_v2(wave, choices, commands, dispatch, nullptr, count, false, true);
 }
 
 void swordbot_wave_ppo_rows(const Wave* wave, const float** legacy, const float** critic) {

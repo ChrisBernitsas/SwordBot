@@ -1,0 +1,116 @@
+"""Independent arena assignments and a bounded cache for resident league inference."""
+
+from collections import OrderedDict
+from random import Random
+
+import torch
+
+from learning.native_pool import ArenaAssignment
+from learning.nextgen_rollout import Game
+from learning.sustained_v2 import hydrate, training_job
+
+
+def cap_range(arm, fraction):
+    if arm == "fixed":
+        return 30, 30
+    if arm == "random":
+        return 4, 30
+    if arm == "curriculum":
+        # Identical lower bound. Expand to 30 over the first 60% of the tick budget.
+        return 4, 10 + int(20 * min(1., max(0., fraction) / .60))
+    raise ValueError(f"unknown cadence arm {arm}")
+
+
+class ActiveArchive:
+    """Rotate without replacement; in-flight bouts keep their assigned module."""
+
+    def __init__(self, files, spec, seed, size=4, capacity=12):
+        if not 0 < size <= capacity:
+            raise ValueError("archive cache must fit an entire rotation")
+        self.files, self.spec, self.size, self.capacity = files, spec, size, capacity
+        self.rng = Random(seed)
+        self.active = ()
+        self.unseen = []
+        self.cache = OrderedDict()
+        self.loads = 0
+
+    def rotate(self):
+        chosen = []
+        target = min(self.size, len(self.files))
+        while len(chosen) < target:
+            if not self.unseen:
+                self.unseen = sorted(self.files)
+                self.rng.shuffle(self.unseen)
+            # At a cycle boundary, keep duplicates eligible for the next rotation.
+            for i, label in enumerate(self.unseen):
+                if label not in chosen:
+                    chosen.append(self.unseen.pop(i))
+                    break
+            else:
+                self.rng.shuffle(self.unseen)
+                blocked = set(self.unseen)
+                self.unseen.extend(label for label in sorted(self.files) if label not in blocked)
+        self.active = tuple(chosen)
+        return self.active
+
+    def model(self, label):
+        if label in self.cache:
+            self.cache.move_to_end(label)
+        else:
+            # A cached actor carries no per-duel state. Legacy/recurrent snapshots
+            # use the fixed reference path with their own isolated decision state.
+            self.cache[label] = hydrate(self.files[label].read_bytes(), self.spec).requires_grad_(False)
+            self.loads += 1
+            if len(self.cache) > self.capacity:
+                self.cache.popitem(last=False)
+        return self.cache[label]
+
+
+class PoolLeague:
+    def __init__(self, actor, frozen, archive, *, width, seed, stage=3, peer=None, arm="fixed"):
+        self.actor, self.frozen, self.archive = actor, frozen, archive
+        self.width, self.seed, self.stage, self.peer, self.arm = width, seed, stage, peer, arm
+        self.fraction = 0.
+
+    def __call__(self, slot, number):
+        ordinal = number * self.width + slot
+        # This stream never consumes action, packet, curriculum or process RNG.
+        seed = (1 << 61) + Random((self.seed << 64) + ordinal).getrandbits(52)
+        job = training_job(seed, (slot + number) % 2, self.stage, "peer" if self.peer is not None else None,
+                           self.archive.active)
+        if job.rival == "self":
+            rival = self.actor
+        elif job.rival == "peer":
+            rival = self.peer
+        elif job.rival in self.archive.files:
+            rival = self.archive.model(job.rival)
+        else:
+            rival = None
+        # Settle the condition at reset. Use separate streams for both player
+        # roles so capped actions never change scenario or opponent selection.
+        low, high = cap_range(self.arm, self.fraction)
+        caps = [30, 30]
+        caps[job.side] = Random(seed ^ 0x61C94D2C).randint(low, high)
+        if job.rival == "self":
+            caps[1-job.side] = Random(seed ^ 0x857225AB).randint(low, high)
+        return ArenaAssignment(Game(job, self.actor, self.frozen, other=rival, training=True, measure=False),
+                               tuple(caps))
+
+
+def load_actor(path, prototype):
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    actor = hydrate_weights(state, prototype)
+    return state, actor
+
+
+def hydrate_weights(state, prototype):
+    from learning.combat_space import CombatSpec
+    from learning.nextgen_rollout import Actor
+
+    spec = CombatSpec.from_manifest(state["schema"])
+    if prototype is not None and spec != prototype:
+        raise ValueError("checkpoint and learner combat schemas differ")
+    with torch.random.fork_rng(devices=[]):
+        actor = Actor("D", None, spec=spec, allow_multi_tap=True)
+    actor.load_state_dict(state["actor"])
+    return actor.eval()

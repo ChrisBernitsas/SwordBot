@@ -39,3 +39,5 @@ Each width/backend runs in a new process with matched weights, opponent mix and 
   ../SwordBot/recordings/managed-max-fixed \
   --managed-pvp ../SwordBot/recordings/managed-max-fixed
 ```
+
+The [resident fragment collector](NATIVE-FRAGMENT-PPO.md) adds opt-in auto-reset arenas, per-role caps, fixed-length bootstrapped fragments and historical snapshot caching and rotation. The complete-fight path above remains the fallback.

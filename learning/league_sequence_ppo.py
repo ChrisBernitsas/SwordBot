@@ -164,20 +164,58 @@ def rollout_matrices(bouts):
             torch.cat([torch.as_tensor(b.critic_inputs) for b in bouts]))
 
 
+def fragment_credit(rewards, terminal, values, bootstrap, gae_lambda):
+    """Undiscounted GAE per arena. Reset boundaries cut both value and trace."""
+    # Match the complete-fight path's scalar double arithmetic before storing FP32.
+    rewards, values = rewards.double().numpy(), values.double().numpy()
+    live = (~terminal).numpy()
+    following = bootstrap.double().numpy()
+    tail = following * 0.
+    advantage = rewards.copy()
+    for t in range(rewards.shape[1] - 1, -1, -1):
+        tail = rewards[:, t] - values[:, t] + live[:, t] * (following + gae_lambda * tail)
+        advantage[:, t] = tail
+        following = values[:, t]
+    return torch.from_numpy(advantage).float().flatten()
+
+
+def update_fragment(actor, optimizer, critic, critic_optimizer, fragment, seed, *, optimizer_audit=None,
+                    profile=None):
+    if actor.recurrent or actor.conditional:
+        raise ValueError("resident fragments currently use the independent feed-forward V2 actor")
+    return update(actor, optimizer, critic, critic_optimizer, None, None, seed,
+                  fragment=fragment, optimizer_audit=optimizer_audit, profile=profile)
+
+
 def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, verify=True,
-           actor_lambda=GAE, credit_audit=False, agreement_audit=False, optimizer_audit=None):
-    steps = [step for bout in bouts for step in bout.trajectory]
-    visible, extra = rollout_matrices(bouts)
-    sequence = Sequences(visible, [len(b.trajectory) for b in bouts])
-    choices = torch.tensor([d.choices for d in steps])
-    old = torch.tensor([d.log_prob for d in steps])
-    if extra.shape != (len(steps), 3):
+           actor_lambda=GAE, credit_audit=False, agreement_audit=False, optimizer_audit=None,
+           fragment=None, profile=None):
+    from time import perf_counter
+
+    start = perf_counter()
+    if fragment is None:
+        steps = [step for bout in bouts for step in bout.trajectory]
+        visible, extra = rollout_matrices(bouts)
+        sequence = Sequences(visible, [len(b.trajectory) for b in bouts])
+        choices = torch.tensor([d.choices for d in steps])
+        old = torch.tensor([d.log_prob for d in steps])
+        actual = torch.tensor([b.row["reward"] for b in bouts for _ in b.trajectory])
+    else:
+        visible, extra = fragment.features.flatten(0, 1), fragment.critic_inputs.flatten(0, 1)
+        sequence = Sequences(visible, fragment.lengths)
+        choices = fragment.choices.flatten(0, 1)
+        old = fragment.log_probs.flatten()
+    if extra.shape != (len(choices), 3):
         raise ValueError("Missing aligned decision-time critic features")
-    actual = torch.tensor([b.row["reward"] for b in bouts for _ in b.trajectory])
     with torch.no_grad():
         previous = critic(sequence.x, extra)
-        for d, value in zip(steps, previous.tolist(), strict=True):
-            d.value = value
+        if fragment is None:
+            for d, value in zip(steps, previous.tolist(), strict=True):
+                d.value = value
+        else:
+            bootstrap = torch.zeros(len(fragment.bootstrap), dtype=previous.dtype)
+            use_bootstrap = fragment.bootstrap
+            bootstrap[use_bootstrap] = critic(fragment.next_features[use_bootstrap], fragment.next_critic[use_bootstrap])
         old_chosen = selected_log_probs(actor.given(sequence.encoded(actor), choices), choices)
         parity = (old - old_chosen.sum(-1)).abs().max().item()
         if verify and parity > 0.00005:
@@ -190,7 +228,15 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
             # Fixed independent B-73907 prefixes estimate the expectation in the teacher KL.
             teacher_rng = torch.Generator().manual_seed(seed ^ 0xA115F100)
             prefixes = torch.stack([torch.multinomial(h.exp(), 1, generator=teacher_rng).flatten() for h in ref_logs], -1)
-    advantages, target = credit_vectors([b.trajectory for b in bouts], previous, actor_lambda)
+    if fragment is None:
+        advantages, target = credit_vectors([b.trajectory for b in bouts], previous, actor_lambda)
+    else:
+        values = previous.reshape_as(fragment.rewards)
+        critic_adv = fragment_credit(fragment.rewards, fragment.terminal, values, bootstrap, GAE)
+        advantages = critic_adv if actor_lambda == GAE else fragment_credit(
+            fragment.rewards, fragment.terminal, values, bootstrap, actor_lambda)
+        target = critic_adv + previous
+        actual = target
     credit = {}
     if credit_audit:
         credit = dict(variance=advantages.var(unbiased=False).item(),
@@ -202,8 +248,12 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
     generator = torch.Generator().manual_seed(seed)
     sizes = []
     entropy_values = []
+    if profile is not None:
+        profile["ppo_prepare_s"] += perf_counter() - start
+    start = perf_counter()
     for _ in range(EPOCHS):
         for ids in sequence.minibatches(generator, count):
+            minibatch_start = perf_counter()
             states = sequence.batch(actor, ids)
             new_heads = actor.given(states, choices[ids])
             picked = selected_log_probs(new_heads, choices[ids])
@@ -229,6 +279,9 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
                         terms.append((probs * (ref - h.log_softmax(-1))).sum(-1) * (probs.amax(-1) >= .8))
                     loss = loss + .03 * torch.stack(terms).mean()
             value_loss = .5 * F.mse_loss(critic(sequence.x[ids], extra[ids]), target[ids])
+            if profile is not None:
+                profile["ppo_forward_s"] += perf_counter() - minibatch_start
+                minibatch_start = perf_counter()
             optimizer.zero_grad()
             critic_optimizer.zero_grad()
             loss.backward()
@@ -241,13 +294,21 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
                     active = ((ratio < 1 - CLIP) & (adv < 0)) | ((ratio > 1 + CLIP) & (adv > 0))
                     optimizer_audit.append((actor_norm.item(), critic_norm.item(), outside.sum().item(),
                                             active.sum().item(), len(ids)))
+            if profile is not None:
+                profile["ppo_backward_clip_s"] += perf_counter() - minibatch_start
+                minibatch_start = perf_counter()
             optimizer.step()
             critic_optimizer.step()
+            if profile is not None:
+                profile["ppo_adam_s"] += perf_counter() - minibatch_start
             sizes.append(len(ids))
             entropy_values.append(entropy.detach().mean().item())
+    if profile is not None:
+        profile["ppo_minibatches_s"] += perf_counter() - start
     rmse = (previous - actual).square().mean().sqrt().item()
     return dict(parity=parity, batch_min=min(sizes), batch_max=max(sizes),
-                entropy=sum(entropy_values) / len(entropy_values), critic_rmse=rmse, decisions=len(steps), **credit)
+                entropy=sum(entropy_values) / len(entropy_values), decisions=len(choices),
+                **{("critic_target_rmse" if fragment is not None else "critic_rmse"): rmse}, **credit)
 
 
 @torch.no_grad()

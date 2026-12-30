@@ -1,5 +1,6 @@
 """Offline native event waves, combat and V2 batches over reusable contiguous buffers."""
 
+from array import array
 import ctypes as c
 from dataclasses import dataclass
 from enum import IntEnum
@@ -132,6 +133,13 @@ class Damage(c.Structure):
 class RandomState(c.Structure):
     _fields_ = [("state", c.c_uint32 * 624), ("index", Int)]
 
+    @classmethod
+    def from_random(cls, rng):
+        values = rng.getstate()[1]
+        native = array("I", values)
+        return cls.from_buffer_copy(native)
+
+
 
 class PolicySpec(c.Structure):
     _fields_ = [("attacks", Int), ("cps", Int), ("history", Int)]
@@ -146,12 +154,11 @@ class CombatSeed(c.Structure):
             value is not None and (not isfinite(value) or value < 0) for pair in latency_ms for value in pair
         ):
             raise ValueError("latency estimates must be nonnegative milliseconds or unknown")
-        state = Random(seed).getstate()[1]
         slots = ((Int * 4)(*([-1] * 4 if setup.armor is None else
                              [_MATERIALS.index(piece) for piece in setup.armor.slots])) for setup in setups)
         return cls((Damage * 2)(*(Damage.from_setup(setup) for setup in setups)),
                    (Int * 2)(*(_WEAPONS.index(setup.weapon) for setup in setups)), ((Int * 4) * 2)(*slots),
-                   RandomState((c.c_uint32 * 624)(*state[:-1]), state[-1]),
+                   RandomState.from_random(Random(seed)),
                    ((c.c_double * 2) * 2)(*((c.c_double * 2)(*(-1 if x is None else x for x in pair))
                                            for pair in latency_ms)), ((Time * 2) * 2)(*((Time * 2)(*pair) for pair in jitter)))
 
@@ -161,10 +168,8 @@ class LinkRandom(c.Structure):
 
     @classmethod
     def from_streams(cls, streams):
-        def state(rng):
-            values = rng.getstate()[1]
-            return RandomState((c.c_uint32 * 624)(*values[:-1]), values[-1])
-        return cls(((RandomState * 3) * 2)(*((RandomState * 3)(*(state(rng) for rng in lane)) for lane in streams)))
+        return cls(((RandomState * 3) * 2)(*((RandomState * 3)(*(RandomState.from_random(rng) for rng in lane))
+                                           for lane in streams)))
 
 
 class Frame(c.Structure):

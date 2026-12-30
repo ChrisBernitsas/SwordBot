@@ -19,6 +19,19 @@ from physics.native_event_wave import Command, EventWave, Fixture, LEGACY_WIDTH,
 WEAPONS = tuple(Weapon)
 
 
+def training_setups(scheduler):
+    duel = scheduler.duel
+    return tuple(PlayerSetup(a.movement, b.damage, b.weapon, b.yaw, b.pitch,
+                             b.fall_distance, b.velocity, b.armor)
+                 for a, b in zip(duel.clients, duel.server, strict=True))
+
+
+def link_random(scheduler):
+    return LinkRandom.from_streams(tuple(
+        (scheduler._link_rngs[p, True], scheduler._link_rngs[p, False], scheduler._swing_rngs[p])
+        for p in (0, 1)))
+
+
 def fixture(game):
     """Materialize initial settings and clock schedules for a fresh reference Game."""
     scheduler = game.scheduler
@@ -26,9 +39,6 @@ def fixture(game):
     if game.ticks or duel.outcome is not None:
         raise ValueError("native collection requires a fresh game")
     config = duel._config
-    setups = tuple(PlayerSetup(a.movement, b.damage, b.weapon, b.yaw, b.pitch,
-                               b.fall_distance, b.velocity, b.armor)
-                   for a, b in zip(duel.clients, duel.server, strict=True))
     now = scheduler._next_server
     deadlines = []
     for i in range(config.max_ticks):
@@ -37,15 +47,13 @@ def fixture(game):
     frames = tuple(tuple(takewhile(lambda f: f[0] <= deadlines[-1], chain((first,), frames)))
                    for first, frames in zip(scheduler._next_frame, scheduler._client_frames, strict=True))
     links = scheduler._links
-    random = LinkRandom.from_streams(tuple(
-        (scheduler._link_rngs[p, True], scheduler._link_rngs[p, False], scheduler._swing_rngs[p])
-        for p in (0, 1)))
-    return Fixture.fight(setups, frames, tuple(deadlines), seed=game.job.seed, world=duel._world,
+    return Fixture.fight(training_setups(scheduler), frames, tuple(deadlines),
+                         seed=game.job.seed, world=duel._world,
                          targeting=config.targeting_yaw, first_player=scheduler._client_order[0],
                          outbound=tuple(link.outbound_ns for link in links),
                          inbound=tuple(link.inbound_ns for link in links),
                          jitter=tuple((link.outbound_jitter_ns, link.inbound_jitter_ns) for link in links),
-                         link_random=random)
+                         link_random=link_random(scheduler))
 
 
 def visible_state(request, armors):

@@ -171,7 +171,10 @@ class DuelScheduler:
         self._arm_server = [ArmAnimation(), ArmAnimation()] if client_feedback else None
         seed_rng = Random(timing_seed)
         frame_rngs = {p: Random(seed_rng.getrandbits(64)) for p in client_order}
-        self._client_frames = [client_frames(clock, frame_rngs[p]) for p, clock in enumerate(client_clocks)]
+        self._client_clocks = client_clocks
+        self._frame_rngs = tuple(frame_rngs[p] for p in (0, 1))
+        self._client_frames = [client_frames(clock, rng)
+                               for clock, rng in zip(client_clocks, self._frame_rngs, strict=True)]
         self._next_frame = [next(frames) for frames in self._client_frames]
         self._server_rng = Random(seed_rng.getrandbits(64))
         self._link_rngs = {(player, to_server): Random(seed_rng.getrandbits(64))
