@@ -46,6 +46,36 @@ def floor_patch(world: Terrain | FlatGround, client_feet: Vec3, radius: int, *,
     return FloorPatch(radius, (x-bx, z-bz, world.height-y if has_floor else 0., float(has_floor), *cells))
 
 
+VOXEL_SCHEMA = "local-voxels-v1"
+
+
+def voxel_width(radius: int) -> int:
+    if type(radius) is not int or not 0 <= radius <= 8:
+        raise ValueError("voxel radius must be in [0, 8]")
+    return 3 + 10 * (2*radius+1)**2
+
+
+def voxel_patch(world: Terrain | FlatGround, feet: Vec3, radius: int, *,
+                known: Callable[[int, int, int], bool] | None = None) -> tuple[float, ...]:
+    """Subcell XYZ, then (known, solid) pairs in Y/Z/X order, Y offsets -2..2.
+
+    The mapper can supply a client-known mask. A fully loaded static map uses
+    its immutable block volumes. Unknown and known empty voxels differ.
+    """
+    voxel_width(radius)
+    x, y, z = map(floor, feet)
+    values = [feet[0]-x, feet[1]-y, feet[2]-z]
+    for dy in range(-2,3):
+        for dz in range(-radius,radius+1):
+            for dx in range(-radius,radius+1):
+                cell = x+dx,y+dy,z+dz
+                visible = known is None or known(*cell)
+                solid = visible and (cell[1] < world.height if isinstance(world, FlatGround)
+                                     else world.solid_cell(*cell))
+                values.extend((float(visible),float(solid)))
+    return tuple(values)
+
+
 @dataclass(frozen=True)
 class TacticalGoal:
     """Scenario-supplied task context at a decision boundary."""
@@ -63,3 +93,4 @@ class ClientWorldPercepts:
     """
     floor: FloorPatch | None = None
     goal: TacticalGoal | None = None
+    voxels: tuple[float, ...] | None = None

@@ -88,7 +88,7 @@ def historical_batch(model, group):
     return [rival.apply(obs, tuple(pick)) for (rival, obs), pick in zip(group, choices, strict=True)]
 
 
-def historical_choices(model, rivals, rows):
+def historical_choices(model, rivals, rows, *, batch_multinomial=False):
     """Sample existing archived policies with independent per-fight RNG streams."""
     if isinstance(model, LeagueActor):
         uniforms = torch.cat([rival.uniforms() for rival in rivals]) if rivals[0].sampled else None
@@ -108,12 +108,22 @@ def historical_choices(model, rivals, rows):
         heads = model(rows, None)[0].split(model.heads, dim=-1)
         if rivals[0].sampled:
             probabilities = [head.softmax(-1) for head in heads]
-            # Preserve one multinomial draw per original head and per-duel stream.
-            columns = torch.empty((len(rivals),len(heads)), dtype=torch.int64)
-            for i, rival in enumerate(rivals):
-                columns[i] = torch.cat([torch.multinomial(head[i], 1, generator=rival.random)
-                                        for head in probabilities])
-            choices = columns
+            if batch_multinomial:
+                # CPU replacement=False, one draw uses exponential noise followed
+                # by argmax. Keep each generator call the original head width.
+                scores = torch.cat(probabilities,-1)
+                noise = torch.empty_like(scores)
+                for row, rival in zip(noise.unbind(),rivals,strict=True):
+                    for head in row.split(model.heads):
+                        head.exponential_(generator=rival.random)
+                scores.div_(noise)
+                choices = torch.stack([head.argmax(-1) for head in scores.split(model.heads, -1)],-1)
+            else:
+                columns = torch.empty((len(rivals),len(heads)), dtype=torch.int64)
+                for i, rival in enumerate(rivals):
+                    columns[i] = torch.cat([torch.multinomial(head[i], 1, generator=rival.random)
+                                            for head in probabilities])
+                choices = columns
         else:
             choices = torch.stack([head.argmax(-1) for head in heads], dim=-1)
     return choices

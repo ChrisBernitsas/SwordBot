@@ -49,3 +49,12 @@ verified implementation, are in [NATIVE-FRAGMENT-PPO.md](NATIVE-FRAGMENT-PPO.md)
 ### Resident shard and re-entry follow-up
 
 The pinned vector-arena and fixed-fragment sources in the [native collector report](NATIVE-FRAGMENT-PPO.md#architecture) informed persistent slots and bounded active archives. The [four-shard benchmark](NATIVE-TERRAIN-SPECIALISTS.md#end-to-end-native-throughput) measured 48.0k ticks/s through SwordBot's causal simulator and PPO on Apple M4. The upstream step rate remains a separate workload. The same report ties the observation-only re-entry specialists to the preserved live index and records separate sampled, greedy and scripted matchup evidence.
+
+### Resident follow-up
+
+The [resident follow-up](REENTRY-RESIDENT-NEXT.md) measures the upstream style
+of persistent arenas and opponent rotation using SwordBot's complete
+collection-plus-PPO workload. CPU batching leads MPS once transfer and
+sampling are included at the tested widths. The static local voxel channel
+and administrative cutoff have Python reference parity. Axis clipping
+matched the authorized locally installed vanilla 1.8.9 JAR.

@@ -185,7 +185,7 @@ def rollout_matrices(bouts):
             torch.cat([torch.as_tensor(b.critic_inputs) for b in bouts]))
 
 
-def fragment_credit(rewards, terminal, values, bootstrap, gae_lambda):
+def fragment_credit(rewards, terminal, values, bootstrap, gae_lambda, cutoff_values=None):
     """Undiscounted GAE per arena. Reset boundaries cut both value and trace."""
     # Match the complete-fight path's scalar double arithmetic before storing FP32.
     rewards, values = rewards.double().numpy(), values.double().numpy()
@@ -193,8 +193,10 @@ def fragment_credit(rewards, terminal, values, bootstrap, gae_lambda):
     following = bootstrap.double().numpy()
     tail = following * 0.
     advantage = rewards.copy()
+    if cutoff_values is not None:
+        advantage += cutoff_values.double().numpy()
     for t in range(rewards.shape[1] - 1, -1, -1):
-        tail = rewards[:, t] - values[:, t] + live[:, t] * (following + gae_lambda * tail)
+        tail = advantage[:, t] - values[:, t] + live[:, t] * (following + gae_lambda * tail)
         advantage[:, t] = tail
         following = values[:, t]
     return torch.from_numpy(advantage).float().flatten()
@@ -247,6 +249,11 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
             bootstrap = torch.zeros(len(fragment.bootstrap), dtype=previous.dtype)
             use_bootstrap = fragment.bootstrap
             bootstrap[use_bootstrap] = critic(fragment.next_features[use_bootstrap], fragment.next_critic[use_bootstrap])
+            cutoff_values = None
+            if fragment.truncations:
+                arenas, times, visible_cut, extra_cut = zip(*fragment.truncations, strict=True)
+                cutoff_values = torch.zeros_like(fragment.rewards)
+                cutoff_values[list(arenas), list(times)] = critic(torch.stack(visible_cut), torch.stack(extra_cut))
         old_chosen = selected_log_probs(actor.given(sequence.encoded(actor), choices), choices)
         parity = (old - old_chosen.sum(-1)).abs().max().item()
         if verify and parity > 0.00005:
@@ -263,9 +270,9 @@ def update(actor, optimizer, critic, critic_optimizer, bouts, teacher, seed, *, 
         advantages, target = credit_vectors([b.trajectory for b in bouts], previous, actor_lambda, boundaries=boundaries)
     else:
         values = previous.reshape_as(fragment.rewards)
-        critic_adv = fragment_credit(fragment.rewards, fragment.terminal, values, bootstrap, GAE)
+        critic_adv = fragment_credit(fragment.rewards, fragment.terminal, values, bootstrap, GAE, cutoff_values)
         advantages = critic_adv if actor_lambda == GAE else fragment_credit(
-            fragment.rewards, fragment.terminal, values, bootstrap, actor_lambda)
+            fragment.rewards, fragment.terminal, values, bootstrap, actor_lambda, cutoff_values)
         target = critic_adv + previous
         actual = target
     credit = {}

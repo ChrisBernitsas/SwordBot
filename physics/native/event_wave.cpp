@@ -1064,8 +1064,37 @@ public:
         accept(a, {y, p, keys, attack, 0, -1, press, held, -1}, delays, log);
     }
 
+    void decision(Arena& a, int player, std::size_t index, int action, bool pooled) {
+        const auto& lane = a.tracking[player];
+        const auto& view = lane.receiver.view;
+        const auto& local = a.state.local[player];
+        requests.push_back({a.now, local, static_cast<int>(&a - arenas.data()), player,
+                            action, view, lane.yaw, lane.pitch, lane.has_previous});
+        if (pooled) routes.insert(routes.end(), {static_cast<int>(index), player});
+        if (spec.attacks) {
+            auto& r = requests.back();
+            const auto& c = a.combat->side[player];
+            r.health = c.health;
+            r.head = lane.yaw;
+            r.own_weapon = c.own_weapon;
+            r.remote_weapon = c.remote_weapon;
+            r.own_hurt = c.own_hurt;
+            r.remote_hurt = c.remote_hurt;
+            r.blocking = c.blocking;
+            r.remote_blocking = c.remote_blocking;
+            r.miss = c.miss;
+            r.right_delay = c.right_delay;
+            r.sent_sprint = c.sent_sprint;
+            r.sent_sneak = c.sent_sneak;
+            r.replaced = c.replaced;
+            observe(a, player);
+            observe_legacy(a, player);
+        }
+        else if (spatial.capacity()) spatial.push_back(a.plan.tracker ? spatial_row(lane, local) : Spatial{});
+    }
+
     void ready(const Frame* frames, const Time* deadlines, const Impulse* impulses, const Time* delays,
-               int server_limit, bool log, const std::uint8_t* active) {
+               int server_limit, bool log, const std::uint8_t* active, const int* seats = nullptr) {
         for (std::size_t index = 0; index < arenas.size(); ++index) {
             if (active && !active[index]) continue;
             auto& a = arenas[index];
@@ -1075,34 +1104,11 @@ public:
             while (a.running() && a.server_at < std::min(server_limit, a.plan.deadlines.count)) {
                 if (!seek_input(a, arena_frames, arena_deadlines, impulses, delays, log)) continue;
                 const int player = player_at(a);
-                const auto& lane = a.tracking[player];
-                const auto& view = lane.receiver.view;
-                const auto& local = a.state.local[player];
-                requests.push_back({a.now, local, static_cast<int>(&a - arenas.data()), player,
-                                    action_index(a, arena_frames), view, lane.yaw, lane.pitch, lane.has_previous});
-                if (active) routes.insert(routes.end(), {static_cast<int>(index), player});
-                if (spec.attacks) {
-                    auto& r = requests.back();
-                    const auto& c = a.combat->side[player];
-                    r.health = c.health;
-                    r.head = lane.yaw;
-                    r.own_weapon = c.own_weapon;
-                    r.remote_weapon = c.remote_weapon;
-                    r.own_hurt = c.own_hurt;
-                    r.remote_hurt = c.remote_hurt;
-                    r.blocking = c.blocking;
-                    r.remote_blocking = c.remote_blocking;
-                    r.miss = c.miss;
-                    r.right_delay = c.right_delay;
-                    r.sent_sprint = c.sent_sprint;
-                    r.sent_sneak = c.sent_sneak;
-                    r.replaced = c.replaced;
-                    observe(a, player);
-                    observe_legacy(a, player);
-                }
-                else if (spatial.capacity()) spatial.push_back(a.plan.tracker ? spatial_row(lane, local) : Spatial{});
+                decision(a, player, index, action_index(a, arena_frames), active != nullptr);
                 break;
             }
+            if (seats && a.combat->outcome == -3)
+                decision(a, seats[index], index, -1, true);
         }
     }
 
@@ -1110,7 +1116,7 @@ public:
 }
 
 extern "C" {
-int swordbot_wave_abi() { return 6; }
+int swordbot_wave_abi() { return 7; }
 
 // Isolated recorded-boundary probes. These call the same kernels as the
 // free-running wave and never feed observations into it.
@@ -1225,7 +1231,7 @@ int swordbot_wave_reset_slots(Wave* wave, const int* slots, const State* states,
     } catch (...) { return -1; }
 }
 
-std::int64_t swordbot_wave_ready_pool(Wave* wave, const std::uint8_t* active, const Request** requests, const int** routes,
+std::int64_t swordbot_wave_ready_pool(Wave* wave, const std::uint8_t* active, const int* seats, const Request** requests, const int** routes,
                                      const float** obs, const std::uint8_t** mask) {
     try {
         if (!wave->requests.empty() || !wave->spec.attacks) return -2;
@@ -1234,7 +1240,7 @@ std::int64_t swordbot_wave_ready_pool(Wave* wave, const std::uint8_t* active, co
         wave->critic.clear();
         wave->masks.clear();
         wave->routes.clear();
-        wave->ready(nullptr, nullptr, nullptr, nullptr, 2147483647, false, active);
+        wave->ready(nullptr, nullptr, nullptr, nullptr, 2147483647, false, active, seats);
         *requests = wave->requests.data();
         *routes = wave->routes.data();
         *obs = wave->observations.data();
@@ -1313,6 +1319,7 @@ static int submit_v2(Wave* wave, const swordbot::Choices* choices, const Command
                       3, 3, 2, 2, attacks + 1, 2, 4};
     for (std::size_t i = 0; i < count; ++i) {
         if (pooled && scripted[i] == 2) continue;
+        if (pooled && wave->requests[i].action_index == -1) return 0;
         if (pooled && scripted[i] == 3) {
             constexpr int legacy_sizes[]{9, 7, 3, 3, 2, 2, 2, 2, 4};
             for (int j = 0; j < 9; ++j)
@@ -1380,6 +1387,25 @@ int swordbot_wave_floor_patch(const Wave* wave, int radius, float* output, std::
         }
         row[2] = found ? world.height-p[1] : 0.;
         row[3] = found;
+    }
+    return 1;
+}
+
+int swordbot_wave_voxels(const Wave* wave, int radius, float* output, std::size_t count) {
+    if (radius < 0 || radius > 8 || count != wave->requests.size()) return 0;
+    for (const auto& r : wave->requests) {
+        const auto& world = wave->arenas[r.arena].terrain;
+        const auto& p = r.local.position;
+        const double x = std::floor(p[0]), y = std::floor(p[1]), z = std::floor(p[2]);
+        *output++ = p[0]-x;
+        *output++ = p[1]-y;
+        *output++ = p[2]-z;
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dz = -radius; dz <= radius; ++dz)
+                for (int dx = -radius; dx <= radius; ++dx) {
+                    *output++ = 1.f;
+                    *output++ = world.solid({x+dx, y+dy, z+dz});
+                }
     }
     return 1;
 }

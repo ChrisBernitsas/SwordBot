@@ -76,11 +76,12 @@ class Critic(PrivilegedCritic):
 
 
 class DecisionClient:
-    def __init__(self, actor, seed):
+    def __init__(self, actor, seed, world=None):
         self.actor = actor
         self.legacy = History()
         self.modern = CombatInput(actor.spec) if actor.arm in ("C", "D") else None
         self.rng = Random(seed)
+        self.world = world
 
     def encode(self, observation, feedback):
         legacy = self.legacy.encode(observation)
@@ -88,7 +89,13 @@ class DecisionClient:
             return legacy
         frame = self.modern.observe(observation, feedback)
         # D's actor never reads legacy features. The common critic still uses that lane.
-        return (*legacy, *frame.values, *frame.attack_mask)
+        values = (*legacy, *frame.values, *frame.attack_mask)
+        if hasattr(self.actor, "terrain_radius"):
+            from physics.terrain_observation import voxel_patch
+
+            return (*values, *voxel_patch(self.world, observation.own.movement.position,
+                                          self.actor.terrain_radius))
+        return values
 
     def action(self, observation, choices):
         if self.modern is None:
@@ -108,6 +115,9 @@ def opponent_for(name, seed, frozen, sampled):
     if name == "HumanReentryLive":
         from learning.human_reentry import HumanReentryLive
         return HumanReentryLive(seed).act
+    from learning.reentry_cycle import CYCLE_PRESETS, ReentryCycle
+    if name in CYCLE_PRESETS:
+        return ReentryCycle(seed, CYCLE_PRESETS[name]).act
     if name in PARAMETER_PRESETS:
         return ReentrySpecialist(seed, PARAMETER_PRESETS[name]).act
     if name == "P4":
@@ -129,7 +139,7 @@ class Bout:
 
 
 class Game:
-    def __init__(self, job, learner, frozen, *, other=None, sampled=True, training=False, measure=True, swap_roles=False, terrain=None, terrain_spawns=None):
+    def __init__(self, job, learner, frozen, *, other=None, sampled=True, training=False, measure=True, swap_roles=False, terrain=None, terrain_spawns=None, administrative_limit=False):
         if job.stratum == "one-hit":
             half = (1.18, 1.45)
             settings = dict(loadouts=(LoadoutOptions(), LoadoutOptions((Armor(),), (2.4, 4.))),
@@ -143,14 +153,15 @@ class Game:
             settings = dict(loadouts=job.loadouts(), role_rtt_ranges=job.rtt)
         self.scheduler, seeds, rtt = scenario(job.seed, bool(job.side) ^ swap_roles, 0, TargetingYaw.BODY,
             half_separation=half, yaw_offset=job.yaw, max_ticks=job.tick_limit or 300,
-            client_feedback=True, terrain=terrain, terrain_spawns=terrain_spawns, **settings)
+            client_feedback=True, terrain=terrain, terrain_spawns=terrain_spawns,
+            administrative_limit=administrative_limit, **settings)
         self.rtt = rtt[::-1] if swap_roles else rtt
         self.armor = job.armor[::-1] if swap_roles else job.armor
         own_seed, other_seed = seeds[::-1] if swap_roles else seeds
         self.job, self.player, self.sampled, self.training, self.measure = job, job.side, sampled, training, measure
-        self.players = {job.side: DecisionClient(learner, own_seed)}
+        self.players = {job.side: DecisionClient(learner, own_seed, self.scheduler.duel._world)}
         if other:
-            self.players[1-job.side] = DecisionClient(other, other_seed)
+            self.players[1-job.side] = DecisionClient(other, other_seed, self.scheduler.duel._world)
         self.rival = None if other else opponent_for(job.rival, other_seed, frozen, sampled)
         self.historical = None if other or job.rival not in frozen else self.rival.__self__
         self.trajectory, self.extras = [], []
@@ -193,7 +204,7 @@ class Game:
                 profile["historical_inference_s"] += perf_counter() - begin
             else:
                 self.pending_action = self.rival(obs)
-        if self.training and self.trajectory:
+        if self.training and self.trajectory and self.outcome.reason is not EndReason.TRUNCATED:
             self.trajectory[-1].reward = 1. if self.outcome.winner == self.player else -1.
         return None
 
@@ -280,7 +291,7 @@ class Game:
         return Bout(dict(seed=self.job.seed, rival=self.job.rival, side=self.player, band=self.job.band,
                          armor=self.armor, kit=self.kit, rtt=self.rtt, ticks=self.ticks, win=win,
                          timeouts=self.outcome.reason is EndReason.TIMEOUT,
-                         reward=1. if win else -1.,
+                         reward=0. if self.outcome.reason is EndReason.TRUNCATED else 1. if win else -1.,
                          starting_health=self.starting_health,
                          ending_health=tuple(self.scheduler.duel.server[i].damage.health
                                              for i in (self.player, 1-self.player)), stats=dict(self.stats)),

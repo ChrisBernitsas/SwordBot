@@ -1,13 +1,14 @@
 """Independent arena assignments and a bounded cache for resident league inference."""
 
 from collections import OrderedDict
+from dataclasses import replace
 from random import Random
 
 import torch
 
 from learning.native_pool import ArenaAssignment
 from learning.nextgen_rollout import Game
-from learning.sustained_v2 import hydrate, training_job
+from learning.sustained_v2 import hydrate, scenario_job, training_job
 
 
 def cap_range(arm, fraction):
@@ -66,22 +67,49 @@ class ActiveArchive:
         return self.cache[label]
 
 
+def mixed_league_job(seed, seat, active):
+    rng = Random(seed ^ 0xC21626)
+    group = rng.choices(("current","archive","specialist","script","rehearsal"),(55,20,5,10,10))[0]
+    if group == "current":
+        rival = rng.choice(("self","peer"))
+    elif group == "archive":
+        rival = rng.choice(active) if active and rng.random() < .75 else rng.choice(
+            ("B-73907","FrozenV3","FrozenV4","FrozenApproach"))
+    elif group == "specialist":
+        rival = rng.choice(("ReentryCycle","ReentryCycleEarly","ReentryPressure","ReentrySelective"))
+    elif group == "rehearsal":
+        rival = rng.choice(("Max","Fixed","peer"))
+    else:
+        rival = rng.choice(("Easy","Medium","Hard","Max","Fixed","P4","FourRule","HumanReentryLive"))
+    job = scenario_job(seed,seat,rival,rng=Random(seed))
+    return replace(job, stratum=group, band="close" if group=="rehearsal" else job.band)
+
+
+def weighted_cap(rng):
+    group = rng.choices((30, 12, 4), (50, 30, 20))[0]
+    return 30 if group == 30 else rng.randint(group, 29 if group == 12 else 11)
+
+
 class PoolLeague:
-    def __init__(self, actor, frozen, archive, *, width, seed, stage=3, peer=None, arm="fixed", world_for=None, shard=0, shards=1):
+    def __init__(self, actor, frozen, archive, *, width, seed, stage=3, peer=None, arm="fixed", world_for=None, shard=0, shards=1, mixed=False):
         self.actor, self.frozen, self.archive = actor, frozen, archive
         self.width, self.seed, self.stage, self.peer, self.arm = width, seed, stage, peer, arm
         if not 0 <= shard < shards:
             raise ValueError("invalid arena shard index")
         self.world_for, self.shard, self.shards = world_for, shard, shards
         self.fraction = 0.
+        self.mixed = mixed
 
     def __call__(self, slot, number):
         seat_slot = slot * self.shards + self.shard
         ordinal = number * self.width * self.shards + seat_slot
         # This stream never consumes action, packet, curriculum or process RNG.
         seed = (1 << 61) + Random((self.seed << 64) + ordinal).getrandbits(52)
-        job = training_job(seed, (seat_slot + number) % 2, self.stage, "peer" if self.peer is not None else None,
-                           self.archive.active)
+        seat = (seat_slot + number) % 2
+        if self.mixed:
+            job = mixed_league_job(seed,seat,self.archive.active)
+        else:
+            job = training_job(seed,seat,self.stage,"peer" if self.peer is not None else None,self.archive.active)
         if job.rival == "self":
             rival = self.actor
         elif job.rival == "peer":
@@ -95,14 +123,20 @@ class PoolLeague:
         low, high = cap_range(self.arm, self.fraction)
         caps = [30, 30]
         caps[job.side] = Random(seed ^ 0x61C94D2C).randint(low, high)
-        if job.rival == "self":
+        if self.mixed:
+            caps = [weighted_cap(Random(seed ^ salt)) for salt in (0x61C94D2C,0x857225AB)]
+        elif job.rival == "self":
             caps[1-job.side] = Random(seed ^ 0x857225AB).randint(low, high)
         settings = {}
         if self.world_for is not None:
             terrain, spawns = self.world_for(job)
             settings = dict(terrain=terrain, terrain_spawns=spawns)
-        return ArenaAssignment(Game(job, self.actor, self.frozen, other=rival, training=True, measure=False,
-                                    **settings), tuple(caps))
+        game = Game(job,self.actor,self.frozen,other=rival,training=True,measure=False,**settings)
+        if settings and game.rival is not None and game.historical is None:
+            from learning.terrain_arena import guard_edges
+
+            game.rival = guard_edges(terrain,game.rival)
+        return ArenaAssignment(game,tuple(caps))
 
 
 def load_actor(path, prototype):

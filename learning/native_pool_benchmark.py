@@ -4,7 +4,7 @@ import argparse
 from collections import defaultdict
 import json
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, process_time
 
 import torch
 
@@ -37,8 +37,9 @@ def run(args):
     opponents = ActiveArchive(resume.archive, spec, 40819)
     selected = opponents.rotate()
     schedule = PoolLeague(learner.actor, frozen, opponents, width=args.width, seed=409141, peer=opponent,
-                          world_for=bridge_world if args.world == "bridge" else None)
-    pool = (FragmentCollector(args.library, learner.actor, args.width, schedule, profile=profile, fast_sample=not args.torch_sampling, native_history=not args.python_history)
+                          world_for=bridge_world if args.world == "bridge" else None, mixed=args.league_mix)
+    pool = (FragmentCollector(args.library, learner.actor, args.width, schedule, profile=profile, fast_sample=not args.torch_sampling, native_history=not args.python_history,
+                              batch_multinomial=not args.scalar_multinomial)
             if args.backend == "pool" else None)
     sharded = None
     if args.backend == "shards":
@@ -46,7 +47,9 @@ def run(args):
 
         started = perf_counter()
         sharded = ShardedCollector(args.source,args.library,learner.actor,args.width,args.length,args.workers,
-                                   native_history=not args.python_history)
+                                   native_history=not args.python_history, worker_threads=args.worker_threads,
+                                   direct=not args.copy_output, batch_multinomial=not args.scalar_multinomial,
+                                   mixed=args.league_mix)
         profile["initialization_s"] = perf_counter()-started
     first_setup = profile.get("initialization_s", 0.)
     profile.clear()
@@ -72,6 +75,7 @@ def run(args):
                 ticks, completed = sum(b.row["ticks"] for b in data), [b.row for b in data]
             collection = perf_counter() - begin
             begin = perf_counter()
+            cpu = process_time()
             audit = []
             if pool or sharded:
                 fit = update_fragment(learner.actor, learner.opt, learner.critic, learner.critic_opt, data,
@@ -82,6 +86,7 @@ def run(args):
                              [b for b in data if b.trajectory], None, seed=initial["seed"] + step,
                              optimizer_audit=audit, profile=profile)
             ppo = perf_counter() - begin
+            profile["learner_cpu_s"] = process_time() - cpu
             print(json.dumps(dict(backend=args.backend, repeat=step, width=args.width, threads=args.threads,
                                   world=args.world, workers=args.workers if sharded else 1,
                                   ticks=ticks, completed=len(completed), collection_s=collection, ppo_s=ppo,
@@ -118,9 +123,11 @@ def check_shards(args, resume, learner, peer, frozen):
     archive.rotate()
     schedule = PoolLeague(learner.actor, frozen, archive, width=args.width, seed=409141, peer=peer)
     with FragmentCollector(args.library, learner.actor, args.width, schedule,
-                           native_history=not args.python_history) as single, ShardedCollector(
+                           native_history=not args.python_history,
+                           batch_multinomial=not args.scalar_multinomial) as single, ShardedCollector(
         args.source,args.library,other.actor,args.width,args.length,args.workers,
-        native_history=not args.python_history) as parallel:
+        native_history=not args.python_history, worker_threads=args.worker_threads,
+        direct=not args.copy_output, batch_multinomial=not args.scalar_multinomial) as parallel:
         for iteration in range(args.repeats):
             rotate = bool(iteration and iteration%2==0)
             if rotate:
@@ -192,9 +199,13 @@ def main():
     p.add_argument("--python-history", action="store_true")
     p.add_argument("--separate-entropy", action="store_true")
     p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--worker-threads", type=int, default=1)
+    p.add_argument("--copy-output", action="store_true")
+    p.add_argument("--scalar-multinomial", action="store_true")
+    p.add_argument("--league-mix", action="store_true")
     p.add_argument("--world", choices=("flat","bridge"), default="flat")
     args = p.parse_args()
-    if min(args.width, args.length, args.fights, args.repeats, args.threads) < 1:
+    if min(args.width, args.length, args.fights, args.repeats, args.threads, args.worker_threads) < 1:
         p.error("expected positive benchmark bounds")
     if args.world != "flat" and args.backend != "pool":
         p.error("terrain benchmarking requires the single-process resident pool")

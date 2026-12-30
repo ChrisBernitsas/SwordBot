@@ -4,14 +4,19 @@ from argparse import ArgumentParser
 from dataclasses import asdict
 import json
 
-from physics.terrain import Platform, Terrain, bridge_arena
+from physics.terrain import BlockVolume, Platform, Terrain, bridge_arena
 
 X, Z = -443, -620
 
 
-def arena():
+def arena(layout="bridge"):
     source = bridge_arena()
-    return Terrain(height=source.height, void_y=source.void_y, platforms=tuple(
+    extra = {
+        "bridge": (),
+        "ledge": (BlockVolume((X-2,4,Z+9),(X+2,5,Z+13)),),
+        "wall": (BlockVolume((X,4,Z+9),(X+1,7,Z+10)),),
+    }[layout]
+    return Terrain(height=source.height, void_y=source.void_y, blocks=extra, platforms=tuple(
         Platform(p.x_min+X, p.z_min+Z, p.x_max+X, p.z_max+Z) for p in source.platforms
     ))
 
@@ -22,6 +27,11 @@ def setup_commands(world):
     low_z, high_z = min(p.z_min for p in world.platforms), max(p.z_max for p in world.platforms)
     yield "gamerule naturalRegeneration false"
     yield f"fill {low_x-12} 0 {low_z-12} {high_x+11} {world.height} {high_z+11} air"
+    yield f"fill {low_x} {world.height} {low_z} {high_x-1} {max([7,*[b.maximum[1] for b in world.blocks]])-1} {high_z-1} air"
+    for b in world.blocks:
+        x,y,z = b.minimum
+        a,h,c = b.maximum
+        yield f"fill {x} {y} {z} {a-1} {h-1} {c-1} stone"
     for p in world.platforms:
         y = world.height-1
         yield f"fill {p.x_min} {y} {p.z_min} {p.x_max-1} {y} {p.z_max-1} stone"
@@ -30,8 +40,9 @@ def setup_commands(world):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("format", choices=("commands", "layout"))
+    parser.add_argument("--layout",choices=("bridge","ledge","wall"),default="bridge")
     args = parser.parse_args()
-    world = arena()
+    world = arena(args.layout)
     if args.format == "commands":
         print("\n".join(setup_commands(world)))
     else:

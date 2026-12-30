@@ -14,14 +14,14 @@ from physics.duel import TargetingYaw
 from physics.equipment import ArmorMaterial
 from physics.movement import ClientMovement, FlatGround, MovementInput
 from physics.terrain import Terrain
-from physics.terrain_observation import patch_width
+from physics.terrain_observation import patch_width, voxel_width
 
 Vec = c.c_double * 3
 Spatial = c.c_double * 16
 Time = c.c_int64
 Int = c.c_int32
 _SIZE = 2
-_WAVE_ABI = 6
+_WAVE_ABI = 7
 LEGACY_WIDTH = 99
 _WEAPONS = tuple(Weapon)
 _MATERIALS = (None, *ArmorMaterial)
@@ -452,6 +452,8 @@ class EventWave:
         lib.swordbot_wave_ppo_rows.restype = None
         lib.swordbot_wave_floor_patch.argtypes = [c.c_void_p, Int, c.POINTER(c.c_float), c.c_size_t]
         lib.swordbot_wave_floor_patch.restype = Int
+        lib.swordbot_wave_voxels.argtypes = lib.swordbot_wave_floor_patch.argtypes
+        lib.swordbot_wave_voxels.restype = Int
         lib.swordbot_wave_end_reasons.argtypes = [c.c_void_p, c.POINTER(Int)]
         lib.swordbot_wave_end_reasons.restype = None
         lib.swordbot_wave_ticks.argtypes = [c.c_void_p, c.POINTER(Int)]
@@ -596,6 +598,16 @@ class EventWave:
         if not result:
             raise ValueError("submit exactly one valid action for each pending request")
         self._request_count = 0
+
+    def voxels(self, radius):
+        """Versioned XYZ local patch for the fully loaded static-map profile."""
+        import numpy as np
+
+        rows = np.empty((self._request_count, voxel_width(radius)), dtype=np.float32)
+        if not self.lib.swordbot_wave_voxels(self.handle, radius,
+                rows.ctypes.data_as(c.POINTER(c.c_float)), len(rows)):
+            raise RuntimeError("could not encode terrain voxels")
+        return rows
 
     def floor_patches(self, radius):
         """Owned contiguous float32 terrain rows at the pending decision boundaries."""

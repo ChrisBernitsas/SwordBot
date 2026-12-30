@@ -52,6 +52,8 @@ Step by step, wants to understand why before building, short plain answers, uses
 | Stage 1 terrain | [Static platforms, bridges and void combat](TERRAIN-STAGE1.md) have Python and native parity coverage. Local edge trials are prepared. Administrative truncation and partial feed-forward PPO credit are opt-in for future collectors. |
 | Native combat and V2 batches | The opt-in [resident combat wave](NATIVE-RESIDENT-COMBAT.md) adds damage, knockback, client feedback and the full V2 decision tensor with rolling click masks. It matches Python in seeded duels and archived recorded-boundary probes. See the [optional native PPO collector](NATIVE-PPO-COLLECTION.md) for trajectory and optimizer parity, the managed-round PvP explanation and the deferred width benchmark. Python remains the default. |
 
+The [resident league follow-up](REENTRY-RESIDENT-NEXT.md) records the 2,728-bout re-entry search, native performance, cutoff and voxel parity, and the next flat-ground launch plan. The player-driven terrain gate remains pending.
+
 The [specialist, terrain and throughput results](NATIVE-TERRAIN-SPECIALISTS.md) validate optional resident static terrain and parallel rollout shards. The new re-entry presets remain offline benchmark opponents outside the current league defaults.
 
 Use the private [ChrisBernitsas/SwordBot](https://github.com/ChrisBernitsas/SwordBot) repository as `origin`. Preserve its independent history and check the branch and worktree before editing. Use focused phase or feature branches and pull requests for changes that need review, as in Bedwars Bot. Keep `main` as the validated baseline.

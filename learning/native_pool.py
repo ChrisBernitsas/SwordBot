@@ -2,7 +2,7 @@
 
 import ctypes as c
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import perf_counter
 
 import numpy as np
@@ -17,6 +17,7 @@ from physics.native_event_wave import (CombatSeed, Command, EventWave, Int, LEGA
                                        Deadline, PolicySpec, RandomState, Request, Span, State, Tile, Time, initial_state)
 from physics.movement import FlatGround
 from physics.terrain import Terrain
+from physics.terrain_observation import voxel_width
 from physics.timing import ClientFrameClock
 
 BYTE = c.c_uint8
@@ -51,9 +52,9 @@ class PoolInputs:
             config, world = duel._config, duel._world
             if (game.ticks or duel.outcome is not None or duel._config.targeting_yaw != TargetingYaw.BODY
                     or type(world) not in (FlatGround, Terrain) or config.max_ticks is None
-                    or config.administrative_limit or server.intervals_ns or server.jitter_ns
+                    or server.intervals_ns or server.jitter_ns
                     or scheduler._delay_ns is not None):
-                raise ValueError("pool requires fresh static-world body-yaw duels with fixed scored deadlines")
+                raise ValueError("pool requires fresh static-world body-yaw duels with fixed server clocks and finite deadlines")
             clock = self.clocks[i]
             clock.server_phase, clock.server_period = server.phase_ns, server.period_ns
             for p, client in enumerate(scheduler._client_clocks):
@@ -72,7 +73,7 @@ class PoolInputs:
             plan = self.plans[i]
             plan.deadlines = Span(0, duel._config.max_ticks)
             plan.floor, plan.slipperiness = world.height, world.slipperiness
-            plan.end = Deadline.LEGACY_TIMEOUT
+            plan.end = Deadline.TRUNCATE if config.administrative_limit else Deadline.LEGACY_TIMEOUT
             if isinstance(world, Terrain):
                 plan.terrain, plan.void_y = True, world.void_y
                 plan.platforms = Span(len(tiles), len(world.solids))
@@ -95,7 +96,7 @@ class NativeArenaPool(EventWave):
             self.lib.swordbot_wave_reset_slots.argtypes = [c.c_void_p, c.POINTER(Int), c.POINTER(State),
                 c.POINTER(Plan), c.POINTER(CombatSeed), c.POINTER(LinkRandom), c.POINTER(PoolSchedule),
                 c.POINTER(Int), c.c_size_t, c.POINTER(Tile), c.c_size_t]
-            self.lib.swordbot_wave_ready_pool.argtypes = [c.c_void_p, c.POINTER(BYTE), c.POINTER(c.POINTER(Request)), c.POINTER(c.POINTER(Int)),
+            self.lib.swordbot_wave_ready_pool.argtypes = [c.c_void_p, c.POINTER(BYTE), c.POINTER(Int), c.POINTER(c.POINTER(Request)), c.POINTER(c.POINTER(Int)),
                 c.POINTER(c.POINTER(FLOAT)), c.POINTER(c.POINTER(BYTE))]
             self.lib.swordbot_wave_ready_pool.restype = c.c_int64
             self.lib.swordbot_wave_submit_pool.argtypes = [c.c_void_p, c.POINTER(Int),
@@ -135,8 +136,8 @@ class NativeArenaPool(EventWave):
         if not result:
             raise ValueError("invalid pool reset or pending inputs")
 
-    def frontier(self, active):
-        count = self.lib.swordbot_wave_ready_pool(self.handle, active, c.byref(self._requests), c.byref(self._routes), c.byref(self._visible), c.byref(self._mask))
+    def frontier(self, active, seats):
+        count = self.lib.swordbot_wave_ready_pool(self.handle, active, seats.ctypes.data_as(c.POINTER(Int)), c.byref(self._requests), c.byref(self._routes), c.byref(self._visible), c.byref(self._mask))
         self._check_count(count)
         self._request_count = self._policy_count = count
         if not count:
@@ -210,6 +211,7 @@ class Fragment:
     bootstrap: torch.Tensor
     ticks: int
     completed: list[dict]
+    truncations: list[tuple[int, int, torch.Tensor, torch.Tensor]] = field(default_factory=list)
 
     @property
     def lengths(self):
@@ -238,12 +240,14 @@ def infer(actor, values, draws, device, log_rows):
 class FragmentCollector:
     """Keep clocks, feedback history, RNG and packet state across learner updates."""
 
-    def __init__(self, library, actor, width, make_assignment, *, sampled=True, fast_sample=True, native_history=True, profile=None):
+    def __init__(self, library, actor, width, make_assignment, *, sampled=True, fast_sample=True, native_history=True, profile=None, batch_multinomial=True):
         if width < 1 or actor.arm != "D":
             raise ValueError("the fragment collector expects a positive width and an independent V2 actor")
         self.library, self.actor, self.spec = library, actor, actor.spec
         self.make_assignment = make_assignment
         self.sampled, self.fast_sample, self.native_history = sampled, fast_sample, native_history
+        self.batch_multinomial = batch_multinomial
+        self.terrain_radius = getattr(actor, "terrain_radius", None)
         self.profile = defaultdict(float) if profile is None else profile
         self.games = [None] * width
         self.draws = [[None, None] for _ in range(width)]
@@ -263,6 +267,9 @@ class FragmentCollector:
             g = assignment.game
             if any(not isinstance(cap, int) or not 1 <= cap <= 30 for cap in assignment.caps):
                 raise ValueError("resident experiments use rolling limits in [1, 30]")
+            for client in g.players.values():
+                if getattr(client.actor, "terrain_radius", self.terrain_radius) != self.terrain_radius:
+                    raise ValueError("terrain actors in a pool must share the learner's voxel radius")
             self.serial[slot] += 1
             games.append(g)
             self.armors[slot] = tuple(p.armor for p in g.scheduler.duel.clients)
@@ -290,7 +297,7 @@ class FragmentCollector:
         self.close()
 
     @torch.no_grad()
-    def collect(self, length):
+    def collect(self, length, *, output=None):
         """Return exactly width × length decisions and the next learner states.
 
         Timeouts retain the existing scored -1 reward. A fragment cut carries no
@@ -302,37 +309,57 @@ class FragmentCollector:
         width = wave.width
         shape = (width, length)
         feature_width = LEGACY_WIDTH + self.spec.features + self.spec.sizes[6]
-        features = torch.empty((*shape, feature_width))
-        critic = torch.empty((*shape, 3))
-        choices = torch.empty((*shape, len(self.spec.sizes)), dtype=torch.long)
-        logp = torch.empty(shape)
-        reward = torch.zeros(shape)
-        terminal = torch.zeros(shape, dtype=torch.bool)
-        next_features = torch.zeros((width, feature_width))
-        next_critic = torch.zeros((width, 3))
-        bootstrap = torch.zeros(width, dtype=torch.bool)
+        combat_width = feature_width
+        if self.terrain_radius is not None:
+            feature_width += voxel_width(self.terrain_radius)
+        def buffer(name, dimensions, dtype=torch.float32, *, clear=False):
+            target = torch.empty(dimensions, dtype=dtype) if output is None else output[name]
+            if target.shape != dimensions or target.dtype != dtype:
+                raise ValueError(f"incorrect rollout buffer shape or dtype: {name}")
+            return target.zero_() if clear else target
+
+        features = buffer("features", (*shape, feature_width))
+        critic = buffer("critic_inputs", (*shape, 3))
+        choices = buffer("choices", (*shape, len(self.spec.sizes)), torch.long)
+        logp = buffer("log_probs", shape)
+        reward = buffer("rewards", shape, clear=True)
+        terminal = buffer("terminal", shape, torch.bool, clear=True)
+        next_features = buffer("next_features", (width, feature_width), clear=True)
+        next_critic = buffer("next_critic", (width, 3), clear=True)
+        bootstrap = buffer("bootstrap", (width,), torch.bool, clear=True)
         active = (BYTE * width)(*([1] * width))
         running = np.ctypeslib.as_array(active)
         count = np.zeros(width, dtype=np.int64)
         last = np.full(width, -1, dtype=np.int64)
         completed = []
+        truncations = []
         total_ticks = 0
         while running.any():
             start = perf_counter()
-            frontier = wave.frontier(active)
+            frontier = wave.frontier(active, self.seats)
             self.profile["native_s"] += perf_counter() - start
+            if frontier is not None and self.terrain_radius is not None:
+                routes, rows, extras = frontier
+                frontier = routes, torch.cat((rows, torch.from_numpy(wave.voxels(self.terrain_radius))),-1), extras
             ticks, outcomes = wave.status()
             resets = np.flatnonzero(running & (outcomes != -2))
             if len(resets):
+                if frontier is not None:
+                    routes, rows, extras = frontier
+                    for j in np.flatnonzero(outcomes[routes[:, 0]] == -3):
+                        i = int(routes[j, 0])
+                        if last[i] >= 0:
+                            truncations.append((i, int(last[i]), rows[j].clone(), extras[j].clone()))
                 for i in resets:
                     g, winner = self.games[i], outcomes[i]
                     win = winner == g.player
                     if last[i] >= 0:
-                        reward[i, last[i]] = 1. if win else -1.
+                        reward[i, last[i]] = 0. if winner == -3 else 1. if win else -1.
                         terminal[i, last[i]] = True
                     completed.append(dict(seed=g.job.seed, side=g.player, rival=g.job.rival, band=g.job.band,
                                           armor=g.armor, rtt=g.rtt, cps=self.caps[i][g.player],
-                                          win=bool(win), timeouts=bool(winner == -1), draw=bool(winner == -4), ticks=int(ticks[i])))
+                                          win=bool(win), timeouts=bool(winner == -1), draw=bool(winner == -4),
+                                          ticks=int(ticks[i]), **({"truncated": True} if winner == -3 else {})))
                     total_ticks += int(ticks[i])
                 last[resets] = -1
                 running[resets[count[resets] == length]] = 0
@@ -349,8 +376,9 @@ class FragmentCollector:
             routes, rows, extras = frontier
             arenas, players = routes.T
             own = players == self.seats[arenas]
-            done = own & (count[arenas] == length)
-            wave.dispatch_array[:len(routes)] = done.astype(np.uint8) * 2
+            cutoff = outcomes[arenas] == -3
+            done = own & ~cutoff & (count[arenas] == length)
+            wave.dispatch_array[:len(routes)] = (done | cutoff).astype(np.uint8) * 2
             if done.any():
                 indices = arenas[done].astype(np.int64)
                 next_features[indices] = rows[done]
@@ -359,7 +387,7 @@ class FragmentCollector:
                 running[indices] = 0
             v2, historical, native_historical = defaultdict(list), defaultdict(list), defaultdict(list)
             # Learner requests share one actor. Resolve objects only on opponent lanes.
-            v2[self.actor] = np.flatnonzero(own & ~done)
+            v2[self.actor] = np.flatnonzero(own & ~done & ~cutoff)
             v2_rivals = defaultdict(list)
             for j in np.flatnonzero(~own):
                 i, player = routes[j]
@@ -395,8 +423,9 @@ class FragmentCollector:
                          if self.sampled else None)
                 self.profile["sampling_inputs_s"] += perf_counter() - start
                 start = perf_counter()
-                inputs = rows[ids]
-                if self.fast_sample and actor.arm == "D":
+                terrain = hasattr(actor, "terrain_radius")
+                inputs = rows[ids] if terrain else rows[ids,:combat_width]
+                if self.fast_sample and actor.arm == "D" and not terrain:
                     sizes = self.spec.sizes
                     logits = actor.policy.output(actor.policy.encoder(inputs[:, LEGACY_WIDTH:-sizes[6]]))
                     picks, likelihood = wave.sample(logits, inputs[:, -sizes[6]:].contiguous(), draws)
@@ -420,7 +449,8 @@ class FragmentCollector:
                 start = perf_counter()
                 ids, rivals = zip(*group, strict=True)
                 indices = list(ids)
-                picks = historical_choices(model,rivals,rows[indices,:LEGACY_WIDTH])
+                picks = historical_choices(model,rivals,rows[indices,:LEGACY_WIDTH],
+                                           batch_multinomial=self.batch_multinomial)
                 wave.choices[indices] = picks.to(torch.int32)
                 self.profile["historical_inference_s"] += perf_counter() - start
             for model, group in historical.items():
@@ -445,4 +475,4 @@ class FragmentCollector:
         if at_end:
             self._reset(at_end)
         return Fragment(features, critic, choices, logp, reward, terminal, next_features,
-                        next_critic, bootstrap, steps, completed)
+                        next_critic, bootstrap, steps, completed, truncations)

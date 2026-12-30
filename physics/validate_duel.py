@@ -18,7 +18,7 @@ from physics.movement import ClientMovement, FlatGround, MovementInput, apply_ve
 
 from physics.scheduler import DuelScheduler, HealthUpdate, Stage
 from physics.trace_timing import timing_details
-from physics.terrain import Platform, Terrain
+from physics.terrain import BlockVolume, Platform, Terrain
 
 
 ITEMS = {
@@ -485,7 +485,8 @@ def main():
         if args.terrain is not None:
             layout = json.loads(args.terrain.read_text())
             tiles = tuple(Platform(**p) for p in layout.pop("platforms"))
-            terrain = Terrain(platforms=tiles, **layout)
+            blocks = tuple(BlockVolume(**b) for b in layout.pop("blocks", ()))
+            terrain = Terrain(platforms=tiles, blocks=blocks, **layout)
         server = read_trace(args.server, 1, "shutdown")
         clients = tuple(read_trace(path, 2, "manual") for path in args.clients)
         if args.timing:

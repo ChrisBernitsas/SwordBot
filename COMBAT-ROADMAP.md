@@ -32,3 +32,12 @@ The existing scripted control path remains singleplayer and localhost only. Auto
 For future objectives, use natural termination and generous administrative limits. Distinguish true defeats from censored results. Collect bootstrapped fragments from live arenas so a long wait, defensive position or disengagement can span updates. Preserve existing benchmark time limits for comparisons. Extend the client observation contract when blocks, inventory, entities or strategic goals become actionable.
 
 The [next league design and acceleration results](NATIVE-TERRAIN-SPECIALISTS.md) propose independent lineages, specialists, substantial 30-CPS rehearsal and staged terrain. Adoption requires competitive gains and separate terrain-observation parity.
+
+## Resident league checkpoint
+
+The [resident league follow-up](REENTRY-RESIDENT-NEXT.md) prepares a 55% self/peer
+flat-ground stage using two independent lineages, an evolving archive, and
+weighted CPS. Judge scale-up by reciprocal and held-out strength. Introduce
+static terrain observations after localhost edge and knockback checks, with
+flat rehearsal alongside terrain. Stage mutable blocks and inventory through
+client-known state and ordered actions before relying on them in a policy.

@@ -138,6 +138,7 @@ class NativePoolTest(unittest.TestCase):
                 self.assertTrue(any(reason == "void" for _,_,_,reason in outcomes))
 
     def test_native_archived_encoding_and_decoding_preserve_trajectories(self):
+        from learning.action_study import FeedForward
         from learning.bedwars_rollout import SIZES
         from learning.combat_space import CombatSpec
         from learning.league_architecture import LeagueActor
@@ -149,14 +150,15 @@ class NativePoolTest(unittest.TestCase):
         actor = new_actor(CombatSpec(3,30,history=5))
         opponents = [LeagueActor(SIZES,temperatures=(1.,)*len(SIZES),input_features=LEGACY_WIDTH),
                      LeagueActor(SIZES,temperatures=(1.,)*len(SIZES),input_features=LEGACY_WIDTH,
-                                 recurrent=True,conditional=True)]
+                                 recurrent=True,conditional=True),
+                     FeedForward(SIZES,input_features=LEGACY_WIDTH)]
         opponents[1].memory_out.weight.data.normal_(0.,.05)
         base_job = self.jobs(6)
 
         def setup(i, episode):
             job = replace(base_job(i,episode),rival="archive",stratum="mixed",hp=((20.,20.),(20.,20.)),
                           rtt=((20,100),(7,40)))
-            return ArenaAssignment(Game(job,actor,{"archive":opponents[i%2]},training=True,measure=False),(30,30))
+            return ArenaAssignment(Game(job,actor,{"archive":opponents[i%len(opponents)]},training=True,measure=False),(30,30))
 
         runs = []
         for native in (False,True):
@@ -167,6 +169,74 @@ class NativePoolTest(unittest.TestCase):
             self.assertEqual(a.ticks,b.ticks)
             for key in ("choices","features","critic_inputs","log_probs","terminal","bootstrap","next_features"):
                 torch.testing.assert_close(getattr(a,key),getattr(b,key),atol=0.,rtol=0.)
+
+    def test_terrain_observations_and_administrative_bootstrap(self):
+        from learning.bedwars_train import FEATURES
+        from learning.combat_space import CombatSpec
+        from learning.league_critic import critic_features
+        from learning.league_sequence_ppo import fragment_credit, update_fragment
+        from learning.native_pool import ArenaAssignment, FragmentCollector
+        from learning.nextgen_rollout import Critic, Game, play_cohort
+        from learning.sustained_v2 import new_actor
+        from learning.terrain_actor import TerrainActor, combat_width
+        from physics.duel import EndReason
+        from physics.terrain import BlockVolume, bridge_arena
+
+        base = new_actor(CombatSpec(3,30,history=2))
+        actor = TerrainActor(base, radius=1)
+        world = replace(bridge_arena(),blocks=(BlockVolume((0,4,3),(1,6,4)),))
+        job = self.jobs(2)
+
+        def game(i, e):
+            return Game(job(i,e),actor,{},other=base,sampled=False,training=True,measure=False,
+                        administrative_limit=True,terrain=world,
+                        terrain_spawns=((.5,4.,.5),(.5,4.,5.5)))
+
+        # Neutral actions hold both players safely away from the hole and wall.
+        with torch.no_grad():
+            from learning.combat_space import YAW_COUNTS, PITCH_COUNTS
+
+            for model in (base,actor):
+                model.policy.output.weight.zero_()
+                model.policy.output.bias.fill_(-10.)
+                for head, choice in zip(model.policy.output.bias.split(model.heads),
+                        (YAW_COUNTS.index(0),PITCH_COUNTS.index(0),0,0,0,0,0,0,0),strict=True):
+                    head[choice] = 10.
+        with FragmentCollector(self.library,actor,2,lambda i,e:ArenaAssignment(game(i,e),(30,30)),
+                               sampled=False) as pool:
+            fragment = pool.collect(48)
+        starts = []
+        for i in (0,1):
+            g = game(i,0)
+            other = play_cohort([g])[0]
+            self.assertIs(g.outcome.reason,EndReason.TRUNCATED)
+            n = len(other.trajectory)
+            expected = torch.tensor([d.features for d in other.trajectory])
+            torch.testing.assert_close(fragment.features[i,:n],expected,rtol=1e-6,atol=2e-6)
+            left = actor.given(expected,None)
+            right = base.given(expected[:,:combat_width(base.spec)],None)
+            for a,b in zip(left,right,strict=True):
+                torch.testing.assert_close(a,b,rtol=0,atol=0)
+            self.assertTrue(fragment.terminal[i,n-1])
+            self.assertEqual(fragment.rewards[i,n-1].item(),0.)
+            cutoff = next(row for row in fragment.truncations if row[:2] == (i,n-1))
+            client = g.players[g.player]
+            feedback = replace(g.scheduler.feedback(g.player),time_ns=g.scheduler._next_server-g.scheduler._server_clock.period_ns)
+            expected_cut = client.encode(g.scheduler.observe(g.player),feedback)
+            torch.testing.assert_close(cutoff[2],torch.tensor(expected_cut),rtol=1e-6,atol=2e-6)
+            torch.testing.assert_close(cutoff[3],torch.tensor(critic_features(g)),rtol=1e-6,atol=2e-6)
+            starts.append(n)
+        self.assertTrue(all(r.get("truncated") and not r["timeouts"] for r in fragment.completed))
+        values = torch.zeros_like(fragment.rewards)
+        cuts = values.clone()
+        cuts[0,starts[0]-1] = .5
+        advantage = fragment_credit(fragment.rewards,fragment.terminal,values,torch.tensor([9.,9.]),.95,cuts)
+        self.assertAlmostEqual(advantage[starts[0]-1].item(),.5)
+        self.assertAlmostEqual(advantage[starts[0]-2].item(),.475)
+        critic = Critic(FEATURES)
+        fit = update_fragment(actor,torch.optim.Adam(actor.parameters()),critic,
+                              torch.optim.Adam(critic.parameters()),fragment,seed=35)
+        self.assertLess(fit["parity"],5e-5)
 
     def test_archive_rotation_and_cache(self):
         from pathlib import Path
