@@ -83,10 +83,18 @@ public final class DuelTrace {
                 }
             } else if (packet instanceof in && ((in) packet).a().name().equals("ATTACK")) {
                 kind = "attack";
-                event.addProperty("target", HIT_ID.getInt(packet));
+                int target = HIT_ID.getInt(packet);
+                event.addProperty("target", target);
+                RoundTelemetry combat = DuelRounds.combat();
+                if (combat != null) combat.attack("begin".equals(phase), handler.b, target);
             } else if (packet instanceof is) {
                 kind = "action";
-                event.addProperty("action", ((is) packet).b().name());
+                String action = ((is) packet).b().name();
+                event.addProperty("action", action);
+                RoundTelemetry combat = DuelRounds.combat();
+                if (combat != null && "end".equals(phase) && "START_SPRINTING".equals(action) && handler.b.aw()) {
+                    combat.sprintStart(handler.b.F());
+                }
             } else if (packet instanceof ir && ((ir) packet).c().name().equals("RELEASE_USE_ITEM")) {
                 kind = "release";
             } else if (packet instanceof ja) {
@@ -108,6 +116,14 @@ public final class DuelTrace {
         JsonObject event = new JsonObject();
         event.addProperty("attacker", source.j().F());
         event.addProperty("incoming", amount);
+        RoundTelemetry combat = DuelRounds.combat();
+        if (combat != null) {
+            try {
+                combat.damageBegin(target, (lf) source.j(), amount, LAST_DAMAGE.getFloat(target));
+            } catch (IllegalAccessException error) {
+                disable(error);
+            }
+        }
         capture("damage_begin", target.F(), event);
     }
 
@@ -116,6 +132,8 @@ public final class DuelTrace {
         JsonObject event = new JsonObject();
         event.addProperty("attacker", source.j().F());
         event.addProperty("accepted", accepted);
+        RoundTelemetry combat = DuelRounds.combat();
+        if (combat != null) combat.damageEnd(target, (lf) source.j(), accepted);
         capture("damage_end", target.F(), event);
     }
 
@@ -124,7 +142,11 @@ public final class DuelTrace {
         try {
             JsonObject event = new JsonObject();
             if (packet instanceof hm) {
-                event.addProperty("target", VELOCITY_ID.getInt(packet));
+                int target = VELOCITY_ID.getInt(packet);
+                event.addProperty("target", target);
+                RoundTelemetry combat = DuelRounds.combat();
+                if (combat != null) combat.velocity(handler.b.F(), target,
+                        WIRE[0].getInt(packet), WIRE[1].getInt(packet), WIRE[2].getInt(packet));
                 JsonArray wire = new JsonArray();
                 for (Field axis : WIRE) wire.add(new com.google.gson.JsonPrimitive(axis.getInt(packet)));
                 event.add("raw", wire);

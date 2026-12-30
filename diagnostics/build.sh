@@ -13,6 +13,6 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/classes" out
 "$jdk/bin/javac" -XDignore.symbol.file -cp "$jar_path" -d "$tmp/classes" \
-    src/RecordingEvents.java diagnostics/DuelTraceAgent.java diagnostics/DuelTrace.java diagnostics/DuelRounds.java
+    src/RecordingEvents.java diagnostics/DuelTraceAgent.java diagnostics/DuelTrace.java diagnostics/DuelRounds.java diagnostics/RoundLatency.java diagnostics/RoundKit.java diagnostics/RoundTelemetry.java
 printf 'Premain-Class: DuelTraceAgent\n' > "$tmp/manifest"
 "$jdk/bin/jar" cfm out/duel-trace-agent.jar "$tmp/manifest" -C "$tmp/classes" .

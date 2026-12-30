@@ -73,6 +73,8 @@ public class Recorder {
     private int playerId;
     private int tick;
     private boolean timing;
+    private Tap tap;
+    private RoundInputStats roundInput;
     final RoundClient rounds = new RoundClient();
 
     @Mod.EventHandler
@@ -109,6 +111,10 @@ public class Recorder {
     }
 
     private void recordInputEdge(String binding, boolean down, String device, String deviceTime) {
+        if (roundInput != null && down && "attack".equals(binding)) {
+            roundInput.presses++;
+            roundInput.lastPress = tick;
+        }
         events.add("input", ",\"tick\":" + tick + ",\"binding\":\"" + binding + "\""
                 + ",\"down\":" + down + ",\"device\":\"" + device + "\"" + deviceTime
                 + (down && "attack".equals(binding) ? targetingSnapshot(true) : ""));
@@ -183,6 +189,8 @@ public class Recorder {
             return;
         }
         try {
+            if (roundInput != null) roundInput.sample(mc.thePlayer, mc.gameSettings, tick,
+                    tap == null ? Long.MIN_VALUE : tap.lastOwnVelocity);
             writeTick(mc.thePlayer);
             events.drainTo(out);
             tick++;
@@ -195,9 +203,28 @@ public class Recorder {
         if (events != null) events.add(type, ",\"tick\":" + tick + ",\"round\":" + state);
     }
 
+    void roundInputMarker(String type, JsonObject state) {
+        if ("round_start".equals(type)) {
+            boolean enabled = state.has("chat_telemetry") && state.get("chat_telemetry").getAsBoolean();
+            roundInput = enabled ? new RoundInputStats(state.get("bot").getAsBoolean(), state.get("opponent").getAsString()) : null;
+        } else if ("round_end".equals(type) || "round_stop".equals(type)) {
+            if (roundInput != null) {
+                JsonObject summary = roundInput.summary();
+                if (events != null) events.add("round_input_summary", ",\"tick\":" + tick
+                        + ",\"round\":" + state + ",\"input_summary\":" + summary);
+                say(roundInput.chat());
+            }
+            roundInput = null;
+        }
+    }
+
     void policyDecision(String version, boolean reset, double[] input, float[] features,
                         double[] draws, int[] choices) {
         if (events == null) return;
+        if (roundInput != null && roundInput.bot && ("v2a".equals(version) || "v2b".equals(version))) {
+            roundInput.presses += choices[6];
+            roundInput.lastPress = tick;
+        }
         events.add("policy_decision", ",\"tick\":" + tick + ",\"policy\":\"" + version + "\""
                 + ",\"reset\":" + reset + ",\"input\":" + java.util.Arrays.toString(input)
                 + ",\"features\":" + java.util.Arrays.toString(features) + ",\"choices\":"
@@ -232,7 +259,7 @@ public class Recorder {
             timing = server.matches("(?i)(localhost|127[.]0[.]0[.]1)(:[0-9]+)?");
             events.add("start", ",\"schema\":2,\"me\":" + playerId + ",\"server\":" + new JsonPrimitive(server)
                     + (timing ? ",\"timing\":true,\"aim_samples\":true,\"aim_cache_at_start\":true" : ""));
-            channel.pipeline().addBefore("packet_handler", HANDLER, new Tap(events, timing));
+            channel.pipeline().addBefore("packet_handler", HANDLER, tap = new Tap(events, timing, playerId));
             say("Recording to " + file.getName());
         } catch (Exception e) {
             stop("start_error", "Could not start: " + e);
@@ -253,6 +280,8 @@ public class Recorder {
         }
         out = null;
         events = null;
+        tap = null;
+        roundInput = null;
         channel = null;
         world = null;
         if (message != null) say(message);
@@ -282,15 +311,71 @@ public class Recorder {
         throw new IllegalStateException("network channel not found");
     }
 
+    private static final class RoundInputStats {
+        final boolean bot, countPresses;
+        final long startNs = System.nanoTime();
+        int presses, lastPress = -100, lastRelease = -100, wCandidates, jumpCandidates;
+        double jumpReceiptMs;
+        boolean previousGround, previousForward, sampled;
+
+        RoundInputStats(boolean bot, String opponent) {
+            this.bot = bot;
+            this.countPresses = !bot || opponent.startsWith("v2");
+        }
+
+        void sample(EntityPlayerSP player, GameSettings keys, int tick, long velocityReceipt) {
+            boolean forward = keys.keyBindForward.isKeyDown();
+            if (sampled && previousForward && !forward) lastRelease = tick;
+            if (sampled && !previousForward && forward && tick - lastRelease <= 3
+                    && Math.abs(lastPress - lastRelease) <= 2) wCandidates++;
+            long receiptDelta = System.nanoTime() - velocityReceipt;
+            if (sampled && previousGround && !player.onGround && keys.keyBindJump.isKeyDown()
+                    && player.motionY > 0 && velocityReceipt >= startNs && receiptDelta >= 0 && receiptDelta <= 150_000_000) {
+                jumpCandidates++;
+                jumpReceiptMs += receiptDelta / 1_000_000.;
+            }
+            sampled = true;
+            previousGround = player.onGround;
+            previousForward = forward;
+        }
+
+        double cps() { return presses / Math.max(.05, (System.nanoTime() - startNs) / 1e9); }
+
+        JsonObject summary() {
+            JsonObject fields = new JsonObject();
+            if (countPresses) {
+                fields.addProperty(bot ? "v2_requested_presses" : "physical_attack_down_edges", presses);
+                fields.addProperty("window_cps", cps());
+            }
+            fields.addProperty("w_tap_candidates", wCandidates);
+            fields.addProperty("jump_candidates_after_wire_receipt", jumpCandidates);
+            if (jumpCandidates > 0) fields.addProperty("mean_receipt_to_jump_sample_ms", jumpReceiptMs / jumpCandidates);
+            return fields;
+        }
+
+        String chat() {
+            String timing = jumpCandidates == 0 ? "" : String.format(java.util.Locale.ROOT,
+                    " (mean +%.0f ms from velocity receipt)", jumpReceiptMs / jumpCandidates);
+            String cadence = countPresses ? String.format(java.util.Locale.ROOT, "%.1f %s CPS, ",
+                    cps(), bot ? "V2 requested" : "physical") : "";
+            return String.format(java.util.Locale.ROOT, "Local round: %s%d candidate W-taps, %d jump candidates%s.",
+                    cadence, wCandidates, jumpCandidates, timing);
+        }
+    }
+
     /** Copies packet values as they pass, then hands every packet on unchanged. */
     private static final class Tap extends ChannelDuplexHandler {
         private final RecordingEvents events;
 
         private final boolean timing;
 
-        Tap(RecordingEvents events, boolean timing) {
+        private final int ownId;
+        volatile long lastOwnVelocity = Long.MIN_VALUE;
+
+        Tap(RecordingEvents events, boolean timing, int playerId) {
             this.events = events;
             this.timing = timing;
+            this.ownId = playerId;
         }
 
         @Override
@@ -300,6 +385,7 @@ public class Recorder {
                     events.add("health_receive", ",\"health\":" + ((S06PacketUpdateHealth) msg).getHealth());
                 } else if (msg instanceof S12PacketEntityVelocity) {
                     S12PacketEntityVelocity p = (S12PacketEntityVelocity) msg;
+                    if (timing && p.getEntityID() == ownId) lastOwnVelocity = System.nanoTime();
                     int x = p.getMotionX(), y = p.getMotionY(), z = p.getMotionZ();
                     events.add("velocity", ",\"id\":" + p.getEntityID()
                             + ",\"raw\":[" + x + "," + y + "," + z + "]"

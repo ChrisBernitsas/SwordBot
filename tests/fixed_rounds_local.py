@@ -9,6 +9,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 from threading import Thread
 from time import monotonic, sleep
@@ -101,7 +102,7 @@ class Player:
         self.sock.close()
 
 
-def duel(server, port, trace, log, players):
+def duel(server, port, trace, log, players, proxy):
     def console(command):
         server.stdin.write(command + "\n")
         server.stdin.flush()
@@ -116,9 +117,9 @@ def duel(server, port, trace, log, players):
         sleep(.1)
     else:
         raise AssertionError("disposable server did not become ready")
-    human = Player(port, HUMAN)
+    human = Player(25566 if proxy else port, HUMAN)
     players.append(human)
-    bot = Player(port, BOT)
+    bot = Player(25567 if proxy else port, BOT)
     players.append(bot)
     deadline = monotonic() + 5
     while not all(f"{name} joined the game" in log.read_text() for name in (HUMAN, BOT)):
@@ -127,22 +128,45 @@ def duel(server, port, trace, log, players):
 
     bot.command("start")
     human.command("start NaN fixed")
+    if proxy:
+        human.command("latency human fixed 12 28")
+        human.command("latency bot random 60 90 0.25")
+        human.command("kit human chain-iron-stone")
+        human.command("kit bot diamond-diamond-iron")
+        human.command("telemetry on")
     human.command("start 7 hard")
     ready = human.wait_for("round_ready")
     assert (ready["round_id"], ready["distance"], ready["opponent"], ready["bot"]) == (1, 7, "hard", False)
     assert bot.wait_for("round_ready")["bot"] is True
     start = human.wait_for("round_start")
     assert start["server_tick"] - ready["server_tick"] == 100
+    if proxy:
+        assert start["latency_ms"]["human"] == [12, 28], start
+        outbound, inbound = start["latency_ms"]["bot"]
+        assert 60 <= outbound + inbound <= 90 and abs(3 * outbound - inbound) < 1e-8
+        assert start["kits"]["human"]["weapon_id"] == 272 and start["kits"]["human"]["armor_points"] == 10
     assert bot.wait_for("round_start")["round_id"] == 1
+    if proxy:
+        console(f"tp {BOT} -443.5 4 -616.5")
+        sleep(.35)
+        human.send(2, varint(start["bot_entity"]) + varint(1))
+        sleep(.25)
     console(f"kill {BOT}")
     first = human.wait_for("round_end")
     assert (first["result"], first["wins"], first["human_health"], first["bot_health"]) == ("win", 1, 20, 0)
     assert first["duration_ticks"] >= 1 and first["duration_ms"] > 0
     assert first["session_id"] == start["session_id"]
+    if proxy:
+        assert first["combat"]["human"]["attack_packets"] == 1 and first["combat"]["human"]["damage_accepted"] == 1, first
     bot.wait_for("respawn")
 
+    if proxy:
+        human.command("latency bot fixed 8 12")
     human.command("reset")
-    assert human.wait_for("round_ready")["distance"] == 7
+    again = human.wait_for("round_ready")
+    assert again["distance"] == 7
+    if proxy:
+        assert again["latency_ms"] == {"human": [12, 28], "bot": [8, 12]}, again
     assert bot.wait_for("round_ready")["distance"] == 7
     human.command("start 10 v4-sampled")
     aborted = human.wait_for("round_end")
@@ -173,7 +197,9 @@ def duel(server, port, trace, log, players):
         tick = started["server_tick"]
         candidates = [row["states"] for row in rows
                       if row["type"] == "tick_end" and tick <= row["tick"] <= tick + 2]
-        assert any(all(s["armor"] == 20 and s["item"] == 276 for s in states) for states in candidates)
+        expected_kit = {started[f"{role}_entity"]: (kit["armor_points"], kit["weapon_id"])
+                        for role, kit in started["kits"].items()}
+        assert any(all((s["armor"], s["item"]) == expected_kit[s["id"]] for s in states) for states in candidates)
         assert abs(started["bot_feet"][2] - started["human_feet"][2]) == started["distance"], started
         assert started["bot_feet"][:2] == started["human_feet"][:2] == [-443.5, 4]
     print("Fixed rounds verified on vanilla 1.8.9: authorization, countdown, reset, kit, spacing, markers, win/loss and automatic respawn.")
@@ -185,6 +211,7 @@ def main():
     with socket.socket() as probe:
         probe.bind((HOST, 0))
         port = probe.getsockname()[1]
+    proxy = "--proxy" in sys.argv[1:]
     with tempfile.TemporaryDirectory(prefix="swordbot-round-test-") as directory:
         root = Path(directory)
         shutil.copyfile(ROOT / "server/eula.txt", root / "eula.txt")
@@ -202,12 +229,21 @@ def main():
                  f"-Dswordbot.rounds.bot={BOT}", f"-javaagent:{ROOT}/out/duel-trace-agent.jar={trace}",
                  "-jar", str(ROOT / "server/server.jar"), "nogui"), cwd=root,
                 stdin=subprocess.PIPE, stdout=stream, stderr=subprocess.STDOUT, text=True)
+            relay = None
             try:
-                duel(server, port, trace, log, players)
+                if proxy:
+                    relay = subprocess.Popen((sys.executable, "-B", "-c",
+                        f"from diagnostics import round_latency as r; r.BACKEND = {port}; r.main()"), cwd=ROOT,
+                        stdout=subprocess.PIPE, text=True)
+                    assert "25566" in relay.stdout.readline() and "25567" in relay.stdout.readline()
+                duel(server, port, trace, log, players, proxy)
             except Exception:
                 print(log.read_text()[-6000:])
                 raise
             finally:
+                if relay is not None:
+                    relay.terminate()
+                    relay.wait(timeout=5)
                 for player in players:
                     player.close()
                 if server.poll() is None:

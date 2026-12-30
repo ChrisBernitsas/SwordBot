@@ -13,9 +13,14 @@ import net.minecraft.server.MinecraftServer;
 final class DuelRounds extends i {
     private static final String CHANNEL = "SwordBotRound";
     private static final String USAGE = "/round start [distance] [opponent] [seconds] (0 = no limit), /round reset, /round stop, /round status";
+    static final String LATENCY_USAGE = "/round latency <human|bot> fixed <out_ms> <in_ms>, random <min_rtt> <max_rtt> <out_fraction>, or proxy";
     private static final int COUNTDOWN = 100;
     private static final double X = -443.5, Y = 4, Z = -618.5;
-    private static final String[] ARMOR = {"diamond_boots", "diamond_leggings", "diamond_chestplate", "diamond_helmet"};
+    private final RoundLatency latency = new RoundLatency();
+    private JsonObject appliedLatency;
+    private RoundKit humanKit = RoundKit.FULL_DIAMOND, botKit = RoundKit.FULL_DIAMOND;
+    private boolean telemetryEnabled;
+    private RoundTelemetry telemetry;
     private static boolean configured;
     private static DuelRounds active;
 
@@ -88,7 +93,30 @@ final class DuelRounds extends i {
                 case "status":
                     if (args.length > 1) throw new IllegalArgumentException(USAGE);
                     sender.a(new fa("[SwordBot] " + phase.name().toLowerCase(Locale.ROOT) + ". "
-                            + distance + " blocks, " + opponent + ". " + score() + ". " + lastResult));
+                            + distance + " blocks, " + opponent + ". " + score() + ". " + lastResult + latencyLabel()));
+                    return;
+                case "latency":
+                    betweenRounds();
+                    latency.configure(args);
+                    sender.a(new fa("[SwordBot] Latency setting saved for the next round."));
+                    return;
+                case "kit":
+                    betweenRounds();
+                    if (args.length != 3 || !("human".equals(args[1]) || "bot".equals(args[1]))) {
+                        throw new IllegalArgumentException("/round kit <human|bot> <diamond|legs-boots-sword>");
+                    }
+                    RoundKit kit = RoundKit.parse(args[2]);
+                    if ("human".equals(args[1])) humanKit = kit;
+                    else botKit = kit;
+                    sender.a(new fa("[SwordBot] Saved " + args[1] + " kit " + kit.name + "."));
+                    return;
+                case "telemetry":
+                    betweenRounds();
+                    if (args.length != 2 || !("on".equals(args[1]) || "off".equals(args[1]))) {
+                        throw new IllegalArgumentException("/round telemetry <on|off>");
+                    }
+                    telemetryEnabled = "on".equals(args[1]);
+                    sender.a(new fa("[SwordBot] Combat chat telemetry " + args[1] + "."));
                     return;
                 case "stop":
                     if (args.length != 1) throw new IllegalArgumentException(USAGE);
@@ -121,9 +149,19 @@ final class DuelRounds extends i {
         }
     }
 
+    private void betweenRounds() {
+        if (phase == Phase.FIGHTING || phase == Phase.COUNTDOWN) {
+            throw new IllegalArgumentException("Change settings between rounds. Use /round stop to end this fight.");
+        }
+    }
+
     private void prepare(double requested, String selected, int seconds) {
         lf human = human(), bot = bot();
         if (!pairReady(human, bot)) throw new IllegalArgumentException("Both configured players must be alone in the localhost Overworld.");
+        if (phase == Phase.FIGHTING || phase == Phase.COUNTDOWN) {
+            finish("reset", "aborted", human, bot);
+        }
+        appliedLatency = latency.apply(human, bot, true);
         if (phase == Phase.OFF) {
             originalPvp = server.aj();
             adk rules = server.a(0).Q();
@@ -131,8 +169,6 @@ final class DuelRounds extends i {
             originalInventory = rules.a("keepInventory");
             rules.a("naturalRegeneration", "false");
             rules.a("keepInventory", "true");
-        } else if (phase == Phase.FIGHTING || phase == Phase.COUNTDOWN) {
-            finish("reset", "aborted", human, bot);
         }
         phase = Phase.COUNTDOWN;
         server.g(false);
@@ -141,10 +177,19 @@ final class DuelRounds extends i {
         limitSeconds = seconds;
         id++;
         signal("round_ready", human, bot, details());
-        resetPlayer(respawn(human), Z, 0);
-        resetPlayer(respawn(bot), Z + distance, 180);
+        resetPlayer(respawn(human), Z, 0, humanKit);
+        resetPlayer(respawn(bot), Z + distance, 180, botKit);
         goTick = server.at() + COUNTDOWN;
-        announce("Round " + id + " in 5 seconds. " + opponent + ", " + distance + " blocks.");
+        announce("Round " + id + " in 5 seconds. " + opponent + ", " + distance + " blocks." + latencyLabel());
+    }
+
+    private String latencyLabel() {
+        if (appliedLatency == null) return "";
+        JsonArray human = appliedLatency.getAsJsonArray("human");
+        JsonArray bot = appliedLatency.getAsJsonArray("bot");
+        return String.format(Locale.ROOT, " Added RTT human %.1f ms, bot %.1f ms.",
+                human.get(0).getAsDouble() + human.get(1).getAsDouble(),
+                bot.get(0).getAsDouble() + bot.get(1).getAsDouble());
     }
 
     private void advance() {
@@ -166,11 +211,12 @@ final class DuelRounds extends i {
                     if (remaining < COUNTDOWN && remaining % 20 == 0) announce("Round " + id + " in " + remaining / 20 + "…");
                     return;
                 }
-                resetPlayer(human, Z, 0);
-                resetPlayer(bot, Z + distance, 180);
+                resetPlayer(human, Z, 0, humanKit);
+                resetPlayer(bot, Z + distance, 180, botKit);
                 phase = Phase.FIGHTING;
                 startTick = tick;
                 startNs = System.nanoTime();
+                telemetry = new RoundTelemetry(human.F(), bot.F());
                 server.g(true);
                 JsonObject start = details();
                 start.add("human_feet", feet(human));
@@ -191,8 +237,8 @@ final class DuelRounds extends i {
                 finish("death", result, human, bot);
                 return;
             case BETWEEN:
-                if (human.bn() <= 0) resetPlayer(respawn(human), Z, 0);
-                if (bot.bn() <= 0) resetPlayer(respawn(bot), Z + distance, 180);
+                if (human.bn() <= 0) resetPlayer(respawn(human), Z, 0, humanKit);
+                if (bot.bn() <= 0) resetPlayer(respawn(bot), Z + distance, 180, botKit);
                 return;
             default: return;
         }
@@ -211,6 +257,14 @@ final class DuelRounds extends i {
         event.addProperty("duration_ms", milliseconds);
         if (human != null) event.addProperty("human_health", human.bn());
         if (bot != null) event.addProperty("bot_health", bot.bn());
+        if (hadStarted && telemetry != null) {
+            event.add("combat", telemetry.summary());
+            if (telemetryEnabled) {
+                announce(telemetry.chat(0, duration));
+                announce(telemetry.chat(1, duration));
+            }
+        }
+        telemetry = null;
         signal("round_end", human, bot, event);
         lastResult = String.format(Locale.ROOT, "Round %d %s in %.2fs. HP human %s / bot %s",
                 id, result, milliseconds / 1000., health(human), health(bot));
@@ -244,7 +298,17 @@ final class DuelRounds extends i {
         event.addProperty("wins", wins);
         event.addProperty("losses", losses);
         event.addProperty("draws", draws);
+        event.addProperty("chat_telemetry", telemetryEnabled);
+        event.add("latency_ms", appliedLatency);
+        JsonObject kits = new JsonObject();
+        kits.add("human", humanKit.details());
+        kits.add("bot", botKit.details());
+        event.add("kits", kits);
         return event;
+    }
+
+    static RoundTelemetry combat() {
+        return active == null ? null : active.telemetry;
     }
 
     private void signal(String type, lf human, lf bot, JsonObject fields) {
@@ -305,7 +369,7 @@ final class DuelRounds extends i {
         return replacement;
     }
 
-    private static void resetPlayer(lf player, double z, float yaw) {
+    private static void resetPlayer(lf player, double z, float yaw, RoundKit kit) {
         player.q(); // Dismount or leave a bed.
         player.n(); // Close the current container.
         player.a(player.c.b().a(0)); // Survival.
@@ -319,9 +383,9 @@ final class DuelRounds extends i {
         player.d(false); // Sprinting.
         player.v = player.w = player.x = 0;
         player.O = 0;
-        player.bi.a(0, new zx(zw.d("minecraft:diamond_sword")));
-        for (int slot = 0; slot < ARMOR.length; slot++) {
-            player.bi.b[slot] = new zx(zw.d("minecraft:" + ARMOR[slot]));
+        player.bi.a(0, new zx(zw.d("minecraft:" + kit.sword + "_sword")));
+        for (int slot = 0; slot < kit.armor.length; slot++) {
+            player.bi.b[slot] = new zx(zw.d("minecraft:" + kit.armor[slot]));
         }
         player.bi.c = 0;
         player.a.a(new hi(0));

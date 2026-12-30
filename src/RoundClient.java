@@ -86,6 +86,7 @@ final class RoundClient {
         String kind = event.get("event").getAsString();
         if ("round_stop".equals(kind)) {
             if (managed && recorder.recording()) {
+                recorder.roundInputMarker(kind, event);
                 recorder.roundMarker(kind, event);
                 recorder.stop("round_session_stop", "Round recordings saved");
             }
@@ -105,7 +106,10 @@ final class RoundClient {
             recorder.start();
             retryTicks = 20;
         }
-        if (recorder.recording()) recorder.roundMarker(kind, event);
+        if (recorder.recording()) {
+            recorder.roundInputMarker(kind, event);
+            recorder.roundMarker(kind, event);
+        }
     }
 
     private static final class Markers extends ChannelInboundHandlerAdapter {

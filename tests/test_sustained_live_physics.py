@@ -37,7 +37,8 @@ class LocalLatencyTests(unittest.IsolatedAsyncioTestCase):
 
         writer = Writer()
         start = asyncio.get_running_loop().time()
-        await pipe(Reader(), writer, milliseconds("30"))
+        delays = iter((.030, 0., 0.))
+        await pipe(Reader(), writer, lambda: next(delays))
         self.assertEqual([chunk for _, chunk in writer.rows], [b"a", b"b"])
         self.assertGreaterEqual(writer.rows[0][0] - start, .029)
         self.assertLess(writer.rows[1][0] - writer.rows[0][0], .025)

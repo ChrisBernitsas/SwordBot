@@ -213,28 +213,58 @@ if the launcher opens at profile selection. Enter the following from Lunar:
 The last argument is an optional server-tick limit in seconds (0 leaves fights open until
 death or a manual stop). A limit records `administrative_limit` and `truncated` and keeps
 the score unchanged. Resets repeat the previous setup. Keep toggle sprint and the chosen
-loadout consistent across runs. The manager presently uses unenchanted full diamond and
-diamond swords. Both clients use continuous recordings across rounds.
+loadout consistent within comparisons. Both clients use continuous recordings across rounds.
+The default is full diamond with a diamond sword. Between rounds, set each role independently.
 
-For asymmetric latency, run the following in a second Terminal in the same worktree while
-the managed server is listening. Arguments are outgoing then incoming milliseconds for each player.
+    /round kit human iron-iron-stone
+    /round kit bot diamond-diamond-iron
+    /round kit human diamond
 
-```zsh
-../SwordBot/out/rl-venv/bin/python -B -m diagnostics.round_latency --human 5 15 --bot 35 65
-```
+A Bedwars kit uses leather helmet and chestplate. The three components are leggings material,
+boots material and sword material. Armor choices are leather, chain, iron and diamond.
+Sword choices are wood, stone, iron and diamond. The special diamond preset restores the
+original full-diamond loadout. The manager equips slot 1, heals both players to full, and logs
+both presets in the round markers. Use the assigned sword throughout the round.
 
-Reconnect Lunar to `127.0.0.1:25566` and OneClient to `127.0.0.1:25567`, then use the same
-round commands. This adds nominal transport RTT of 20 and 100 ms respectively. The proxy
-preserves byte order and uses fixed per-direction delays. Server processing and client tick
-delays are additional. The headless status smoke measured roughly 5 ms direct, 24 ms on the human listener and 104 ms on the bot listener. Stop the proxy with Control-C after disconnecting both clients.
+For adjustable latency, run the proxy once in a second Terminal in the same worktree while the
+managed server is listening. The optional starting arguments are outgoing and incoming
+milliseconds, respectively. Omitted arguments default to zero added delay.
+
+    ../SwordBot/out/rl-venv/bin/python -B -m diagnostics.round_latency --human 20 20 --bot 0 0
+
+Join 127.0.0.1:25566 from Lunar and 127.0.0.1:25567 from OneClient. Set delays from Lunar
+between rounds. Leave both connections open.
+
+    /round latency human fixed 20 20
+    /round latency bot fixed 35 65
+    /round latency bot random 20 100 0.35
+    /round telemetry on
+    /round start 8 v2a-sampled 120
+    /round reset
+
+The latter bot setting samples a fresh uniform 20–100 ms RTT each round, with 35% outgoing and
+65% incoming. The two role settings are independent. Fixed delays allow up to 300 ms per leg.
+Randomized total RTT spans 0–300 ms. The command /round latency bot proxy leaves that role at
+the proxy's current value, with no subsequent round override. Use fixed 0 0 for a zero-added-delay
+control that retains the proxy path. The proxy verifies both assigned connections before applying
+a setting, preserves FIFO bytes already queued, and logs actual selected directions in the
+latency_ms round markers. Delays are nominal added one-way transport. Server queueing,
+application time and host scheduling are additional. Stop the proxy with Control-C after
+disconnecting both clients.
+
+Combat chat is opt-in. It shows accepted/rejected damage, overrides, critical signatures, blocked
+damage under the unenchanted damage model, sprint clears and later sprint reports, and mean S12
+velocity. Local per-round summaries distinguish physical human CPS from V2 requested CPS,
+and mark candidate W-taps and jumps following velocity receipt. The jump delay ends at the first
+observed airborne sample. Confirmation of vanilla phase ordering and displacement comes from
+the recording analysis. Use /round telemetry off to turn chat summaries off.
 
 V2 inference runs inside the designated bot client and queues key inputs through Minecraft.
 Private client cooldown counters use the locally checked MCP/SRG and OneClient names.
 The Java fixture agrees with Python on the selected checkpoints over 445 simulated
 observations and decisions (maximum feature difference zero and maximum logit difference
-1.91e−6). The live mapping, packet-application timestamps, opponent observations and
-resulting human matchups still need a managed capture. To verify Python inference from
-the exact feature rows recorded by OneClient, use the checkpoint paths from the launch step:
+1.91e−6). The [live evaluation](SUSTAINED-V2-LIVE-RESULTS.md) replays 10,952 exact OneClient feature rows.
+To verify Python inference from future captures, use the checkpoint paths from the launch step:
 
 ```zsh
 "$PY" -B -m diagnostics.sustained_policy --replay /path/to/oneclient-recording.jsonl "$A" "$B"
