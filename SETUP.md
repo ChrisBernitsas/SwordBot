@@ -272,3 +272,55 @@ To verify Python inference from future captures, use the checkpoint paths from t
 
 The locally bundled `out/sustained-v2-bot.jar` contains both actors. The launcher rebuilds
 and bundles them from the paths supplied. Round recordings and checkpoints stay local.
+
+### Overnight V2 rounds
+
+Use A162 and B162 for the first localhost comparison. The selected aliases below map to
+`v2a` and `v2b` in the round manager. Close both games and stop any previous test server,
+then run this in Terminal.
+
+```zsh
+cd "$HOME/Desktop/Bedwars AI/SwordBot-native-tracker"
+PY=../SwordBot/out/rl-venv/bin/python
+RUN=out/sustained-v2-native-overnight-20261230-b
+A="$RUN/v2-164113-162261606.pt"
+B="$RUN/v2-168307-162254994.pt"
+printf 'Lunar Minecraft account name: '; read -r HUMAN
+printf 'OneClient Minecraft account name: '; read -r BOT
+"$PY" -B -m diagnostics.fixed_duel --sustained "$A" "$B" --launch --rounds "$HUMAN" "$BOT"
+```
+
+For the greedy alternate, set `B="$RUN/v2-168307-120001984.pt"` before running the
+launcher. The `v2b` aliases then select B120 in both modes. Allow OneClient to open
+and select Lunar 1.8.9 Forge if Lunar prompts for a profile.
+
+Once the server is listening, start the latency proxy in another Terminal.
+
+```zsh
+cd "$HOME/Desktop/Bedwars AI/SwordBot-native-tracker"
+../SwordBot/out/rl-venv/bin/python -B -m diagnostics.round_latency --human 20 20 --bot 20 20
+```
+
+Join `127.0.0.1:25566` from Lunar and `127.0.0.1:25567` from OneClient. Enable toggle
+sprint on Lunar. The first examples hold both added RTTs at 40 ms for comparison with the
+earlier captures. Select the next round after the previous one ends.
+
+```text
+/round telemetry on
+/round kit human iron-iron-iron
+/round kit bot iron-iron-iron
+/round start 8 v2a-greedy 120
+/round start 8 v2b-greedy 120
+/round start 12 v2a-sampled 120
+/round start 12 v2b-sampled 120
+/round latency bot random 20 100 0.35
+/round start 12 v2b-sampled 0
+/round stop
+```
+
+Use `/round kit human diamond` and `/round kit bot diamond` for the original full-diamond
+kit. Bot randomization draws independently per round, using 35% of the chosen RTT outbound
+and 65% inbound in the example. `/round reset` repeats the setup with a fresh draw. An optional
+last argument of zero disables the administrative limit. Leave both recorders active across
+rounds and stop them at the end of the session. See the
+[overnight report](SUSTAINED-V2-OVERNIGHT.md) for why A162, B162 and B120 were selected.

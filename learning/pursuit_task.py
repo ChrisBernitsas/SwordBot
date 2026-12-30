@@ -57,12 +57,12 @@ def jobs(split, pairs):
 
 
 class PursuitMatch(Match):
-    def __init__(self, job, *, short):
+    def __init__(self, job, *, short, client_feedback=False):
         seed, slot, self.style, angle, rtt = job
         game, seeds, _ = scenario(seed, bool(slot), rtt, TargetingYaw.BODY,
                                  half_separation=(2.25, 4.), yaw_offset=angle,
                                  yaw_bias=(0., 180.), max_ticks=HORIZON,
-                                 approach_motion=((.06, 0), (-.12, 0)))
+                                 approach_motion=((.06, 0), (-.12, 0)), client_feedback=client_feedback)
         super().__init__(game, slot, Escape(self.style, seeds[1]).act, seed)
         self.short = short
         self.pos = self.positions()

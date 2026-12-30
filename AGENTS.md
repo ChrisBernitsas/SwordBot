@@ -201,3 +201,11 @@ first alternate human-reentry controller. Use [SETUP.md](SETUP.md#sustained-v2-r
 localhost-only in-game latency, equipment and chat telemetry commands. The frozen lineages,
 continuation launcher, and final promotion holdout stay local. The extracted independent suite is
 evaluation-only for reserved profiles.
+
+The [overnight native review](SUSTAINED-V2-OVERNIGHT.md) covers both independently initialized
+lineages through 162M ticks, fresh reciprocal evaluation, cadence and latency interventions,
+a non-reentering pursuit test, and short causal comparisons with recorded human inputs.
+Use [the overnight managed-round commands](SETUP.md#overnight-v2-rounds) for A162 and B162,
+with B120 as a greedy comparison. The [terminal dashboard](RL-SUSTAINED-V2.md#overnight-run-review-and-progress-dashboard)
+reads saved progress without changing the running trainer. Keep all checkpoints and the
+promotion holdout separate from working evaluation.

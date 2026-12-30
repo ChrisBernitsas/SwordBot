@@ -128,3 +128,18 @@ this continuation. Compare 8/12/20/30 CPS on fixed evaluation banks separately. 
 explicit curriculum revision can allocate a minority of the existing scripted share to held-in
 re-entry, blocker and spacer challenges. The independent suite's reserved combinations and final
 promotion holdout stay outside checkpoint selection and training.
+
+### Overnight run review and progress dashboard
+
+The native eight-hour segment and fresh evaluations are documented in the
+[overnight review](SUSTAINED-V2-OVERNIGHT.md). Show cumulative and segment time, both
+lineages' ticks, throughput, recent training outcomes and the latest completed test results.
+
+```zsh
+cd "$HOME/Desktop/Bedwars AI/SwordBot-native-tracker"
+python3 -B -m learning.sustained_progress out/sustained-v2-native-overnight-20261230-b
+```
+
+For an active run, substitute its directory and add `--watch 10` to refresh every ten
+seconds. Ctrl-C exits the reader. Copied finish markers from earlier segments are replaced
+in the display when a later resume is logged.
