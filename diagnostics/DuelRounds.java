@@ -12,14 +12,15 @@ import net.minecraft.server.MinecraftServer;
 /** Optional two-player round control on the server thread of the loopback diagnostics server. */
 final class DuelRounds extends i {
     private static final String CHANNEL = "SwordBotRound";
-    private static final String USAGE = "/round start [distance] [opponent] [seconds] (0 = no limit), /round reset, /round stop, /round status";
+    private static final String USAGE = "/round start [distance] [opponent] [seconds] (0 = no limit), /round reset, /round stop, /round status, /round cps <1–30>";
     static final String LATENCY_USAGE = "/round latency <human|bot> fixed <out_ms> <in_ms>, random <min_rtt> <max_rtt> <out_fraction>, or proxy";
     private static final int COUNTDOWN = 100;
     private static final double X = -443.5, Y = 4, Z = -618.5;
     private final RoundLatency latency = new RoundLatency();
     private JsonObject appliedLatency;
-    private RoundKit humanKit = RoundKit.FULL_DIAMOND, botKit = RoundKit.FULL_DIAMOND;
-    private boolean telemetryEnabled;
+    private RoundKit humanKit = RoundKit.BEDWARS, botKit = RoundKit.BEDWARS;
+    private boolean telemetryEnabled = true;
+    private int botCps = 30;
     private RoundTelemetry telemetry;
     private static boolean configured;
     private static DuelRounds active;
@@ -93,7 +94,8 @@ final class DuelRounds extends i {
                 case "status":
                     if (args.length > 1) throw new IllegalArgumentException(USAGE);
                     sender.a(new fa("[SwordBot] " + phase.name().toLowerCase(Locale.ROOT) + ". "
-                            + distance + " blocks, " + opponent + ". " + score() + ". " + lastResult + latencyLabel()));
+                            + distance + " blocks, " + opponent + ". " + score() + ". " + lastResult + latencyLabel()
+                            + " Bot cap " + botCps + " CPS."));
                     return;
                 case "latency":
                     betweenRounds();
@@ -103,12 +105,20 @@ final class DuelRounds extends i {
                 case "kit":
                     betweenRounds();
                     if (args.length != 3 || !("human".equals(args[1]) || "bot".equals(args[1]))) {
-                        throw new IllegalArgumentException("/round kit <human|bot> <diamond|legs-boots-sword>");
+                        throw new IllegalArgumentException("/round kit <human|bot> <bedwars|diamond|legs-boots-sword>");
                     }
                     RoundKit kit = RoundKit.parse(args[2]);
                     if ("human".equals(args[1])) humanKit = kit;
                     else botKit = kit;
                     sender.a(new fa("[SwordBot] Saved " + args[1] + " kit " + kit.name + "."));
+                    return;
+                case "cps":
+                    betweenRounds();
+                    if (args.length != 2 || !args[1].matches("[1-9]|[12][0-9]|30")) {
+                        throw new IllegalArgumentException("/round cps <1–30>");
+                    }
+                    botCps = Integer.parseInt(args[1]);
+                    sender.a(new fa("[SwordBot] Saved rolling bot cap of " + botCps + " CPS."));
                     return;
                 case "telemetry":
                     betweenRounds();
@@ -299,6 +309,7 @@ final class DuelRounds extends i {
         event.addProperty("losses", losses);
         event.addProperty("draws", draws);
         event.addProperty("chat_telemetry", telemetryEnabled);
+        event.addProperty("bot_cps", botCps);
         event.add("latency_ms", appliedLatency);
         JsonObject kits = new JsonObject();
         kits.add("human", humanKit.details());
@@ -385,7 +396,7 @@ final class DuelRounds extends i {
         player.O = 0;
         player.bi.a(0, new zx(zw.d("minecraft:" + kit.sword + "_sword")));
         for (int slot = 0; slot < kit.armor.length; slot++) {
-            player.bi.b[slot] = new zx(zw.d("minecraft:" + kit.armor[slot]));
+            player.bi.b[slot] = kit.armorStack(slot);
         }
         player.bi.c = 0;
         player.a.a(new hi(0));

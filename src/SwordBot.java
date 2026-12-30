@@ -36,6 +36,7 @@ public class SwordBot {
     private boolean roundManaged;
     private boolean roundPause;
     private int activeRound = -1;
+    private RollingClicks roundClicks;
     private final Random policyRandom = new Random();
     private TrainedPolicy policy;
     private V2Policy v2;
@@ -115,7 +116,7 @@ public class SwordBot {
                 return;
             }
             if (activeRound != rounds.roundId()) {
-                selectRoundOpponent(rounds.opponent());
+                selectRoundOpponent(rounds.opponent(), rounds.botCps());
                 if (!practiceRound) activeBrain().reset();
                 activeRound = rounds.roundId();
             }
@@ -170,10 +171,20 @@ public class SwordBot {
         hold(keys.keyBindJump, a.jump);
         hold(keys.keyBindSprint, a.sprint);
         // One normal click, released straight away. The game does the hit detection.
-        if (a.attack) KeyBinding.onTick(keys.keyBindAttack.getKeyCode());
+        if (a.attack) tapAttack(managed);
     }
 
-    private void selectRoundOpponent(String name) {
+    private void tapAttack(boolean managed) {
+        if (managed) {
+            long now = System.nanoTime();
+            if (roundClicks.remaining(now) == 0) return;
+            roundClicks.spend(now, 1);
+        }
+        KeyBinding.onTick(mc.gameSettings.keyBindAttack.getKeyCode());
+    }
+
+    private void selectRoundOpponent(String name, int cps) {
+        roundClicks = new RollingClicks(cps);
         policyName = null;
         policy = null;
         clearV2Input();
@@ -188,7 +199,7 @@ public class SwordBot {
             sampled = name.endsWith("-sampled");
             try {
                 v2 = V2Policy.load(SwordBot.class.getResourceAsStream(
-                        "/assets/swordbot/policies/" + policyName + ".bin"));
+                        "/assets/swordbot/policies/" + policyName + ".bin"), cps);
             } catch (IOException error) {
                 say(error.getMessage());
             }
@@ -291,7 +302,7 @@ public class SwordBot {
         hold(keys.keyBindLeft, a[3] == 2);
         hold(keys.keyBindJump, a[4] == 1);
         hold(keys.keyBindSprint, a[5] == 1);
-        if (a[6] == 1) KeyBinding.onTick(keys.keyBindAttack.getKeyCode());
+        if (a[6] == 1) tapAttack(true);
     }
 
     private int ping(EntityPlayer player) {

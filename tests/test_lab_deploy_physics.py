@@ -89,3 +89,26 @@ class LabDeploymentTests(unittest.TestCase):
             self.assertEqual((mods / LAB_NAME).resolve(), cache.resolve())
             self.assertEqual(json.loads(manifest.read_text())["entries"],
                              [{"path": "mods/recorder-lab.jar", "hash": expected}])
+
+
+class ManagedServerLaunchTests(unittest.TestCase):
+    def test_server_only_deploys_checkpoints_without_launching_clients(self):
+        from diagnostics import fixed_duel
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "server").mkdir()
+            (root / "server/server.properties").write_text("server-ip=127.0.0.1\nserver-port=25565\n")
+            args = ["fixed_duel", "--server-only", "--rounds", "RoundHuman", "RoundBot",
+                    "--sustained", "a.pt", "b.pt"]
+            with (patch("sys.argv", args), patch.object(fixed_duel, "ROOT", root),
+                  patch.object(fixed_duel, "OUT", root), patch.object(fixed_duel, "socket_owners", return_value=[]),
+                  patch.object(fixed_duel, "wait_for", return_value=[(1, "127.0.0.1:25565")]),
+                  patch.object(fixed_duel, "deploy") as deploy, patch.object(fixed_duel, "call") as call,
+                  redirect_stdout(io.StringIO())):
+                fixed_duel.main()
+            deploy.assert_called_once_with(False, fixed_duel=True, trained=False,
+                                           sustained=[Path("a.pt"), Path("b.pt")])
+            launcher = root / "fixed-duel-server.command"
+            call.assert_called_once_with("open", "-g", "-a", "Terminal", str(launcher))
+            self.assertIn("exec bash server.sh --fixed-rounds RoundHuman RoundBot", launcher.read_text())

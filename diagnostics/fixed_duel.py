@@ -11,27 +11,31 @@ from diagnostics.click_burst import socket_owners, wait_for
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--launch", action="store_true", help="open test clients and a diagnostic server console")
+    startup = parser.add_mutually_exclusive_group()
+    startup.add_argument("--launch", action="store_true", help="open test clients and a diagnostic server console")
+    startup.add_argument("--server-only", action="store_true",
+                         help="install both JARs and start the managed server without opening either client")
     parser.add_argument("--rounds", nargs=2, metavar=("HUMAN", "BOT"),
                         help="enable in-game round management for two Minecraft account names")
     parser.add_argument("--trained", action="store_true", help="bundle the local v3 and v4 checkpoints on OneClient")
     parser.add_argument("--sustained", nargs=2, type=Path, metavar=("V2A", "V2B"),
                         help="bundle two local sustained V2 checkpoints")
     args = parser.parse_args()
-    if args.rounds and (not args.launch or any(not re.fullmatch(r"[A-Za-z0-9_]{1,16}", name) for name in args.rounds)
+    start_server = args.launch or args.server_only
+    if args.rounds and (not start_server or any(not re.fullmatch(r"[A-Za-z0-9_]{1,16}", name) for name in args.rounds)
                         or args.rounds[0].casefold() == args.rounds[1].casefold()):
-        parser.error("--rounds requires --launch and two distinct Minecraft account names")
-    if (args.trained or args.sustained) and args.launch and not args.rounds:
-        parser.error("learned policy launch requires --rounds")
+        parser.error("--rounds requires --launch or --server-only and two distinct Minecraft account names")
+    if (args.server_only or ((args.trained or args.sustained) and start_server)) and not args.rounds:
+        parser.error("managed server or learned policy launch requires --rounds")
     try:
-        if args.launch:
+        if start_server:
             properties = (ROOT / "server/server.properties").read_text().splitlines()
             if "server-ip=127.0.0.1" not in properties or "server-port=25565" not in properties:
                 raise RuntimeError("Configure the existing server for 127.0.0.1:25565 before launching")
             if socket_owners():
                 raise RuntimeError("Port 25565 is occupied. Stop the previous server before starting this duel.")
         deploy(args.launch, fixed_duel=True, trained=args.trained, sustained=args.sustained)
-        if args.launch:
+        if start_server:
             launcher = OUT / "fixed-duel-server.command"
             flags = ["--fixed-rounds", *args.rounds] if args.rounds else ["--duel-trace"]
             launcher.write_text(f"#!/bin/bash\ncd {shlex.quote(str(ROOT))} || exit 1\n"

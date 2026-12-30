@@ -27,6 +27,7 @@ final class RoundClient {
     private boolean fighting;
     private String opponent = "fixed";
     private int roundId;
+    private int botCps = 30;
     private int targetId = -1;
     private int retryTicks;
 
@@ -36,6 +37,7 @@ final class RoundClient {
     boolean fighting() { return fighting; }
     String opponent() { return opponent; }
     int roundId() { return roundId; }
+    int botCps() { return botCps; }
     int targetId() { return targetId; }
 
     void tick(Minecraft mc, Recorder recorder) {
@@ -95,6 +97,9 @@ final class RoundClient {
             return;
         }
         if (!"round_ready".equals(kind) && !"round_start".equals(kind) && !"round_end".equals(kind)) return;
+        int cps = event.has("bot_cps") ? event.get("bot_cps").getAsInt() : 30;
+        if (cps < 1 || cps > 30) throw new IllegalArgumentException("Invalid round CPS limit");
+        botCps = cps;
         bot = event.get("bot").getAsBoolean();
         opponent = event.get("opponent").getAsString();
         roundId = event.get("round_id").getAsInt();

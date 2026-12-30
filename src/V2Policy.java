@@ -10,13 +10,13 @@ import java.util.Deque;
 /** Local inference and decision history for an independent flat-bedwars-v2 actor. */
 final class V2Policy {
     static final int CURRENT = 117, HISTORY = 33, HEADS = 9;
-    private static final long SECOND = 1_000_000_000L;
+    private static final long SECOND = RollingClicks.SECOND;
     private static final int[] HISTORY_COLUMNS = {0, 1, 2, 3, 10, 11, 20, 24, 25, 26, 30, 31, 40,
             43, 46, 49, 50, 51, 34, 22, 23};
-    private final Deque<Long> clicks = new ArrayDeque<>();
+    private final RollingClicks clicks;
     private final Deque<History> history = new ArrayDeque<>();
     final int[] yaw, pitch, sizes;
-    final int cap, cps, depth;
+    final int cap, depth;
     private final Layer first, second, output;
     private long now;
     private int remaining;
@@ -48,18 +48,19 @@ final class V2Policy {
         History(long stamp, float[] row) { this.stamp = stamp; this.row = row; }
     }
 
-    static V2Policy load(InputStream raw) throws IOException {
+    static V2Policy load(InputStream raw, int roundCps) throws IOException {
         if (raw == null) throw new IOException("Missing bundled sustained V2 policy");
-        try (DataInputStream input = new DataInputStream(raw)) { return new V2Policy(input); }
+        try (DataInputStream input = new DataInputStream(raw)) { return new V2Policy(input, roundCps); }
     }
 
-    private V2Policy(DataInputStream in) throws IOException {
+    private V2Policy(DataInputStream in, int roundCps) throws IOException {
         if (in.readInt() != 0x53425632) throw new IOException("Invalid sustained V2 policy format");
         cap = in.readInt();
-        cps = in.readInt();
+        int trainingCps = in.readInt();
         depth = in.readInt();
-        if (cap != 3 || cps != 30 || depth != 10 || in.readInt() != CURRENT || in.readInt() != HISTORY)
+        if (cap != 3 || trainingCps != 30 || depth != 10 || in.readInt() != CURRENT || in.readInt() != HISTORY)
             throw new IOException("Unsupported sustained V2 policy schema");
+        clicks = new RollingClicks(roundCps);
         yaw = readBins(in, 1200);
         pitch = readBins(in, 600);
         sizes = new int[] {yaw.length, pitch.length, 3, 3, 2, 2, cap + 1, 2, 4};
@@ -90,12 +91,11 @@ final class V2Policy {
     /** 'current' contains observable fields, including equipment. Fill pose and cadence here. */
     float[] observe(long stamp, double[] current, double[] pose) {
         now = stamp;
-        while (!clicks.isEmpty() && now - clicks.peekFirst() >= SECOND) clicks.removeFirst();
-        remaining = cps - clicks.size();
+        remaining = clicks.remaining(now);
         current[58] = 1;
         current[59] = remaining;
-        current[60] = clicks.isEmpty() ? 0 : (SECOND - (now - clicks.peekFirst())) / (double) SECOND;
-        current[61] = cps;
+        current[60] = clicks.refillSeconds(now);
+        current[61] = clicks.limit;
         current[62] = cap;
         double dx = pose[0], dy = pose[1], dz = pose[2], angle = Math.toRadians(pose[9]);
         double sin = Math.sin(angle), cos = Math.cos(angle);
@@ -151,8 +151,7 @@ final class V2Policy {
     }
 
     void remember(int[] choice, float beforePitch, float afterPitch) {
-        if (choice[6] > remaining) throw new IllegalStateException("Sustained V2 attack exceeds CPS budget");
-        for (int i = 0; i < choice[6]; i++) clicks.addLast(now);
+        clicks.spend(now, choice[6]);
         float[] row = new float[HISTORY - 2];
         int i = 0;
         for (int column : HISTORY_COLUMNS) row[i++] = features[column];

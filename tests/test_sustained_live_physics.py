@@ -48,10 +48,12 @@ class LocalLatencyTests(unittest.IsolatedAsyncioTestCase):
                      "requires test.sh's compiled Java fixture and Torch")
 class LiveSustainedParityTests(unittest.TestCase):
     def test_export_rollout_features_logits_and_actions(self):
-        check_parity()
+        for cps in (8, 10, 12, 20, 30):
+            with self.subTest(cps=cps):
+                check_parity(cps=cps)
 
 
-def check_parity(checkpoint=None):
+def check_parity(checkpoint=None, *, cps=30):
     import torch
     from diagnostics.sustained_policy import export
     from learning.combat_space import CombatSpec, CURRENT_FIELDS, PITCH_COUNTS
@@ -59,7 +61,8 @@ def check_parity(checkpoint=None):
     from learning.sustained_v2 import new_actor, scenario_job
     from physics._math import float32
 
-    spec = CombatSpec(3, 30, 10)
+    export_spec = CombatSpec(3, 30, 10)
+    spec = CombatSpec(3, cps, 10)
     torch.set_num_threads(1)
     torch.manual_seed(53070)
     model = new_actor(spec).eval() if checkpoint is None else Actor("D", None, spec=spec, allow_multi_tap=True).eval()
@@ -107,11 +110,12 @@ def check_parity(checkpoint=None):
         path = Path(directory)
         if checkpoint is None:
             checkpoint = path / "fixture.pt"
-            torch.save(dict(schema=spec.manifest(), actor=model.state_dict()), checkpoint)
+            torch.save(dict(schema=export_spec.manifest(), actor=model.state_dict()), checkpoint)
         (path / "policy.bin").write_bytes(export(checkpoint))
         (path / "input.bin").write_bytes(struct.pack(">i", len(data)) + b"".join(data))
         output = subprocess.check_output(["java", "-cp", os.environ["SWORDBOT_JAVA_TEST_CLASSES"],
-                                          "com.example.V2PolicyFixture", str(path / "policy.bin"), str(path / "input.bin")])
+                                          "com.example.V2PolicyFixture", str(path / "policy.bin"), str(path / "input.bin"),
+                                          str(cps)])
     layout = struct.Struct(f">{spec.features + sum(spec.sizes)}f{len(spec.sizes)}i")
     worst_features = worst_logits = 0.
     for (visible, logits, choices), row in zip(expected, layout.iter_unpack(output), strict=True):
@@ -122,9 +126,10 @@ def check_parity(checkpoint=None):
             raise AssertionError("Python and Java decoded different actions")
     if worst_features > 2e-6 or worst_logits > 3e-5:
         raise AssertionError((worst_features, worst_logits))
-    print(f"V2 policy parity: {len(expected)} decisions, feature max {worst_features:.3g}, logit max {worst_logits:.3g}")
+    print(f"V2 policy parity at {cps} CPS: {len(expected)} decisions, feature max {worst_features:.3g}, logit max {worst_logits:.3g}")
 
 
 if __name__ == "__main__":
     import sys
-    check_parity(Path(sys.argv[1]))
+    for cps in (8, 10, 12, 20, 30):
+        check_parity(Path(sys.argv[1]), cps=cps)

@@ -214,13 +214,16 @@ The last argument is an optional server-tick limit in seconds (0 leaves fights o
 death or a manual stop). A limit records `administrative_limit` and `truncated` and keeps
 the score unchanged. Resets repeat the previous setup. Keep toggle sprint and the chosen
 loadout consistent within comparisons. Both clients use continuous recordings across rounds.
-The default is full diamond with a diamond sword. Between rounds, set each role independently.
+Both players default to `bedwars`: unbreakable leather helmet and chestplate, Aqua Affinity I
+on the helmet, iron leggings and boots, and a wooden sword. Set each role independently
+between rounds.
 
     /round kit human iron-iron-stone
+    /round kit bot bedwars
     /round kit bot diamond-diamond-iron
     /round kit human diamond
 
-A Bedwars kit uses leather helmet and chestplate. The three components are leggings material,
+Custom Bedwars kits keep the same permanent leather pieces. The three components are leggings material,
 boots material and sword material. Armor choices are leather, chain, iron and diamond.
 Sword choices are wood, stone, iron and diamond. The special diamond preset restores the
 original full-diamond loadout. The manager equips slot 1, heals both players to full, and logs
@@ -244,20 +247,35 @@ between rounds. Leave both connections open.
 
 The latter bot setting samples a fresh uniform 20–100 ms RTT each round, with 35% outgoing and
 65% incoming. The two role settings are independent. Fixed delays allow up to 300 ms per leg.
-Randomized total RTT spans 0–300 ms. The command /round latency bot proxy leaves that role at
-the proxy's current value, with no subsequent round override. Use fixed 0 0 for a zero-added-delay
+Randomized total RTT spans 0–300 ms. `/round latency human proxy` and
+`/round latency bot proxy` stop overriding that role's delay and leave the proxy's current
+value in place. Use any of the three modes independently for either role. Use fixed 0 0 for a zero-added-delay
 control that retains the proxy path. The proxy verifies both assigned connections before applying
 a setting, preserves FIFO bytes already queued, and logs actual selected directions in the
 latency_ms round markers. Delays are nominal added one-way transport. Server queueing,
 application time and host scheduling are additional. Stop the proxy with Control-C after
 disconnecting both clients.
 
-Combat chat is opt-in. It shows accepted/rejected damage, overrides, critical signatures, blocked
+### Combat chat and CPS
+
+Combat chat is on by default. It shows accepted/rejected damage, overrides, critical signatures, blocked
 damage under the unenchanted damage model, sprint clears and later sprint reports, and mean S12
 velocity. Local per-round summaries distinguish physical human CPS from V2 requested CPS,
 and mark candidate W-taps and jumps following velocity receipt. The jump delay ends at the first
 observed airborne sample. Confirmation of vanilla phase ordering and displacement comes from
-the recording analysis. Use /round telemetry off to turn chat summaries off.
+the recording analysis. Use `/round telemetry off` to hide chat summaries or
+`/round telemetry on` to restore them. Structured recordings continue in either case.
+
+Use `/round cps 8`, `/round cps 10`, `/round cps 12`, `/round cps 20`, or
+`/round cps 30` between rounds. Any integer from 1 to 30 is accepted. The default is 30.
+The cap counts queued attack presses, including misses and attacks rejected by the server,
+in the trailing second of client time. The bot still queues at most three presses per
+client tick. Scripted bots and V3/V4 retain their single-press actions. V2 receives the
+configured cap, remaining clicks and next refill time in its existing observation fields,
+and masks unaffordable attack counts before greedy or sampled inference. A round starts
+with a fresh budget. Round markers record `bot_cps`, and `/round status` shows the current cap.
+The checkpoint files and their training configuration stay as saved; lower caps change
+the observations and available actions at evaluation time.
 
 V2 inference runs inside the designated bot client and queues key inputs through Minecraft.
 Private client cooldown counters use the locally checked MCP/SRG and OneClient names.
@@ -269,6 +287,11 @@ To verify Python inference from future captures, use the checkpoint paths from t
 ```zsh
 "$PY" -B -m diagnostics.sustained_policy --replay /path/to/oneclient-recording.jsonl "$A" "$B"
 ```
+
+The A162 and B162 exports matched the Python simulator's observation rows and selected
+actions on 3,008 decisions across 8, 10, 12, 20 and 30 CPS. The disposable vanilla
+server test verified the kit's actual equipment packets and round markers. The new
+capped settings have yet to be exercised in a managed Lunar/OneClient fight.
 
 The locally bundled `out/sustained-v2-bot.jar` contains both actors. The launcher rebuilds
 and bundles them from the paths supplied. Round recordings and checkpoints stay local.
@@ -287,12 +310,14 @@ A="$RUN/v2-164113-162261606.pt"
 B="$RUN/v2-168307-162254994.pt"
 printf 'Lunar Minecraft account name: '; read -r HUMAN
 printf 'OneClient Minecraft account name: '; read -r BOT
-"$PY" -B -m diagnostics.fixed_duel --sustained "$A" "$B" --launch --rounds "$HUMAN" "$BOT"
+"$PY" -B -m diagnostics.fixed_duel --sustained "$A" "$B" --server-only --rounds "$HUMAN" "$BOT"
 ```
 
 For the greedy alternate, set `B="$RUN/v2-168307-120001984.pt"` before running the
-launcher. The `v2b` aliases then select B120 in both modes. Allow OneClient to open
-and select Lunar 1.8.9 Forge if Lunar prompts for a profile.
+launcher. The `v2b` aliases then select B120 in both modes. `--server-only` builds and installs
+the two checkpoint bundles and the Lunar recorder, then starts the managed loopback server
+in Terminal. Open OneClient 1.8.9 Fabric and Lunar 1.8.9 Forge manually. Use `--launch` in
+place of `--server-only` to also request both client launches.
 
 Once the server is listening, start the latency proxy in another Terminal.
 
@@ -306,13 +331,13 @@ sprint on Lunar. The first examples hold both added RTTs at 40 ms for comparison
 earlier captures. Select the next round after the previous one ends.
 
 ```text
-/round telemetry on
-/round kit human iron-iron-iron
-/round kit bot iron-iron-iron
+/round status
+/round cps 12
 /round start 8 v2a-greedy 120
 /round start 8 v2b-greedy 120
 /round start 12 v2a-sampled 120
 /round start 12 v2b-sampled 120
+/round cps 30
 /round latency bot random 20 100 0.35
 /round start 12 v2b-sampled 0
 /round stop

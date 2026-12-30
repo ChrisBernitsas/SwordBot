@@ -6,7 +6,7 @@ import java.io.FileInputStream;
 
 public final class V2PolicyFixture {
     public static void main(String[] args) throws Exception {
-        V2Policy policy = V2Policy.load(new FileInputStream(args[0]));
+        V2Policy policy = V2Policy.load(new FileInputStream(args[0]), Integer.parseInt(args[2]));
         DataOutputStream out = new DataOutputStream(System.out);
         try (DataInputStream data = new DataInputStream(new FileInputStream(args[1]))) {
             int rows = data.readInt();

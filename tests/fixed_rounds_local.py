@@ -53,6 +53,7 @@ class Player:
         self.sock = socket.create_connection((HOST, port), timeout=5)
         self.sock.settimeout(None)
         self.messages = Queue()
+        self.equipment = {}
         self.send(0, varint(47) + text(HOST) + struct.pack(">H", port) + varint(2))
         self.send(0, text(name))
         self.reader = Thread(target=self.receive, daemon=True)
@@ -73,6 +74,10 @@ class Player:
                         self.send(0, packet.read())
                     elif kind == 0x3F and read_text(packet) == "SwordBotRound":
                         self.messages.put(json.loads(packet.read()))
+                    elif kind == 0x04:
+                        entity = read_varint(packet)
+                        slot, item = struct.unpack(">hh", packet.read(4))
+                        self.equipment[entity, slot] = (item, packet.read())
                     elif kind == 0x07:
                         self.messages.put({"event": "respawn"})
                     elif kind == 0x08:
@@ -133,13 +138,16 @@ def duel(server, port, trace, log, players, proxy):
         human.command("latency bot random 60 90 0.25")
         human.command("kit human chain-iron-stone")
         human.command("kit bot diamond-diamond-iron")
-        human.command("telemetry on")
+        human.command("cps 8")
     human.command("start 7 hard")
     ready = human.wait_for("round_ready")
     assert (ready["round_id"], ready["distance"], ready["opponent"], ready["bot"]) == (1, 7, "hard", False)
     assert bot.wait_for("round_ready")["bot"] is True
     start = human.wait_for("round_start")
     assert start["server_tick"] - ready["server_tick"] == 100
+    assert start["chat_telemetry"] and start["bot_cps"] == (8 if proxy else 30)
+    human.command("cps 12")  # Active fights cannot change the current or next-round cap.
+
     if proxy:
         assert start["latency_ms"]["human"] == [12, 28], start
         outbound, inbound = start["latency_ms"]["bot"]
@@ -156,6 +164,21 @@ def duel(server, port, trace, log, players, proxy):
     assert (first["result"], first["wins"], first["human_health"], first["bot_health"]) == ("win", 1, 20, 0)
     assert first["duration_ticks"] >= 1 and first["duration_ms"] > 0
     assert first["session_id"] == start["session_id"]
+    bot_entity = start["bot_entity"]
+    helmet, helmet_tags = human.equipment[bot_entity, 4]
+    chest, chest_tags = human.equipment[bot_entity, 3]
+    assert (helmet, chest) == (298, 299)
+    for tags in (helmet_tags, chest_tags):
+        assert b"\x01\x00\x0bUnbreakable\x01" in tags
+    assert b"\x02\x00\x02id\x00\x06" in helmet_tags
+    assert b"\x02\x00\x03lvl\x00\x01" in helmet_tags
+    assert b"ench" not in chest_tags
+    if not proxy:
+        assert start["kits"]["bot"] == {"name": "bedwars", "armor_points": 11, "weapon_id": 268,
+                                         "permanent_leather": True, "helmet_aqua_affinity": 1}
+        assert human.equipment[bot_entity, 1][0] == 309  # Iron boots.
+        assert human.equipment[bot_entity, 2][0] == 308  # Iron leggings.
+
     if proxy:
         assert first["combat"]["human"]["attack_packets"] == 1 and first["combat"]["human"]["damage_accepted"] == 1, first
     bot.wait_for("respawn")
@@ -165,6 +188,7 @@ def duel(server, port, trace, log, players, proxy):
     human.command("reset")
     again = human.wait_for("round_ready")
     assert again["distance"] == 7
+    assert again["bot_cps"] == (8 if proxy else 30)
     if proxy:
         assert again["latency_ms"] == {"human": [12, 28], "bot": [8, 12]}, again
     assert bot.wait_for("round_ready")["distance"] == 7
@@ -180,9 +204,16 @@ def duel(server, port, trace, log, players, proxy):
     human.wait_for("respawn")
     human.command("stop")
     assert human.wait_for("round_stop")["losses"] == 1
+    human.command("cps 10")
+    human.command("cps 31")  # Invalid input must leave the saved cap alone.
+    human.command("telemetry off")
+    human.command("kit bot diamond")
     human.command("start 4 v3-greedy")
     ready = human.wait_for("round_ready")
     assert (ready["round_id"], ready["distance"], ready["opponent"]) == (4, 4, "v3-greedy")
+    assert ready["bot_cps"] == 10 and not ready["chat_telemetry"]
+    assert ready["kits"]["bot"]["armor_points"] == 20 and ready["kits"]["bot"]["weapon_id"] == 276
+    assert ready["kits"]["bot"]["helmet_aqua_affinity"] == 0
     console("stop")
     assert server.wait(timeout=20) == 0
 

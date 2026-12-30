@@ -209,3 +209,8 @@ Use [the overnight managed-round commands](SETUP.md#overnight-v2-rounds) for A16
 with B120 as a greedy comparison. The [terminal dashboard](RL-SUSTAINED-V2.md#overnight-run-review-and-progress-dashboard)
 reads saved progress without changing the running trainer. Keep all checkpoints and the
 promotion holdout separate from working evaluation.
+
+Managed localhost rounds can install selected checkpoints and start the server using
+`--server-only` while the user launches the clients. Rounds default to the Bedwars wooden-sword
+kit with permanent leather and Aqua Affinity I, with combat chat enabled. See the
+[chat, rolling CPS and latency controls](SETUP.md#combat-chat-and-cps) for matched comparisons.
