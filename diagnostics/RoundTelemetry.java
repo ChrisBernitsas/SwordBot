@@ -8,7 +8,7 @@ final class RoundTelemetry {
     private final Side[] stats = {new Side(), new Side()};
     private Side attacking, defending;
     private boolean withinAttack, blocking, sprinting, critical, override;
-    private float amount;
+    private float amount, healthBefore;
     private int armor;
 
     RoundTelemetry(int human, int bot) { players = new int[] {human, bot}; }
@@ -17,7 +17,7 @@ final class RoundTelemetry {
         return id == players[0] ? stats[0] : id == players[1] ? stats[1] : null;
     }
 
-    void attack(boolean begin, lf attacker, int target) {
+    void attack(boolean begin, lf attacker, int target, int tick) {
         if (begin) {
             attacking = side(attacker.F());
             defending = side(target);
@@ -27,16 +27,25 @@ final class RoundTelemetry {
         } else {
             if (withinAttack && sprinting && !attacker.aw()) {
                 attacking.sprintClears++;
+                if (attacking.linkedRestart >= 0 && tick - attacking.linkedRestart <= 20) {
+                    attacking.successfulResets++;
+                }
+                attacking.lastClear = tick;
+                attacking.linkedRestart = -1;
                 attacking.awaitingRestart = true;
             }
             withinAttack = false;
         }
     }
 
-    void sprintStart(int player) {
+    void sprintAction(int player, boolean active, int tick) {
         Side side = side(player);
-        if (side != null && side.awaitingRestart) {
+        if (side == null) return;
+        if (!active) {
+            side.linkedRestart = -1;
+        } else if (side.awaitingRestart) {
             side.sprintRestarts++;
+            if (tick - side.lastClear <= 4) side.linkedRestart = tick;
             side.awaitingRestart = false;
         }
     }
@@ -45,6 +54,7 @@ final class RoundTelemetry {
         if (!withinAttack || side(target.F()) != defending || side(source.F()) != attacking) return;
         blocking = target.bW();
         armor = target.br();
+        healthBefore = target.bn();
         override = target.Z * 2 > target.aD;
         amount = override ? raw - prior : raw;
         // The unenchanted preset swords and fist have disjoint base and critical raw values.
@@ -64,6 +74,13 @@ final class RoundTelemetry {
         if (blocking) {
             defending.blockedHits++;
             defending.prevented += (amount - (1f + amount) / 2) * (25 - armor) / 25;
+            // Compare the observed HP loss with the same accepted damage without sword block.
+            float unblocked = Math.min(healthBefore, amount * (25 - armor) / 25);
+            float saved = unblocked - (healthBefore - target.bn());
+            if (saved > .0001f) {
+                defending.mitigatingBlocks++;
+                defending.healthSaved += saved;
+            }
         }
     }
 
@@ -81,18 +98,23 @@ final class RoundTelemetry {
         return result;
     }
 
-    String chat(int player, int ticks) {
-        Side s = stats[player];
-        return String.format(Locale.ROOT,
-                "%s: %.1f attack packets/s, %d accepted (%d critical, %d override), %d rejected, %d blocked (%.2f HP prevented), sprint clear/restart %d/%d, S12 %d (avg H/Y %.3f/%.3f).",
-                player == 0 ? "Human" : "Bot", ticks == 0 ? 0 : 20. * s.packets / ticks,
-                s.hits, s.criticals, s.overrides, s.rejected, s.blockedHits, s.prevented, s.sprintClears,
-                s.sprintRestarts, s.velocities, s.horizontal / Math.max(1, s.velocities), s.vertical / Math.max(1, s.velocities));
+    String botChat() {
+        Side bot = stats[1];
+        if (bot.successfulResets == 0 && bot.mitigatingBlocks == 0) return null;
+        if (bot.successfulResets == 0) return botBlockingChat(bot);
+        String sprint = "Bot sprint resets into accepted sprint hits: " + bot.successfulResets + ".";
+        return bot.mitigatingBlocks == 0 ? sprint : sprint + " " + botBlockingChat(bot);
+    }
+
+    private static String botBlockingChat(Side bot) {
+        return String.format(Locale.ROOT, "Bot blocked %d damaging hits and saved %.2f HP.",
+                bot.mitigatingBlocks, bot.healthSaved);
     }
 
     private static final class Side {
         int packets, hits, rejected, overrides, criticals, blockedHits, sprintClears, sprintRestarts, velocities;
-        double prevented, horizontal, vertical;
+        int successfulResets, mitigatingBlocks, lastClear, linkedRestart = -1;
+        double prevented, healthSaved, horizontal, vertical;
         boolean awaitingRestart;
 
         JsonObject json() {
@@ -104,6 +126,9 @@ final class RoundTelemetry {
             data.addProperty("critical_signatures", criticals);
             data.addProperty("blocked_hits", blockedHits);
             data.addProperty("model_hp_prevented", prevented);
+            data.addProperty("mitigating_blocks", mitigatingBlocks);
+            data.addProperty("effective_hp_prevented", healthSaved);
+            data.addProperty("sprint_resets_into_accepted_hits", successfulResets);
             data.addProperty("attack_sprint_clears", sprintClears);
             data.addProperty("reported_sprint_restarts_after_clear", sprintRestarts);
             data.addProperty("self_velocity_packets", velocities);

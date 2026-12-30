@@ -11,10 +11,14 @@ public final class RecordingEvents {
     private long sequence;
     private boolean finished;
 
+    long elapsedAt(long stamp) {
+        return stamp - started;
+    }
+
     public synchronized void add(String type, String fields) {
         if (finished) return;
         rows.add("{\"type\":\"" + type + "\",\"seq\":" + sequence++
-                + ",\"elapsed_ns\":" + (System.nanoTime() - started)
+                + ",\"elapsed_ns\":" + elapsedAt(System.nanoTime())
                 + ",\"ms\":" + System.currentTimeMillis() + fields + "}\n");
     }
 

@@ -214,3 +214,8 @@ Managed localhost rounds can install selected checkpoints and start the server u
 `--server-only` while the user launches the clients. Rounds default to the Bedwars wooden-sword
 kit with permanent leather and Aqua Affinity I, with combat chat enabled. See the
 [chat, rolling CPS and latency controls](SETUP.md#combat-chat-and-cps) for matched comparisons.
+
+The [162M live and CPS review](SUSTAINED-V2-LIVE-162-RESULTS.md) covers the 116 started
+rounds, matched 4–30 CPS interventions, the observation-only timed re-entry specialist,
+and proposed cadence and native-collector experiments. Keep the specialist distinct
+from older re-entry opponents and the existing training population.

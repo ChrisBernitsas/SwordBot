@@ -121,7 +121,7 @@ class AuditGame(Game):
             delta = self.pos[1][0]-old_pos[1][0], self.pos[1][2]-old_pos[1][2]
             self.now_fleeing = gap >= 4 and (dx*delta[0] + dz*delta[1])/gap < -.05
         current_gap = hypot(self.pos[0][0]-self.pos[1][0], self.pos[0][2]-self.pos[1][2])
-        if self.job.rival == "HumanReentryLive":
+        if self.job.rival in ("HumanReentryLive", "HumanReentryTimed"):
             controller_exiting = self.rival.__self__.phase == "exit"
             if controller_exiting and self.excursion is None:
                 self.excursion = dict(peak=current_gap, returned=False, own=0., other=0., first=None)

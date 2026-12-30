@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from diagnostics.human_reentry import client_ticks, excursions, rounds
 from learning.curriculum_env import Features
-from learning.human_reentry import HumanReentry, HumanReentryLive, turn, wrap
+from learning.human_reentry import HumanReentry, HumanReentryLive, HumanReentryTimed, turn, wrap
 from physics.damage import Weapon
 from physics.duel import ClientState, Observation, OpponentView
 from physics.movement import ClientMovement
@@ -82,6 +82,18 @@ class HumanReentryTest(unittest.TestCase):
         release = bot.act(observation(3.1, blocking=True))
         self.assertFalse(release.right_click.held)
         self.assertEqual(release.attack_presses, 0)
+
+    def test_timed_reentry_adjusts_launch_and_preserves_attack_then_block(self):
+        slow, closing = HumanReentryTimed(), HumanReentryTimed()
+        slow.act(observation(6.6))
+        closing.act(observation(7.9))
+        self.assertFalse(slow.act(observation(6.6)).movement.jump)
+        self.assertTrue(closing.act(observation(6.6)).movement.jump)
+        self.assertEqual(closing.act(observation(2.8, vy=.2, ground=False)).attack_presses, 0)
+        strike = closing.act(observation(2.8, vy=-.1, ground=False))
+        self.assertEqual(strike.attack_presses, 1)
+        self.assertEqual(strike.right_click.presses, 1)
+        self.assertTrue(closing.act(observation(2.8, blocking=True)).movement.back)
 
     def test_hysteresis_preserves_brief_and_unfinished(self):
         gaps = (10, 4.2, 3.3, 4., 3.8, 3.4, 4.1, 4.3)

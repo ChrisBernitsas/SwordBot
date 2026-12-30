@@ -205,14 +205,12 @@ public class Recorder {
 
     void roundInputMarker(String type, JsonObject state) {
         if ("round_start".equals(type)) {
-            boolean enabled = state.has("chat_telemetry") && state.get("chat_telemetry").getAsBoolean();
-            roundInput = enabled ? new RoundInputStats(state.get("bot").getAsBoolean(), state.get("opponent").getAsString()) : null;
+            roundInput = new RoundInputStats(state.get("bot").getAsBoolean(), state.get("opponent").getAsString());
         } else if ("round_end".equals(type) || "round_stop".equals(type)) {
             if (roundInput != null) {
                 JsonObject summary = roundInput.summary();
                 if (events != null) events.add("round_input_summary", ",\"tick\":" + tick
                         + ",\"round\":" + state + ",\"input_summary\":" + summary);
-                say(roundInput.chat());
             }
             roundInput = null;
         }
@@ -220,6 +218,11 @@ public class Recorder {
 
     void policyDecision(String version, boolean reset, double[] input, float[] features,
                         double[] draws, int[] choices) {
+        policyDecision(version, reset, input, features, draws, choices, Long.MIN_VALUE);
+    }
+
+    void policyDecision(String version, boolean reset, double[] input, float[] features,
+                        double[] draws, int[] choices, long decisionNs) {
         if (events == null) return;
         if (roundInput != null && roundInput.bot && ("v2a".equals(version) || "v2b".equals(version))) {
             roundInput.presses += choices[6];
@@ -229,6 +232,7 @@ public class Recorder {
                 + ",\"reset\":" + reset + ",\"input\":" + java.util.Arrays.toString(input)
                 + ",\"features\":" + java.util.Arrays.toString(features) + ",\"choices\":"
                 + java.util.Arrays.toString(choices)
+                + (decisionNs == Long.MIN_VALUE ? "" : ",\"decision_elapsed_ns\":" + events.elapsedAt(decisionNs))
                 + (draws == null ? "" : ",\"draws\":" + java.util.Arrays.toString(draws)));
     }
 
@@ -351,15 +355,6 @@ public class Recorder {
             fields.addProperty("jump_candidates_after_wire_receipt", jumpCandidates);
             if (jumpCandidates > 0) fields.addProperty("mean_receipt_to_jump_sample_ms", jumpReceiptMs / jumpCandidates);
             return fields;
-        }
-
-        String chat() {
-            String timing = jumpCandidates == 0 ? "" : String.format(java.util.Locale.ROOT,
-                    " (mean +%.0f ms from velocity receipt)", jumpReceiptMs / jumpCandidates);
-            String cadence = countPresses ? String.format(java.util.Locale.ROOT, "%.1f %s CPS, ",
-                    cps(), bot ? "V2 requested" : "physical") : "";
-            return String.format(java.util.Locale.ROOT, "Local round: %s%d candidate W-taps, %d jump candidates%s.",
-                    cadence, wCandidates, jumpCandidates, timing);
         }
     }
 

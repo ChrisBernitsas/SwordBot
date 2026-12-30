@@ -54,6 +54,7 @@ class Player:
         self.sock.settimeout(None)
         self.messages = Queue()
         self.equipment = {}
+        self.chat = []
         self.send(0, varint(47) + text(HOST) + struct.pack(">H", port) + varint(2))
         self.send(0, text(name))
         self.reader = Thread(target=self.receive, daemon=True)
@@ -72,6 +73,8 @@ class Player:
                     kind = read_varint(packet)
                     if kind == 0:
                         self.send(0, packet.read())
+                    elif kind == 0x02:
+                        self.chat.append(json.loads(read_text(packet)))
                     elif kind == 0x3F and read_text(packet) == "SwordBotRound":
                         self.messages.put(json.loads(packet.read()))
                     elif kind == 0x04:
@@ -171,6 +174,9 @@ def duel(server, port, trace, log, players, proxy_ports, agent):
     if proxy:
         console(f"tp {BOT} -443.5 4 -616.5")
         sleep(.35)
+        # Normal C08 use-in-air packet with the assigned wooden sword.
+        bot.send(0x08, struct.pack(">qBhBhBBBB", -1, 255, 268, 1, 0, 0, 0, 0, 0))
+        sleep(.25)
         human.send(2, varint(start["bot_entity"]) + varint(1))
         sleep(.25)
     console(f"kill {BOT}")
@@ -195,6 +201,8 @@ def duel(server, port, trace, log, players, proxy_ports, agent):
 
     if proxy:
         assert first["combat"]["human"]["attack_packets"] == 1 and first["combat"]["human"]["damage_accepted"] == 1, first
+        assert first["combat"]["bot"]["mitigating_blocks"] == 1 and first["combat"]["bot"]["effective_hp_prevented"] > 0, first
+        assert "Bot blocked 1 damaging hits" in json.dumps(human.chat)
     bot.wait_for("respawn")
 
     if proxy:
@@ -214,9 +222,24 @@ def duel(server, port, trace, log, players, proxy_ports, agent):
     assert human.wait_for("round_ready")["opponent"] == "v4-sampled"
     assert bot.wait_for("round_ready")["opponent"] == "v4-sampled"
     second = human.wait_for("round_start")
+    if proxy:
+        console(f"tp {BOT} -443.5 4 -616.5")
+        sleep(.35)
+        sprint = varint(second["bot_entity"]) + varint(3) + varint(0)
+        attack = varint(second["human_entity"]) + varint(1)
+        bot.send(0x0B, sprint)
+        bot.send(0x02, attack)
+        bot.send(0x0B, sprint)
+        sleep(.65)
+        bot.send(0x02, attack)
+        sleep(.3)
     console(f"kill {HUMAN}")
     loss = human.wait_for("round_end")
     assert (loss["round_id"], loss["result"], loss["wins"], loss["losses"]) == (3, "loss", 1, 1)
+    if proxy:
+        assert loss["combat"]["bot"]["sprint_resets_into_accepted_hits"] == 1, loss
+        assert "Bot sprint resets into accepted sprint hits: 1" in json.dumps(human.chat)
+        assert "attack packets/s" not in json.dumps(human.chat)
     human.wait_for("respawn")
     human.command("stop")
     assert human.wait_for("round_stop")["losses"] == 1

@@ -272,3 +272,66 @@ class HumanReentryLive:
         return DuelAction(MovementInput(forward=forward, back=back, jump=jump, sprint=not back),
                           yaw, pitch, attack_presses=int(selected),
                           right_click=RightClick(int(use and not own.blocking), use))
+
+
+class HumanReentryTimed(HumanReentryLive):
+    """Separate specialist that times leap entry from observed closure and descent."""
+
+    def __init__(self, seed=0):
+        super().__init__(seed)
+        self.last_gap = None
+        self.closing = 0.
+
+    def act(self, observation):
+        own, foe = observation.own, observation.opponent
+        _, _, _, gap, error, pitch_error = bearing(observation)
+        ground, vy = own.movement.on_ground, own.movement.velocity[1]
+        if self.last_gap is not None:
+            self.closing = .55 * self.closing + .45 * (self.last_gap - gap)
+        self.last_gap = gap
+        self.tick += 1
+        self.age += 1
+
+        if self.phase == "exit" and ((self.age >= 7 and gap >= 8.) or self.age >= 30):
+            self.enter("approach")
+        if self.phase == "backstep" and ((gap >= 4.2 and self.age >= 3) or self.age >= 8):
+            self.enter("exit")
+
+        forward, back, jump, block, attack = True, False, False, False, False
+        if self.phase == "exit":
+            error = wrap(error + 180 + 7 * self.side)
+            pitch_error = -own.pitch
+            forward = abs(error) < 75
+            jump = forward and ground and abs(error) < 24 and self.age >= 2 and gap >= 3.3
+        elif self.phase == "approach":
+            # A stationary or retreating rival calls for a later takeoff than one rushing in.
+            jump_gap = max(4.4, min(8., 3. + 7 * max(.24, self.closing)))
+            if ground and own.movement.jump_ticks <= 1 and 3.35 < gap <= jump_gap and abs(error) <= 28:
+                jump = True
+                self.enter("strike")
+            elif gap <= 3.35:
+                attack = ground or vy < -.035
+        elif self.phase == "strike":
+            self.left_ground |= not ground
+            attack = (not ground and vy < -.035) or (ground and self.left_ground)
+            if self.age >= 15:
+                self.enter("approach")
+        else:
+            forward, back = False, True
+            attack = self.age >= 3 and foe.hurt_time <= 2
+            block = gap <= 3.65 and not attack
+
+        yaw, pitch = turn(own.yaw, own.pitch, error, pitch_error, 90)
+        picked = attack and self.tick - self.last_tap >= 2 and has_pick(observation, yaw, pitch)
+        tap = picked and not own.blocking
+        if tap:
+            self.last_tap = self.tick
+            if self.phase in ("approach", "strike"):
+                self.enter("backstep")
+                # Match the observed ordering. Attack first, then sword use; hold S next tick.
+                block = True
+        elif self.phase == "backstep" and not picked and gap <= 3.65:
+            block = True
+        return DuelAction(MovementInput(forward=forward, back=back, jump=jump, sprint=forward),
+                          yaw, pitch, attack_presses=int(tap),
+                          right_click=RightClick(int(block and not own.blocking), block))

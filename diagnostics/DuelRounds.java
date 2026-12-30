@@ -283,8 +283,8 @@ final class DuelRounds extends i {
         if (hadStarted && telemetry != null) {
             event.add("combat", telemetry.summary());
             if (telemetryEnabled) {
-                announce(telemetry.chat(0, duration));
-                announce(telemetry.chat(1, duration));
+                String report = telemetry.botChat();
+                if (report != null) announce(report);
             }
         }
         telemetry = null;

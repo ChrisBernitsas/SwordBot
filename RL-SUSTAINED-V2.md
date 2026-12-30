@@ -143,3 +143,38 @@ python3 -B -m learning.sustained_progress out/sustained-v2-native-overnight-2026
 For an active run, substitute its directory and add `--watch 10` to refresh every ten
 seconds. Ctrl-C exits the reader. Copied finish markers from earlier segments are replaced
 in the display when a later resume is logged.
+
+## Next league and native collection design
+
+The [162M live and cadence review](SUSTAINED-V2-LIVE-162-RESULTS.md) measures which
+fight improvements survive capped click budgets and gives the design for a matched
+fixed-cap, random-cap and staged-cap experiment. Start there before changing the
+continuation configuration.
+
+Use independent lineages with predominantly current and historical self-play after
+foundation gates. Keep an immutable reference floor and an evaluation-only bank.
+League snapshots and specialist exploiters should compete for places based on reciprocal
+results, with a sampling floor to preserve strategically different opponents.
+
+The next throughput increment is per-arena or per-role combat schema parameters,
+automatic native resets with indexed seeds, then fixed-length rollout fragments. The
+native V2 encoder currently takes one CPS limit per wave. First validate mixed
+limits against Python in the same batch. Separate arena width from PPO decision count,
+maintain per-arena packet/observation history across fragment boundaries, and bootstrap
+the critic at administrative or collection cuts. Keep genuine terminal loss handling
+separate. Freeze acting weights during collection and explicitly handle the transition
+to a new snapshot on continuing arenas. Never label a rollout break a defeat.
+
+Measure warmed widths 96, 128, 256, 512 and 1024 and compare collection, inference,
+PPO, resets and RSS at matched data volume. Batch historical inference by snapshot,
+retaining independently seeded opponent assignments even when grouping decisions.
+Use rotating cohorts of snapshots to avoid sparse historical inference batches.
+Count reciprocal competitive improvement per million server ticks and per wall-hour
+before adopting a faster collector. The upstream array/reset architecture is useful
+without assuming its reported steps/s transfer to packet-causal SwordBot.
+
+Keep terrain and goalless/waiting behavior as separate holdouts while validating
+platforms, bridges, missing floor, edge sneak, knockback and voids against the Python
+reference and later owned-localhost traces. Progress from flat-ground rehearsal to
+terrain duels, then block placement after inventory, held-item and block update parity.
+All existing validated combat actions and client-visible observation rules still apply.

@@ -48,7 +48,7 @@ class LocalLatencyTests(unittest.IsolatedAsyncioTestCase):
                      "requires test.sh's compiled Java fixture and Torch")
 class LiveSustainedParityTests(unittest.TestCase):
     def test_export_rollout_features_logits_and_actions(self):
-        for cps in (8, 10, 12, 20, 30):
+        for cps in (4, 6, 8, 10, 12, 15, 20, 30):
             with self.subTest(cps=cps):
                 check_parity(cps=cps)
 
@@ -131,5 +131,5 @@ def check_parity(checkpoint=None, *, cps=30):
 
 if __name__ == "__main__":
     import sys
-    for cps in (8, 10, 12, 20, 30):
+    for cps in (4, 6, 8, 10, 12, 15, 20, 30):
         check_parity(Path(sys.argv[1]), cps=cps)

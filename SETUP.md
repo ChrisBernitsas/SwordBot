@@ -274,22 +274,30 @@ An in-place overwrite reproduced the original `NoClassDefFoundError` for
 
 ### Combat chat and CPS
 
-Combat chat is on by default. It shows accepted/rejected damage, overrides, critical signatures, blocked
-damage under the unenchanted damage model, sprint clears and later sprint reports, and mean S12
-velocity. Local per-round summaries distinguish physical human CPS from V2 requested CPS,
-and mark candidate W-taps and jumps following velocity receipt. The jump delay ends at the first
-observed airborne sample. Confirmation of vanilla phase ordering and displacement comes from
-the recording analysis. Use `/round telemetry off` to hide chat summaries or
-`/round telemetry on` to restore them. Structured recordings continue in either case.
+Combat chat is on by default. At round end it reports only bot damage-saving blocks and
+bot sprint resets that led to another accepted sprint hit. A reset needs an accepted
+sprint hit that clears sprint, a confirmed sprint restart within four server ticks, and
+another accepted sprint hit within 20 ticks without an intervening stop-sprint report.
+The server cannot confirm which key caused a sprint restart. A raised sword or a
+blocked contact that saves no health stays out of chat. “HP saved” compares observed
+health loss with the same accepted damage without a block, including the lethal HP clamp.
+This calculation applies to the managed unenchanted combat presets.
 
-Use `/round cps 8`, `/round cps 10`, `/round cps 12`, `/round cps 20`, or
-`/round cps 30` between rounds. Any integer from 1 to 30 is accepted. The default is 30.
+Use `/round telemetry off` to hide combat chat or `/round telemetry on` to restore it.
+Both settings preserve server attack outcomes, critical signatures, overrides, velocity,
+blocking and sprint diagnostics, and local input summaries in the recordings. Local
+summaries distinguish physical human CPS from V2 requested CPS, and retain candidate
+W-taps and receipt-to-airborne jump timings.
+
+Use `/round cps N` between rounds. The matched evaluation caps are 4, 6, 8, 10, 12, 15,
+20 and 30. Any integer from 1 to 30 is accepted. The default is 30.
 The cap counts queued attack presses, including misses and attacks rejected by the server,
 in the trailing second of client time. The bot still queues at most three presses per
 client tick. Scripted bots and V3/V4 retain their single-press actions. V2 receives the
 configured cap, remaining clicks and next refill time in its existing observation fields,
-and masks unaffordable attack counts before greedy or sampled inference. A round starts
-with a fresh budget. Round markers record `bot_cps`, and `/round status` shows the current cap.
+and masks unaffordable attack counts before greedy or sampled inference. New V2 client
+recordings include the exact decision clock used by the budget. A round starts with a
+fresh budget. Round markers record `bot_cps`, and `/round status` shows the current cap.
 The checkpoint files and their training configuration stay as saved; lower caps change
 the observations and available actions at evaluation time.
 
@@ -304,10 +312,11 @@ To verify Python inference from future captures, use the checkpoint paths from t
 "$PY" -B -m diagnostics.sustained_policy --replay /path/to/oneclient-recording.jsonl "$A" "$B"
 ```
 
-The A162 and B162 exports matched the Python simulator's observation rows and selected
-actions on 3,008 decisions across 8, 10, 12, 20 and 30 CPS. The disposable vanilla
-server test verified the kit's actual equipment packets and round markers. The new
-capped settings have yet to be exercised in a managed Lunar/OneClient fight.
+The A162 and B162 exports matched the Python simulator's observations and selected
+actions on 5,170 decisions across all eight evaluation caps. The latest live session
+validated those checkpoints at 30 CPS. The seven lower caps have Java/Python parity
+coverage and await managed Lunar/OneClient fight coverage. The disposable vanilla
+test verifies actual equipment packets and confirms the two combat chat summaries.
 
 The locally bundled `out/sustained-v2-bot.jar` contains both actors. The launcher rebuilds
 and bundles them from the paths supplied. Round recordings and checkpoints stay local.

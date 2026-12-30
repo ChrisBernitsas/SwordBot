@@ -251,7 +251,7 @@ public class SwordBot {
         float pitch = own.rotationPitch;
         own.setAngles(v2.yaw[a[0]], -v2.pitch[a[1]]);
         v2.remember(a, pitch, own.rotationPitch);
-        recorder.policyDecision(policyName, v2Reset, new double[0], features, draws, a);
+        recorder.policyDecision(policyName, v2Reset, new double[0], features, draws, a, now);
         v2Reset = false;
         GameSettings keys = mc.gameSettings;
         hold(keys.keyBindForward, a[2] == 1);
