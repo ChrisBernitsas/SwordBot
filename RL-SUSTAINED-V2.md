@@ -118,3 +118,13 @@ To continue the original run on Python, omit the last three collector options an
 ### Continuation verification
 
 A small deterministic two-lineage test executed real PPO updates and both collectors. Splitting at 15 updates reproduced uninterrupted Python weights, Adam state, scenario streams, counters, archive labels and evaluation coverage exactly. Switching the continuation to native reproduced the training scenario stream and outcomes and matched final weights and optimizer tensors within an absolute tolerance of 0.000005. Small synthetic evaluator rows forced gates, evaluation and archive transitions within the test budget. The test also checks live-PID rejection, uncommitted log-tail recovery, source immutability, incompatible options, and reconstruction of a legacy gate transition logged after a checkpoint. The original active run's configuration and frozen hashes were verified read-only. Its final snapshots were left for post-run import.
+
+### Decision after the first live evaluation
+
+See [Sustained V2 live results](SUSTAINED-V2-LIVE-RESULTS.md). The staged native run remains a
+matched continuation from the immutable final checkpoints. Use a 70M total tick cap per lineage,
+96 complete bouts per update and native width 96. Keep the original 30 CPS/three-press schema for
+this continuation. Compare 8/12/20/30 CPS on fixed evaluation banks separately. A subsequent,
+explicit curriculum revision can allocate a minority of the existing scripted share to held-in
+re-entry, blocker and spacer challenges. The independent suite's reserved combinations and final
+promotion holdout stay outside checkpoint selection and training.

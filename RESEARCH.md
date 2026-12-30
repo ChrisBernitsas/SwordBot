@@ -22,3 +22,13 @@ The original [handoff](swordbot-handoff.md) and [project notes](AGENTS.md) retai
 | [MouseDelayFix](https://github.com/prplz/MouseDelayFix) | The archived project's README connects MC-67665 to the local player's yaw source. It describes overriding the local look method to use current player yaw. | Relevant precedent for a narrow simulator switch. The source does not establish that either tested client runs this mod or uses any particular patch. SwordBot's switch is based on its own mapped and live comparisons. | No license grant identified in the repository listing. Reference only. |
 
 The local MCP stable 22 runtime also establishes sneak and sword-use paths, armor slot points and the raw Sharpness, Knockback and Protection helpers. The [first Bedwars stage](BEDWARS-ACTIONS.md#evidence) records mapped and archived localhost checks and the remaining enchantment test matrix.
+
+### Independent PvP evaluation package
+
+User-provided local archive ~/Downloads/pvp_eval.zip, SHA-256
+43f63a75c991c1b6b0c2b89882e40660c4024ae72750cffad8728ec5eb54f14e. Its
+opponents choose actions from client-visible observations and reuse SwordBot's scheduler.
+The archive specifies no license and has no public source URL. The original is archived
+locally and none of its implementation is vendored. Its complete quick panel, deterministic
+mechanics checks, and limitations are documented in [Sustained V2 live results](SUSTAINED-V2-LIVE-RESULTS.md).
+Hold the unseen profiles and all hash-reserved strategy combinations out of training.

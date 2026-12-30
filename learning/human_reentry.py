@@ -204,3 +204,71 @@ class TunedSpacer:
         return DuelAction(MovementInput(forward=forward == 1, back=forward == 2, jump=jump, sprint=True),
                           yaw, pitch, attack_presses=attack,
                           right_click=RightClick(int(block and not own.blocking), block))
+
+
+class HumanReentryLive:
+    """Observation-only retreat, descending re-entry, and block/backstep variant."""
+
+    def __init__(self, seed=0):
+        self.side = Random(seed).choice((-1, 1))
+        self.phase = "approach"
+        self.age = 0
+        self.tick = 0
+        self.last_tap = -100
+        self.left_ground = False
+
+    def enter(self, phase):
+        self.phase, self.age = phase, 0
+        if phase == "strike":
+            self.left_ground = False
+        if phase == "exit":
+            self.side = -self.side
+
+    def act(self, observation):
+        own, other = observation.own, observation.opponent
+        dx, _, dz, gap, error, pitch_error = bearing(observation)
+        ground = own.movement.on_ground
+        vx, vy, vz = own.movement.velocity
+        outward = -(vx * dx + vz * dz) / gap if gap else 0.
+        self.tick += 1
+        self.age += 1
+        if self.phase == "exit" and ((self.age >= 6 and gap >= 7.8) or self.age >= 30):
+            self.enter("approach")
+        if self.phase == "backstep" and (gap >= 4.2 or self.age >= 7):
+            self.enter("exit")
+
+        forward, back, jump, use, tap = True, False, False, False, False
+        if self.phase == "approach":
+            if gap <= 6.0 and ground and abs(error) <= 28:
+                jump = True
+                self.enter("strike")
+            elif gap <= 3.2 and abs(error) <= 30:
+                tap = not ground and vy < 0
+        elif self.phase == "strike":
+            self.left_ground |= not ground
+            tap = (not ground and vy < -.04) or (ground and self.left_ground)
+            if self.age >= 18:
+                self.enter("backstep")
+        elif self.phase == "backstep":
+            forward, back = False, True
+            # Hold S while keeping aim. Release block when a follow-up is available.
+            tap = other.hurt_time <= 2
+            use = gap <= 3.35 and (self.age <= 2 or (outward > .12 and not tap))
+        elif self.phase == "exit":
+            error = wrap(error + 180 + 9 * self.side)
+            pitch_error = -own.pitch
+            forward, back = abs(error) <= 90, abs(error) > 90
+            jump = ground and abs(error) <= 24 and gap >= 3.1 and self.age >= 2
+
+        yaw, pitch = turn(own.yaw, own.pitch, error, pitch_error, 90)
+        selected = (tap and not use and not own.blocking and self.tick - self.last_tap >= 2
+                    and has_pick(observation, yaw, pitch))
+        if selected:
+            self.last_tap = self.tick
+            if self.phase in ("approach", "strike"):
+                # Dispatch attack first, then sword use. The next decision holds S.
+                self.enter("backstep")
+                use = True
+        return DuelAction(MovementInput(forward=forward, back=back, jump=jump, sprint=not back),
+                          yaw, pitch, attack_presses=int(selected),
+                          right_click=RightClick(int(use and not own.blocking), use))

@@ -17,8 +17,8 @@ class CombatAnalysisTests(unittest.TestCase):
                 rows.append(dict(type="velocity_send", player=2, target=2))
             rows.append(dict(type="attack_end", player=1, target=2))
         hits = list(attacks(rows))
-        self.assertEqual([classify(b, e) for _, b, e, _ in hits], ["fresh", "override", "rejected"])
-        self.assertEqual([len(w) for *_, w in hits], [1, 0, 0])
+        self.assertEqual([classify(b, e) for _, b, e, _, _ in hits], ["fresh", "override", "rejected"])
+        self.assertEqual([len(w) for _, _, _, w, _ in hits], [1, 0, 0])
         with self.assertRaisesRegex(ValueError, "incomplete"):
             list(attacks(rows[:-1]))
 

@@ -192,3 +192,12 @@ A friend of the user raised: how to handle different ping ranges, how to simulat
 self-play could stall (both sides waiting). Sections 8 and 10 answer these.
 
 This is not Mineflayer: the bot is a mod inside a real game client.
+
+## 14. Sustained V2 managed evaluation
+
+[The V2 live report](SUSTAINED-V2-LIVE-RESULTS.md) records 39 active human-vs-policy rounds,
+separate preliminary controls, the independent opponent panel, capped-CPS comparisons and the
+first alternate human-reentry controller. Use [SETUP.md](SETUP.md#sustained-v2-rounds) for
+localhost-only in-game latency, equipment and chat telemetry commands. The frozen lineages,
+continuation launcher, and final promotion holdout stay local. The extracted independent suite is
+evaluation-only for reserved profiles.

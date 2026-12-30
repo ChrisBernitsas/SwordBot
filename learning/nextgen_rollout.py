@@ -104,6 +104,9 @@ def opponent_for(name, seed, frozen, sampled):
         return Retaliator(name, seed).act
     if name == "FourRule":
         return FourRuleOpponent(frozen["B-73907"], seed, sampled=sampled).act
+    if name == "HumanReentryLive":
+        from learning.human_reentry import HumanReentryLive
+        return HumanReentryLive(seed).act
     if name == "P4":
         return PracticeHacker(seed).act
     if name in frozen:

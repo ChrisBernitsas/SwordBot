@@ -4,6 +4,7 @@ import argparse
 from bisect import bisect_left, bisect_right
 from collections import Counter
 import csv
+from itertools import chain
 import json
 from math import atan2, cos, degrees, hypot, radians, sin
 from pathlib import Path
@@ -116,10 +117,11 @@ def describe(samples, events, hits, start, finish, reclosed):
                 max_pitch=max((abs(p) for _, p in turns), default=0.))
 
 
-def analyze(folder):
-    with (folder / "analysis.jsonl").open() as stream:
+def analyze(folder, *, analysis_path=None, capture_paths=None):
+    with (analysis_path or folder / "analysis.jsonl").open() as stream:
         compact = list(map(json.loads, stream))
-    traces = [rounds(folder / f"{name}.jsonl") for name in ("server", "lunar", "oneclient")]
+    paths = capture_paths or [[folder / f"{name}.jsonl"] for name in ("server", "lunar", "oneclient")]
+    traces = [chain.from_iterable(rounds(path) for path in role) for role in paths]
     for report, server, human, bot in zip(compact, *traces, strict=True):
         start, rows, end = server
         round_id = start["round_id"]
@@ -152,12 +154,23 @@ def analyze(folder):
             peak = max(frames[a:b + 1], key=lambda p: p["gap"])
             i = bisect_left(sample_times, setup_ms)
             j = bisect_right(sample_times, contact_end)
+            # Estimate each player's contribution to net closure along the peak-to-contact line.
+            dx, dz = (p - q for p, q in zip(peak["bot"]["pos"][::2], peak["human"]["pos"][::2]))
+            closure = {}
+            for role, data, direction in (("human", samples, 1), ("bot", bot_samples, -1)):
+                x, z = (p - q for p, q in zip(last[role]["pos"][::2], peak[role]["pos"][::2]))
+                approach = [p for p in data if peak["ms"] <= p["ms"] <= last["ms"] and p["gap"] is not None]
+                closure[role] = dict(projection=direction * (x * dx + z * dz) / peak["gap"],
+                                     ticks=len(approach),
+                                     forward=sum(p["keys"]["w"] for p in approach),
+                                     up=sum(p["me"]["pitch"] <= -15 for p in approach),
+                                     grounded_jump_input=sum(p["keys"]["jump"] and p["me"]["ground"] for p in approach))
             phases.append(dict(number=number, exit=first["tick"], peak=peak["tick"], reentry=last["tick"] if closed else None,
                                exit_ms=first["ms"], peak_ms=peak["ms"], end_ms=last["ms"],
                                end_contact_ms=contact_end, ticks=b-a, peak_gap=peak["gap"], **details,
                                human_samples=[p["seq"] for p in samples[i:j]],
                                server_samples=[p["seq"] for p in frames[max(0, a-5):b+1]],
-                               hit_handlers=[h["seq"] for h in hits]))
+                               closure=closure, hit_handlers=[h["seq"] for h in hits]))
         visible = [p for p in samples if p["gap"] is not None]
         # Missing recorder visibility ends a continuous client distance segment.
         visible_spans = []
@@ -193,14 +206,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
     parser.add_argument("--scorecard", action="store_true", help="emit one CSV row per server excursion")
+    parser.add_argument("--analysis", type=Path)
+    parser.add_argument("--server", type=Path)
+    parser.add_argument("--lunar", type=Path, action="append")
+    parser.add_argument("--oneclient", type=Path, action="append")
     args = parser.parse_args()
+    paths = None
+    if args.server or args.lunar or args.oneclient:
+        if not (args.server and args.lunar and args.oneclient):
+            parser.error("segmented captures require all three roles")
+        paths = [[args.server], args.lunar, args.oneclient]
     fields = ("number", "exit", "peak", "reentry", "ticks", "peak_gap", "reclosed", "evidence",
               "away_samples", "sprint_away", "away_with_recent_velocity", "block_samples", "first_accepted",
               "first_critical", "damage_margin", "max_yaw", "max_pitch", "hit_handlers")
     writer = csv.writer(sys.stdout)
     if args.scorecard:
         writer.writerow(("round", "opponent", "result", *fields))
-    for row in analyze(args.capture):
+    for row in analyze(args.capture, analysis_path=args.analysis, capture_paths=paths):
         if args.scorecard:
             for item in row["phases"]:
                 writer.writerow((row["round"], row["opponent"], row["result"], *(item[k] for k in fields)))
