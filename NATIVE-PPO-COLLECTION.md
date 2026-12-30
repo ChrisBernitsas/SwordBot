@@ -1,6 +1,6 @@
 # Native V2 PPO collection
 
-The sustained V2 runner supports opt-in native training collection through `--rollout-backend native --native-library out/wave-ppo.so`. Python is the default and continues to run the gates and evaluation in either mode. No ongoing run needs to be restarted. The native implementation uses ABI 5.
+The sustained V2 runner supports opt-in native training collection through `--rollout-backend native --native-library out/wave-ppo.so`. Python is the default and continues to run the gates and evaluation in either mode. No ongoing run needs to be restarted. The collector was introduced with ABI 5. On the [Stage 1 terrain branch](TERRAIN-STAGE1.md), rebuild for ABI 6.
 
 A wave advances each arena to its next causal decision boundary. C++ encodes V2 observations, the rolling click mask and the legacy feature lane used by the privileged critic and migrated actor. Opponent health and the critic's time feature are emitted through a separate buffer used only in PPO. The actor is given applied client state and retains the previous unknown-RTT semantics even when transport delay is configured. The training wave groups V2 inference by immutable model, so the learner and current-policy self-play can share a batch while archived V2 lineages use their own batches. Archived V1 opponents retain their original encoders and per-duel sampling. Recurrent archives carry separate hidden state per duel. Scripted opponents, including the composite FourRule controller, still run in Python and receive client-visible state.
 

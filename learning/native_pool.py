@@ -1,4 +1,4 @@
-"""Persistent flat-floor V2 arenas with learner-decision-count PPO fragments."""
+"""Persistent static-world V2 arenas with learner-decision-count PPO fragments."""
 
 import ctypes as c
 from collections import defaultdict
@@ -8,14 +8,15 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from learning.bedwars_rollout import historical_batch
+from learning.bedwars_rollout import historical_batch, historical_choices
 from learning.league_sequence_ppo import selected_log_probs
 from learning.native_rollout import link_random, pack_command, training_setups, visible_state
 from learning.nextgen_rollout import Game
 from physics.duel import TargetingYaw
 from physics.native_event_wave import (CombatSeed, Command, EventWave, Int, LEGACY_WIDTH, LinkRandom, Plan,
-                                       PolicySpec, RandomState, Request, Span, State, Time, initial_state)
+                                       Deadline, PolicySpec, RandomState, Request, Span, State, Tile, Time, initial_state)
 from physics.movement import FlatGround
+from physics.terrain import Terrain
 from physics.timing import ClientFrameClock
 
 BYTE = c.c_uint8
@@ -42,14 +43,17 @@ class PoolInputs:
         self.link_random = (LinkRandom * width)()
         self.plans = (Plan * width)()
         self.clocks = (PoolSchedule * width)()
+        tiles = []
         for i, game in enumerate(games):
             scheduler = game.scheduler
             duel = scheduler.duel
             server = scheduler._server_clock
+            config, world = duel._config, duel._world
             if (game.ticks or duel.outcome is not None or duel._config.targeting_yaw != TargetingYaw.BODY
-                    or type(duel._world) is not FlatGround or server.intervals_ns or server.jitter_ns
+                    or type(world) not in (FlatGround, Terrain) or config.max_ticks is None
+                    or config.administrative_limit or server.intervals_ns or server.jitter_ns
                     or scheduler._delay_ns is not None):
-                raise ValueError("pool requires fresh flat-ground body-yaw duels with fixed server deadlines")
+                raise ValueError("pool requires fresh static-world body-yaw duels with fixed scored deadlines")
             clock = self.clocks[i]
             clock.server_phase, clock.server_period = server.phase_ns, server.period_ns
             for p, client in enumerate(scheduler._client_clocks):
@@ -67,12 +71,18 @@ class PoolInputs:
             self.link_random[i] = link_random(scheduler)
             plan = self.plans[i]
             plan.deadlines = Span(0, duel._config.max_ticks)
-            plan.floor, plan.slipperiness = duel._world.height, duel._world.slipperiness
+            plan.floor, plan.slipperiness = world.height, world.slipperiness
+            plan.end = Deadline.LEGACY_TIMEOUT
+            if isinstance(world, Terrain):
+                plan.terrain, plan.void_y = True, world.void_y
+                plan.platforms = Span(len(tiles), len(world.solids))
+                tiles.extend(Tile(*b.minimum, *b.maximum) for b in world.solids)
             plan.outbound[:] = [link.outbound_ns for link in links]
             plan.inbound[:] = [link.inbound_ns for link in links]
             plan.first_player = scheduler._client_order[0]
             plan.tracker = 2
             plan.combat = 1
+        self.tiles = (Tile * len(tiles))(*tiles)
 
 
 class NativeArenaPool(EventWave):
@@ -84,7 +94,7 @@ class NativeArenaPool(EventWave):
         try:
             self.lib.swordbot_wave_reset_slots.argtypes = [c.c_void_p, c.POINTER(Int), c.POINTER(State),
                 c.POINTER(Plan), c.POINTER(CombatSeed), c.POINTER(LinkRandom), c.POINTER(PoolSchedule),
-                c.POINTER(Int), c.c_size_t]
+                c.POINTER(Int), c.c_size_t, c.POINTER(Tile), c.c_size_t]
             self.lib.swordbot_wave_ready_pool.argtypes = [c.c_void_p, c.POINTER(BYTE), c.POINTER(c.POINTER(Request)), c.POINTER(c.POINTER(Int)),
                 c.POINTER(c.POINTER(FLOAT)), c.POINTER(c.POINTER(BYTE))]
             self.lib.swordbot_wave_ready_pool.restype = c.c_int64
@@ -120,7 +130,7 @@ class NativeArenaPool(EventWave):
             raise ValueError("expected unique reset slots, initial states and two caps per slot")
         result = self.lib.swordbot_wave_reset_slots(self.handle, (Int * len(slots))(*slots), inputs.states,
             inputs.plans, inputs.combat_seeds, inputs.link_random, inputs.clocks,
-            (Int * len(caps))(*caps), len(slots))
+            (Int * len(caps))(*caps), len(slots), inputs.tiles, len(inputs.tiles))
         self._check_count(result)
         if not result:
             raise ValueError("invalid pool reset or pending inputs")
@@ -128,7 +138,7 @@ class NativeArenaPool(EventWave):
     def frontier(self, active):
         count = self.lib.swordbot_wave_ready_pool(self.handle, active, c.byref(self._requests), c.byref(self._routes), c.byref(self._visible), c.byref(self._mask))
         self._check_count(count)
-        self._policy_count = count
+        self._request_count = self._policy_count = count
         if not count:
             return None
         width = self.inputs.policy.features
@@ -154,6 +164,7 @@ class NativeArenaPool(EventWave):
         self._check_count(result)
         if not result:
             raise RuntimeError("resident pool received an invalid action")
+        self._request_count = self._policy_count = 0
 
     def status(self):
         self.lib.swordbot_wave_status(self.handle, self._ticks, self._outcomes)
@@ -227,12 +238,12 @@ def infer(actor, values, draws, device, log_rows):
 class FragmentCollector:
     """Keep clocks, feedback history, RNG and packet state across learner updates."""
 
-    def __init__(self, library, actor, width, make_assignment, *, sampled=True, fast_sample=True, profile=None):
+    def __init__(self, library, actor, width, make_assignment, *, sampled=True, fast_sample=True, native_history=True, profile=None):
         if width < 1 or actor.arm != "D":
             raise ValueError("the fragment collector expects a positive width and an independent V2 actor")
         self.library, self.actor, self.spec = library, actor, actor.spec
         self.make_assignment = make_assignment
-        self.sampled, self.fast_sample = sampled, fast_sample
+        self.sampled, self.fast_sample, self.native_history = sampled, fast_sample, native_history
         self.profile = defaultdict(float) if profile is None else profile
         self.games = [None] * width
         self.draws = [[None, None] for _ in range(width)]
@@ -321,7 +332,7 @@ class FragmentCollector:
                         terminal[i, last[i]] = True
                     completed.append(dict(seed=g.job.seed, side=g.player, rival=g.job.rival, band=g.job.band,
                                           armor=g.armor, rtt=g.rtt, cps=self.caps[i][g.player],
-                                          win=bool(win), timeouts=bool(winner == -1), ticks=int(ticks[i])))
+                                          win=bool(win), timeouts=bool(winner == -1), draw=bool(winner == -4), ticks=int(ticks[i])))
                     total_ticks += int(ticks[i])
                 last[resets] = -1
                 running[resets[count[resets] == length]] = 0
@@ -346,7 +357,7 @@ class FragmentCollector:
                 next_critic[indices] = extras[done]
                 bootstrap[indices] = True
                 running[indices] = 0
-            v2, historical = defaultdict(list), defaultdict(list)
+            v2, historical, native_historical = defaultdict(list), defaultdict(list), defaultdict(list)
             # Learner requests share one actor. Resolve objects only on opponent lanes.
             v2[self.actor] = np.flatnonzero(own & ~done)
             v2_rivals = defaultdict(list)
@@ -356,6 +367,11 @@ class FragmentCollector:
                 client = g.players.get(player)
                 if client is not None:
                     v2_rivals[client.actor].append(j)
+                    continue
+                old = g.historical
+                if self.native_history and old is not None and old.expanded:
+                    wave.dispatch[j] = 3
+                    native_historical[old.model].append((j,old))
                     continue
                 wave.dispatch[j] = 1
                 obs = visible_state(wave._requests[j], self.armors[i])
@@ -400,6 +416,13 @@ class FragmentCollector:
                     last[i] = position
                     count[i] += 1
                 self.profile["packing_s"] += perf_counter() - start
+            for model, group in native_historical.items():
+                start = perf_counter()
+                ids, rivals = zip(*group, strict=True)
+                indices = list(ids)
+                picks = historical_choices(model,rivals,rows[indices,:LEGACY_WIDTH])
+                wave.choices[indices] = picks.to(torch.int32)
+                self.profile["historical_inference_s"] += perf_counter() - start
             for model, group in historical.items():
                 start = perf_counter()
                 actions = historical_batch(model, [(rival, obs) for _, rival, obs in group])

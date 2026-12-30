@@ -39,6 +39,8 @@ def fixture(game):
     if game.ticks or duel.outcome is not None:
         raise ValueError("native collection requires a fresh game")
     config = duel._config
+    if config.terrain is not None or config.max_ticks is None or config.administrative_limit:
+        raise ValueError("the sustained V2 collector requires finite legacy flat-ground duels")
     now = scheduler._next_server
     deadlines = []
     for i in range(config.max_ticks):

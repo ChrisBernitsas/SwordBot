@@ -351,7 +351,7 @@ class DuelScheduler:
                 yaw, pitch = (state.yaw, state.pitch) if payload.look is None else payload.look
                 report = MovementReport(player, feet, payload.on_ground, yaw, pitch, None)
                 if not state.damage.dead:
-                    self.duel._accept_movement(report)
+                    self.duel._accept_movement(report, scheduled=True)
                     if self._arm_server is not None:
                         self._arm_server[player].tick()
                 ordered.append(report)

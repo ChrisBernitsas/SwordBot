@@ -38,7 +38,7 @@ def held(row):
                          jump=keys["jump"], sprint=keys["sprint"] or row["me"]["sprinting"])
 
 
-def tracked_actions(samples, events, index, learned):
+def tracked_actions(samples, events, index, learned, *, attack_cap=1):
     """Open-loop inputs, with no subsequent pose injection.
 
     The physical client control aggregates attack/use edges by local tick.
@@ -70,7 +70,7 @@ def tracked_actions(samples, events, index, learned):
         bindings = edges.get(after["tick"], ())
         return DuelAction(held(after), own.yaw + wrap(after["me"]["yaw"] - before["me"]["yaw"]),
                           max(-90., min(90., own.pitch + after["me"]["pitch"] - before["me"]["pitch"])),
-                          attack_presses=min(1, bindings.count("attack")), attack_held=keys["attack"] and not learned,
+                          attack_presses=min(attack_cap, bindings.count("attack")), attack_held=keys["attack"] and not learned,
                           right_click=RightClick(int("use" in bindings or after["tick"] in starts), keys["use"]))
 
     return act

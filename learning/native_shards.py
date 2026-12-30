@@ -1,0 +1,143 @@
+"""Optional persistent rollout workers with one parent PPO learner."""
+
+from collections import defaultdict
+from dataclasses import fields
+from multiprocessing import get_context
+from time import perf_counter
+import traceback
+
+import torch
+
+from learning.bedwars_rollout import load_snapshot
+from learning.native_pool import Fragment, FragmentCollector
+from learning.native_pool_league import ActiveArchive, PoolLeague, load_actor
+from learning.native_ppo_benchmark import peak_mib
+from learning.nextgen_pilot import references
+from learning.sustained_resume import read_resume
+from physics.native_event_wave import LEGACY_WIDTH
+
+TENSORS = tuple(f.name for f in fields(Fragment) if f.name not in ("ticks","completed"))
+
+
+def storage(actor, width, length, workers):
+    size = LEGACY_WIDTH + actor.spec.features + actor.spec.sizes[6]
+    batch = (width//workers, length)
+    forms = ((batch+(size,), torch.float32), (batch+(3,), torch.float32),
+             (batch+(len(actor.spec.sizes),),torch.int64), (batch,torch.float32),
+             (batch,torch.float32), (batch,torch.bool), ((batch[0],size),torch.float32),
+             ((batch[0],3),torch.float32), ((batch[0],),torch.bool))
+    return {name:torch.empty((workers,*shape),dtype=dtype).share_memory_()
+            for name,(shape,dtype) in zip(TENSORS,forms,strict=True)}
+
+
+def worker(link, source, library, width, shard, shards, learner_state, buffers, native_history):
+    try:
+        torch.set_num_threads(1)
+        run = read_resume(source)
+        own, other = run.states[:2]
+        _, actor = load_actor(source/f'v2-{own["seed"]}-{own["ticks"]:09d}.pt', None)
+        _, peer = load_actor(source/f'v2-{other["seed"]}-{other["ticks"]:09d}.pt', actor.spec)
+        frozen = {k:load_snapshot(v) for k,v in references().items()}
+        archive = ActiveArchive(run.archive, actor.spec, 40819)
+        archive.rotate()
+        profile = defaultdict(float)
+        schedule = PoolLeague(actor,frozen,archive,width=width,seed=409141,peer=peer,shard=shard,shards=shards)
+        with FragmentCollector(library,actor,width,schedule,profile=profile,native_history=native_history) as collector:
+            link.send(("ready",profile["initialization_s"]))
+            while True:
+                message = link.recv()
+                if message is None:
+                    break
+                length, rotate = message
+                if rotate:
+                    archive.rotate()
+                profile.clear()
+                begin = perf_counter()
+                actor.load_state_dict(learner_state)
+                profile["snapshot_s"] = perf_counter()-begin
+                fragment = collector.collect(length)
+                begin = perf_counter()
+                for name, target in buffers.items():
+                    target.copy_(getattr(fragment,name))
+                profile["publish_s"] = perf_counter()-begin
+                link.send(("data",(fragment.ticks,fragment.completed,dict(profile),peak_mib())))
+    except (EOFError, BrokenPipeError):
+        pass
+    except Exception:
+        link.send(("error",traceback.format_exc()))
+    finally:
+        link.close()
+
+
+class ShardedCollector:
+    """One immutable shared snapshot and indexed output buffers per rollout.
+
+    Workers keep their own inference modules, clocks, RNG and archived opponents.
+    The parent does a single PPO update in global arena order.
+    """
+
+    def __init__(self, source, library, actor, width, length, workers, *, native_history=True):
+        if workers < 2 or width < workers or width % workers:
+            raise ValueError("parallel width must divide evenly across at least two workers")
+        self.actor, self.length = actor, length
+        self.state = {name:v.detach().clone().share_memory_() for name,v in actor.state_dict().items()}
+        self.buffers = storage(actor,width,length,workers)
+        self.processes = []
+        context = get_context("spawn")
+        try:
+            for i in range(workers):
+                parent, child = context.Pipe()
+                local = {name:rows[i] for name,rows in self.buffers.items()}
+                process = context.Process(target=worker,args=(child,source,library,width//workers,i,
+                                          workers,self.state,local,native_history))
+                process.start()
+                child.close()
+                self.processes.append((process,parent))
+            self.setup = [self.receive(link,"ready") for _,link in self.processes]
+        except BaseException:
+            self.close()
+            raise
+
+    @staticmethod
+    def receive(link, expected):
+        if not link.poll(120):
+            raise TimeoutError(f"native shard did not send {expected}")
+        kind, value = link.recv()
+        if kind != expected:
+            raise RuntimeError(f"native shard failed while waiting for {expected}\n{value}")
+        return value
+
+    def collect(self, *, rotate=False):
+        started = perf_counter()
+        for name,v in self.actor.state_dict().items():
+            self.state[name].copy_(v)
+        for _,link in self.processes:
+            link.send((self.length,rotate))
+        result = [self.receive(link,"data") for _,link in self.processes]
+        received = perf_counter()
+        data = {name:rows.transpose(0,1).contiguous().flatten(0,1) for name,rows in self.buffers.items()}
+        ticks = sum(r[0] for r in result)
+        completed = [r for shard in result for r in shard[1]]
+        self.profile = dict(snapshot_and_barrier_s=received-started, merge_s=perf_counter()-received,
+                            worker_peak_rss_mib=[r[3] for r in result], worker=[r[2] for r in result])
+        return Fragment(**data,ticks=ticks,completed=completed)
+
+    def close(self):
+        for _,link in self.processes:
+            try:
+                link.send(None)
+            except (BrokenPipeError, OSError):
+                pass
+            link.close()
+        for process,_ in self.processes:
+            process.join(5)
+            if process.is_alive():
+                process.terminate()
+                process.join()
+        self.processes.clear()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()

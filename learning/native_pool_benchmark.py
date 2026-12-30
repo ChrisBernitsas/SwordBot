@@ -30,12 +30,24 @@ def run(args):
     learner = Lineage(initial["seed"], spec, initial["critic"], 1, 1, 1)
     learner.restore(initial)
     _, opponent = load_actor(args.source / f'v2-{peer["seed"]}-{peer["ticks"]:09d}.pt', spec)
+    if args.backend == "parity":
+        check_shards(args,resume,learner,opponent,frozen)
+        return
     profile = defaultdict(float)
     opponents = ActiveArchive(resume.archive, spec, 40819)
     selected = opponents.rotate()
-    schedule = PoolLeague(learner.actor, frozen, opponents, width=args.width, seed=409141, peer=opponent)
-    pool = (FragmentCollector(args.library, learner.actor, args.width, schedule, profile=profile, fast_sample=not args.torch_sampling)
+    schedule = PoolLeague(learner.actor, frozen, opponents, width=args.width, seed=409141, peer=opponent,
+                          world_for=bridge_world if args.world == "bridge" else None)
+    pool = (FragmentCollector(args.library, learner.actor, args.width, schedule, profile=profile, fast_sample=not args.torch_sampling, native_history=not args.python_history)
             if args.backend == "pool" else None)
+    sharded = None
+    if args.backend == "shards":
+        from learning.native_shards import ShardedCollector
+
+        started = perf_counter()
+        sharded = ShardedCollector(args.source,args.library,learner.actor,args.width,args.length,args.workers,
+                                   native_history=not args.python_history)
+        profile["initialization_s"] = perf_counter()-started
     first_setup = profile.get("initialization_s", 0.)
     profile.clear()
     try:
@@ -45,8 +57,10 @@ def run(args):
             if step and step % 2 == 0:
                 selected = opponents.rotate()
             begin = perf_counter()
-            if pool:
-                data = pool.collect(args.length)
+            if pool or sharded:
+                data = (pool.collect(args.length) if pool else sharded.collect(rotate=bool(step and step%2==0)))
+                if sharded:
+                    profile.update(sharded.profile)
                 ticks, completed = data.ticks, data.completed
             else:
                 jobs = learner.jobs(args.fights, "peer", selected)
@@ -59,15 +73,17 @@ def run(args):
             collection = perf_counter() - begin
             begin = perf_counter()
             audit = []
-            if pool:
+            if pool or sharded:
                 fit = update_fragment(learner.actor, learner.opt, learner.critic, learner.critic_opt, data,
-                                      seed=initial["seed"] + step, optimizer_audit=audit, profile=profile)
+                                      seed=initial["seed"] + step, optimizer_audit=audit, profile=profile,
+                                      reuse_log_probs=not args.separate_entropy)
             else:
                 fit = update(learner.actor, learner.opt, learner.critic, learner.critic_opt,
                              [b for b in data if b.trajectory], None, seed=initial["seed"] + step,
                              optimizer_audit=audit, profile=profile)
             ppo = perf_counter() - begin
             print(json.dumps(dict(backend=args.backend, repeat=step, width=args.width, threads=args.threads,
+                                  world=args.world, workers=args.workers if sharded else 1,
                                   ticks=ticks, completed=len(completed), collection_s=collection, ppo_s=ppo,
                                   ticks_per_s=ticks/(collection+ppo), profile=profile, rss_mib=peak_mib(),
                                   cache_loads=opponents.loads, active_archives=len(selected),
@@ -80,6 +96,50 @@ def run(args):
     finally:
         if pool:
             pool.close()
+        if sharded:
+            sharded.close()
+
+
+def bridge_world(job):
+    from physics.terrain import bridge_arena
+
+    distance = {"close":3., "approach":8., "long":13.}[job.band]
+    world = bridge_arena(width=(1,2,3)[job.seed%3],length=8,room=6)
+    return world, ((.5,4.,4.-distance/2),(.5,4.,4.+distance/2))
+
+
+def check_shards(args, resume, learner, peer, frozen):
+    from copy import deepcopy
+
+    from learning.native_shards import ShardedCollector, TENSORS
+
+    other = deepcopy(learner)
+    archive = ActiveArchive(resume.archive, learner.actor.spec, 40819)
+    archive.rotate()
+    schedule = PoolLeague(learner.actor, frozen, archive, width=args.width, seed=409141, peer=peer)
+    with FragmentCollector(args.library, learner.actor, args.width, schedule,
+                           native_history=not args.python_history) as single, ShardedCollector(
+        args.source,args.library,other.actor,args.width,args.length,args.workers,
+        native_history=not args.python_history) as parallel:
+        for iteration in range(args.repeats):
+            rotate = bool(iteration and iteration%2==0)
+            if rotate:
+                archive.rotate()
+            a,b = single.collect(args.length),parallel.collect(rotate=rotate)
+            assert a.ticks == b.ticks
+            assert sorted(a.completed,key=lambda r:r["seed"]) == sorted(b.completed,key=lambda r:r["seed"])
+            for name in TENSORS:
+                tol = 5e-6 if name == "log_probs" else 0.
+                torch.testing.assert_close(getattr(a,name),getattr(b,name),rtol=0.,atol=tol)
+            for policy,batch in ((learner,a),(other,b)):
+                update_fragment(policy.actor,policy.opt,policy.critic,policy.critic_opt,batch,
+                                seed=8748+iteration,reuse_log_probs=not args.separate_entropy)
+            for name in ("actor","critic","opt","critic_opt"):
+                torch.testing.assert_close(getattr(learner,name).state_dict(),getattr(other,name).state_dict(),
+                                           rtol=1e-5,atol=2e-6)
+            print(json.dumps(dict(iteration=iteration+1,workers=args.workers,ticks=a.ticks,
+                                  completed=len(a.completed), decisions=a.choices.shape[0]*a.choices.shape[1],
+                                  max_joint_logp_error=(a.log_probs-b.log_probs).abs().max().item())),flush=True)
 
 
 @torch.no_grad()
@@ -122,16 +182,22 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=Path)
     p.add_argument("--library", type=Path, default=Path("out/wave-pool.so"))
-    p.add_argument("--backend", choices=("complete", "pool", "inference"), required=True)
+    p.add_argument("--backend", choices=("complete", "pool", "shards", "inference", "parity"), required=True)
     p.add_argument("--width", type=int, default=128)
     p.add_argument("--length", type=int, default=96)
     p.add_argument("--fights", type=int, default=96)
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--threads", type=int, default=1)
     p.add_argument("--torch-sampling", action="store_true")
+    p.add_argument("--python-history", action="store_true")
+    p.add_argument("--separate-entropy", action="store_true")
+    p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--world", choices=("flat","bridge"), default="flat")
     args = p.parse_args()
     if min(args.width, args.length, args.fights, args.repeats, args.threads) < 1:
         p.error("expected positive benchmark bounds")
+    if args.world != "flat" and args.backend != "pool":
+        p.error("terrain benchmarking requires the single-process resident pool")
     torch.set_num_threads(args.threads)
     run(args)
 

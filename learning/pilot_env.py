@@ -106,7 +106,7 @@ class Match:
 def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4), yaw_offset=15,
              approach_motion=((0., 0.), (0., 0.)), yaw_bias=(0., 0.), max_ticks=MAX_TICKS,
              loadouts=(LoadoutOptions(), LoadoutOptions()), role_rtt_caps=None, role_rtt_ranges=None,
-             equipment_override=None, client_feedback=False):
+             equipment_override=None, client_feedback=False, terrain=None, terrain_spawns=None):
     seeds = Random(seed)
     geometry, transport, clocks = (Random(seeds.getrandbits(64)) for _ in range(3))
     aim_seeds = tuple(seeds.getrandbits(48) for _ in range(2))
@@ -133,11 +133,22 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
     for sign, (radial, lateral) in zip((1, -1), approach_motion, strict=True):
         vx, vz = sign * (radial * u + lateral * v), sign * (radial * v - lateral * u)
         velocity.append((vx or 0., -.0784, vz or 0.))
+    if terrain_spawns is not None:
+        if terrain is None or len(terrain_spawns) != 2 or any(len(feet) != 3 for feet in terrain_spawns):
+            raise ValueError("expected two terrain spawn coordinates")
+        ax, _, az = terrain_spawns[0]
+        bx, _, bz = terrain_spawns[1]
+        yaw = degrees(atan2(ax-bx, bz-az))
+        if any(radial or lateral for radial,lateral in approach_motion):
+            raise ValueError("terrain spawn overrides require zero starting horizontal motion")
+    height = terrain.height if terrain is not None else 4
+    feet = terrain_spawns if terrain_spawns is not None else ((-x, height, -z), (x, height, z))
+    grounded = tuple(terrain is None or terrain.move(pos, (0., -.01, 0.)).clipped_y for pos in feet)
     setups = tuple(
-        PlayerSetup(ClientMovement((sign * x, 4, sign * z), velocity[i], True),
+        PlayerSetup(ClientMovement(feet[i], velocity[i], grounded[i]),
                     PlayerDamageState(health=health), weapon,
                     yaw + i * 180 + geometry.uniform(-yaw_offset, yaw_offset) + yaw_bias[i], armor=armor)
-        for i, (sign, (armor, health, weapon)) in enumerate(zip((-1, 1), equipment))
+        for i, (armor, health, weapon) in enumerate(equipment)
     )
     links = []
     caps = (max_rtt_ms, max_rtt_ms) if role_rtt_caps is None else role_rtt_caps
@@ -156,7 +167,7 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
                    for _ in range(2))
     order = (1, 0) if flipped else (0, 1)
     duel = Duel(*(setups[i] for i in order), seed=seed,
-                config=DuelConfig(max_ticks=max_ticks, targeting_yaw=targeting))
+                config=DuelConfig(max_ticks=max_ticks, targeting_yaw=targeting, terrain=terrain))
     scheduler = DuelScheduler(duel, client_clocks=tuple(frames[i] for i in order),
                               links=tuple(links[i] for i in order), timing_seed=timing_seed, client_order=order,
                               client_feedback=client_feedback)

@@ -84,6 +84,90 @@ class NativePoolTest(unittest.TestCase):
         self.assertGreater(sum(len(f.completed) for f in fragments), 4)
         self.assertGreater(sum(f.ticks for f in fragments), 0)
 
+    def test_terrain_episodes_reset_and_match_reference_rewards(self):
+        from learning.combat_space import CombatSpec
+        from learning.native_pool import ArenaAssignment, FragmentCollector
+        from learning.nextgen_rollout import Game, play_cohort
+        from learning.sustained_v2 import new_actor
+        from physics.terrain import BlockVolume, Terrain, bridge_arena
+
+        bridge = bridge_arena(void_y=-2.)
+        obstacle = replace(bridge, blocks=(BlockVolume((0,4,3),(1,6,4)),))
+        empty = Terrain(void_y=-2.)
+        actor = new_actor(CombatSpec(3,30,history=5))
+        job = self.jobs(2)
+
+        def setup(i, episode):
+            if episode % 2:
+                world, feet = obstacle, ((.5,4.,1.5),(.5,4.,4.5))
+            elif i:
+                world, feet = bridge, ((.5,4.,2.),(.5,4.,4.3))
+            else:
+                # Both fall. Different client/link clocks can deliver the lethal reports separately.
+                world, feet = empty, ((0.,-1.95,0.),(0.,-1.95,3.))
+            return Game(job(i,episode),actor,{},other=actor,training=True,measure=False,
+                        sampled=False,terrain=world,terrain_spawns=feet)
+
+        parts = []
+        with FragmentCollector(self.library,actor,2,lambda i,e:ArenaAssignment(setup(i,e),(30,30)),
+                               sampled=False) as collector:
+            for length in (9,13,27):
+                parts.append(collector.collect(length))
+        for lane in (0,1):
+            decisions, outcomes = [], []
+            for episode in range(60):
+                game = setup(lane,episode)
+                result = play_cohort([game])[0]
+                decisions.extend(result.trajectory)
+                outcomes.append((result.row["seed"],result.row["win"],result.row["timeouts"],
+                                 game.outcome.reason.value))
+                if len(decisions) > 49:
+                    break
+            choices = torch.cat([p.choices[lane] for p in parts])
+            features = torch.cat([p.features[lane] for p in parts])
+            rewards = torch.cat([p.rewards[lane] for p in parts])
+            wanted = decisions[:49]
+            torch.testing.assert_close(choices,torch.tensor([d.choices for d in wanted]))
+            torch.testing.assert_close(features,torch.tensor([d.features for d in wanted]),atol=2e-6,rtol=1e-6)
+            torch.testing.assert_close(rewards,torch.tensor([d.reward for d in wanted]))
+            actual = {r["seed"]:(r["win"],r["timeouts"]) for p in parts for r in p.completed}
+            for seed,win,timeout,_ in outcomes:
+                if seed in actual:
+                    self.assertEqual(actual[seed],(win,timeout))
+            if not lane:
+                self.assertTrue(any(reason == "void" for _,_,_,reason in outcomes))
+
+    def test_native_archived_encoding_and_decoding_preserve_trajectories(self):
+        from learning.bedwars_rollout import SIZES
+        from learning.combat_space import CombatSpec
+        from learning.league_architecture import LeagueActor
+        from learning.native_pool import ArenaAssignment, FragmentCollector
+        from learning.nextgen_rollout import Game
+        from learning.sustained_v2 import new_actor
+        from physics.native_event_wave import LEGACY_WIDTH
+
+        actor = new_actor(CombatSpec(3,30,history=5))
+        opponents = [LeagueActor(SIZES,temperatures=(1.,)*len(SIZES),input_features=LEGACY_WIDTH),
+                     LeagueActor(SIZES,temperatures=(1.,)*len(SIZES),input_features=LEGACY_WIDTH,
+                                 recurrent=True,conditional=True)]
+        opponents[1].memory_out.weight.data.normal_(0.,.05)
+        base_job = self.jobs(6)
+
+        def setup(i, episode):
+            job = replace(base_job(i,episode),rival="archive",stratum="mixed",hp=((20.,20.),(20.,20.)),
+                          rtt=((20,100),(7,40)))
+            return ArenaAssignment(Game(job,actor,{"archive":opponents[i%2]},training=True,measure=False),(30,30))
+
+        runs = []
+        for native in (False,True):
+            with FragmentCollector(self.library,actor,6,setup,native_history=native) as pool:
+                runs.append([pool.collect(size) for size in (12,24,29)])
+        for a,b in zip(*runs,strict=True):
+            self.assertEqual(a.completed,b.completed)
+            self.assertEqual(a.ticks,b.ticks)
+            for key in ("choices","features","critic_inputs","log_probs","terminal","bootstrap","next_features"):
+                torch.testing.assert_close(getattr(a,key),getattr(b,key),atol=0.,rtol=0.)
+
     def test_archive_rotation_and_cache(self):
         from pathlib import Path
         from learning.combat_space import CombatSpec

@@ -45,3 +45,7 @@ optimizer workload. Source and benchmark evidence, with SwordBot's separately
 verified implementation, are in [NATIVE-FRAGMENT-PPO.md](NATIVE-FRAGMENT-PPO.md).
 [Collector source](https://github.com/robbiebusinessacc/rl-mc-pvp-bot/blob/f9182eac4f2402c7ddbbaa9c237e18939f060f6d/pvpbot/train/run.py#L64-L119)
 [League source](https://github.com/robbiebusinessacc/rl-mc-pvp-bot/blob/f9182eac4f2402c7ddbbaa9c237e18939f060f6d/pvpbot/train/league.py#L195-L235)
+
+### Resident shard and re-entry follow-up
+
+The pinned vector-arena and fixed-fragment sources in the [native collector report](NATIVE-FRAGMENT-PPO.md#architecture) informed persistent slots and bounded active archives. The [four-shard benchmark](NATIVE-TERRAIN-SPECIALISTS.md#end-to-end-native-throughput) measured 48.0k ticks/s through SwordBot's causal simulator and PPO on Apple M4. The upstream step rate remains a separate workload. The same report ties the observation-only re-entry specialists to the preserved live index and records separate sampled, greedy and scripted matchup evidence.

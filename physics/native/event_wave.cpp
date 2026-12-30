@@ -9,6 +9,7 @@
 #include "resident_tracking.hpp"
 #include "resident_combat.hpp"
 #include "resident_observation.hpp"
+#include "terrain.hpp"
 
 extern "C" void swordbot_combat_spatial_v2(const double*, double*, std::size_t);
 
@@ -66,7 +67,9 @@ struct CombatSide {
 struct Combat {
     CombatSide side[2];
     swordbot::OverlapRandom random;
-    int outcome = -2; // -2 running, -1 timeout, otherwise winner slot
+    int outcome = -2; // -4 draw, -3 truncated, -2 running, -1 legacy timeout, 0/1 winner
+    int end_reason = 0; // running, melee death, void death, timeout, truncation
+    bool voided = false;
 };
 struct Frame {
     Time time;
@@ -80,9 +83,10 @@ struct Impulse {
 struct Span { int first, count; };
 struct Plan {
     Span client_frames[2], deadlines, impulses, outbound_delays[2], inbound_delays[2], swing_delays[2];
-    double floor, slipperiness;
+    Span platforms;
+    double floor, slipperiness, void_y;
     Time outbound[2], inbound[2];
-    int first_player, tracker, combat;
+    int first_player, tracker, combat, terrain_enabled, deadline_kind;
 };
 struct Packet {
     Vec feet;
@@ -143,7 +147,7 @@ Vec jump(Vec velocity, double yaw, bool sprint) {
     return velocity;
 }
 
-Motion travel(Motion body, const Command& command, const Plan& plan, int sprint_override = -1) {
+Motion travel(Motion body, const Command& command, const swordbot::Terrain& terrain, int sprint_override = -1) {
     const auto keys = command.keys;
     const int forward = bool(keys & Forward) - bool(keys & Back);
     const int strafe = bool(keys & Left) - bool(keys & Right);
@@ -166,7 +170,7 @@ Motion travel(Motion body, const Command& command, const Plan& plan, int sprint_
     float friction = 0.91f;
     float speed;
     if (body.grounded) {
-        friction *= static_cast<float>(plan.slipperiness);
+        friction *= static_cast<float>(terrain.friction(body.position));
         const float scale = 0.16277136f / ((friction * friction) * friction);
         const float walk = sprint ? static_cast<float>(0.1f * (1.0 + 0.3f)) : 0.1f;
         speed = walk * scale;
@@ -188,16 +192,13 @@ Motion travel(Motion body, const Command& command, const Plan& plan, int sprint_
         v[0] += side*cosine - ahead*sine;
         v[2] += ahead*cosine + side*sine;
     }
-    auto& p = body.position;
-    const bool clipped = v[1] < plan.floor - p[1];
-    body.grounded = clipped && v[1] < 0;
-    p[0] += v[0];
-    p[1] = clipped ? plan.floor : p[1] + v[1];
-    p[2] += v[2];
-    v[0] *= friction;
-    v[1] = ((clipped ? 0.0 : v[1]) - 0.08) * 0.98f;
-    v[2] *= friction;
-    body.collided = 0;
+    const auto moved = swordbot::move(terrain, body.position, v, sneak && body.grounded);
+    body.grounded = moved.clipped[1] && v[1] < 0;
+    body.position = moved.position;
+    v[0] = (moved.clipped[0] ? 0. : v[0]) * friction;
+    v[1] = ((moved.clipped[1] ? 0. : v[1]) - 0.08) * 0.98f;
+    v[2] = (moved.clipped[2] ? 0. : v[2]) * friction;
+    body.collided = moved.clipped[0] || moved.clipped[2];
     body.air_sprinting = -1;
     body.sneaking = sneak;
     return body;
@@ -225,19 +226,22 @@ void push(Motion& travel, Server& other) {
     other.velocity[2] -= z;
 }
 
-bool handle_move(Server& state, Server& neighbor, const Packet& report, const Plan& plan, bool pushable = true) {
+bool handle_move(Server& state, Server& neighbor, const Packet& report, const swordbot::Terrain& terrain, bool pushable = true) {
     const Vec& feet = report.has_position ? report.feet : state.feet;
     const double yaw = report.has_look ? report.yaw : state.yaw;
     const double pitch = report.has_look ? report.pitch : state.pitch;
     auto motion = travel({state.feet, state.velocity, state.grounded, 0, state.sprinting, 0, -1, 0},
-                         {state.yaw, state.pitch, 0}, plan, state.sprinting);
+                         {state.yaw, state.pitch, terrain.enabled && state.sneaking ? Sneak : 0}, terrain, state.sprinting);
     const auto before_push = motion.velocity;
     if (pushable) push(motion, neighbor);
     const double dy = feet[1] - state.feet[1];
     auto velocity = motion.velocity;
     const bool jumped = motion.grounded && !report.grounded && dy > 0;
     if (jumped) velocity = jump(velocity, yaw, state.sprinting);
-    if (dy < plan.floor - state.feet[1]) velocity[1] = 0;
+    const auto moved = swordbot::move(terrain, state.feet,
+                                     {feet[0]-state.feet[0], dy, feet[2]-state.feet[2]},
+                                     state.sneaking && state.grounded);
+    for (int i = 0; i < 3; ++i) if (moved.clipped[i]) velocity[i] = 0.;
     if (report.grounded) state.fall = 0;
     else if (dy < 0) state.fall = static_cast<float>(state.fall + static_cast<float>(-dy));
     state.feet = feet;
@@ -272,11 +276,13 @@ struct PoolSchedule {
 struct ArenaClocks {
     std::vector<Frame> frames;
     std::vector<Time> deadlines;
+    std::vector<swordbot::BlockVolume> terrain;
 };
 
 struct Arena {
     State state;
     Plan plan;
+    swordbot::Terrain terrain;
     Reporter reporter[2];
     TrackingLane tracking[2];
     Combat* combat = nullptr;
@@ -312,7 +318,8 @@ struct Arena {
 
 class Wave {
 public:
-    Wave(const State* states, const Plan* plans, const CombatSeed* seeds, const LinkRandom* links, swordbot::V2Spec spec, std::size_t size)
+    Wave(const State* states, const Plan* plans, const CombatSeed* seeds, const LinkRandom* links, swordbot::V2Spec spec, std::size_t size,
+         const swordbot::BlockVolume* tiles, std::size_t tile_count)
         : arenas(size), spec(spec) {
         if (size) combats.resize(std::count_if(plans, plans + size, [](const Plan& p) { return p.combat; }));
         if (spec.attacks) {
@@ -320,10 +327,12 @@ public:
             histories.resize(size * 2 * spec.history);
         }
         if (links && size) link_random.assign(links, links + size);
+        if (tile_count) platforms.assign(tiles, tiles + tile_count);
         std::size_t combat_index = 0;
         for (std::size_t i = 0; i < size; ++i) {
             Combat* combat = plans[i].combat ? &combats[combat_index++] : nullptr;
-            initialize(i, states[i], plans[i], seeds[i], combat, links ? &link_random[i] : nullptr);
+            initialize(i, states[i], plans[i], seeds[i], combat, links ? &link_random[i] : nullptr,
+                       std::span(platforms).subspan(plans[i].platforms.first, plans[i].platforms.count));
         }
         requests.reserve(size);
         if (spec.attacks) routes.reserve(2 * size);
@@ -342,6 +351,7 @@ public:
     std::vector<Arena> arenas;
     std::vector<ArenaClocks> clocks;
     std::vector<int> routes;
+    std::vector<swordbot::BlockVolume> platforms;
     std::vector<Combat> combats;
     std::vector<LinkRandom> link_random;
     std::vector<Arena::Policy> policies;
@@ -354,10 +364,11 @@ public:
     std::vector<std::uint8_t> masks;
 
     void initialize(std::size_t i, const State& state, const Plan& plan, const CombatSeed& seed,
-                    Combat* combat, LinkRandom* link) {
+                    Combat* combat, LinkRandom* link, std::span<const swordbot::BlockVolume> terrain) {
         auto& a = arenas[i];
         a.state = state;
         a.plan = plan;
+        a.terrain = {bool(plan.terrain_enabled), terrain, plan.floor, plan.slipperiness};
         std::fill_n(a.cps, 2, spec.cps);
         if (a.plan.combat) {
             a.combat = combat;
@@ -414,7 +425,7 @@ public:
     }
 
     void reset(std::size_t i, const State& state, Plan plan, const CombatSeed& seed, const LinkRandom& link,
-               const PoolSchedule& schedule, const int* caps) {
+               const PoolSchedule& schedule, const int* caps, std::span<const swordbot::BlockVolume> terrain) {
         if (clocks.empty()) clocks.resize(arenas.size());
         auto& a = arenas[i];
         auto& tape = clocks[i];
@@ -449,7 +460,8 @@ public:
         a.server_inbox.clear();
         for (auto& inbox : a.client_inbox) inbox.clear();
         link_random[i] = link;
-        initialize(i, state, plan, seed, a.combat, &link_random[i]);
+        tape.terrain.assign(terrain.begin(), terrain.end());
+        initialize(i, state, plan, seed, a.combat, &link_random[i], tape.terrain);
         std::copy_n(caps, 2, a.cps);
     }
 
@@ -516,7 +528,7 @@ public:
         const bool old_sprint = combat ? combat->sent_sprint : state.sprint_ticks > 0;
         const bool old_sneak = combat ? combat->sent_sneak : state.sneaking;
         const double height = state.position[1];
-        state = travel(state, cmd, a.plan);
+        state = travel(state, cmd, a.terrain);
         if ((state.sprint_ticks > 0) != old_sprint) {
             send(a, now, {.type=SprintFlag, .player=player, .flag=state.sprint_ticks > 0}, delays, log);
         }
@@ -572,7 +584,15 @@ public:
         auto& target_combat = a.combat->side[target];
         const double dx = source.feet[0] - victim.feet[0], dy = source.feet[1] - victim.feet[1];
         const double dz = source.feet[2] - victim.feet[2];
-        const bool admitted = source_combat.damage.health > 0 && dx*dx + dy*dy + dz*dz < 36.;
+        double reach_squared = 36.;
+        if (a.terrain.enabled) {
+            const auto eyes = [](const Server& p) {
+                return Vec{p.feet[0], p.feet[1] + (p.sneaking ? 1.62f-.08f : 1.62f), p.feet[2]};
+            };
+            if (swordbot::trace_blocks(eyes(source), eyes(victim), {}, &a.terrain).kind == swordbot::Block)
+                reach_squared = 9.;
+        }
+        const bool admitted = source_combat.damage.health > 0 && dx*dx + dy*dy + dz*dz < reach_squared;
         const auto hit = swordbot::damage(target_combat.damage, admitted, source_combat.attribute,
                                           source.sprinting, source.grounded, source.fall);
         Vec wire{};
@@ -614,11 +634,11 @@ public:
                     auto& lane = a.tracking[player];
                     lane.server_head = state.yaw;
                     const auto before = neighbor.velocity;
-                    lane.dirty |= handle_move(state, neighbor, packet, a.plan,
+                    lane.dirty |= handle_move(state, neighbor, packet, a.terrain,
                                              !c || a.combat->side[other].damage.health > 0);
                     a.tracking[other].dirty |= neighbor.velocity != before;
                 } else if (alive) {
-                    handle_move(state, neighbor, packet, a.plan);
+                    handle_move(state, neighbor, packet, a.terrain);
                 }
                 if (c && alive) {
                     c->server_arm.tick();
@@ -629,6 +649,10 @@ public:
                     }
                     c->visible = c->selected;
                     c->attribute = swordbot::weapon_damage(c->selected);
+                    if (a.terrain.enabled && state.feet[1] < a.plan.void_y) {
+                        c->damage.health = 0.;
+                        a.combat->voided = true;
+                    }
                 }
                 if (c && c->damage.health != c->sent_health) {
                     c->sent_health = c->damage.health;
@@ -649,12 +673,16 @@ public:
         }
         a.server_inbox.clear();
         if (a.combat) {
-            for (int p : {0, 1}) {
-                auto& d = a.combat->side[p].damage;
-                d.resistance = std::max(0, d.resistance - 1);
-                if (d.health <= 0 && a.combat->outcome == -2) a.combat->outcome = 1 - p;
+            auto& combat = *a.combat;
+            for (auto& c : combat.side) c.damage.resistance = std::max(0, c.damage.resistance - 1);
+            const bool first = combat.side[0].damage.health <= 0, second = combat.side[1].damage.health <= 0;
+            if (first || second) {
+                combat.outcome = a.terrain.enabled && first && second ? -4 : int(first);
+                combat.end_reason = combat.voided ? 2 : 1;
+            } else if (a.server_at + 1 == a.plan.deadlines.count && a.plan.deadline_kind) {
+                combat.outcome = a.plan.deadline_kind == 2 ? -3 : -1;
+                combat.end_reason = a.plan.deadline_kind == 2 ? 4 : 3;
             }
-            if (a.combat->outcome == -2 && a.server_at + 1 == a.plan.deadlines.count) a.combat->outcome = -1;
         }
         if (a.plan.tracker) {
             track_server(a, a.plan.first_player, now, delays, log);
@@ -852,7 +880,8 @@ public:
             const auto& p = motion.position;
             lane.cached_pick = swordbot::pick({{p[0], p[1] + eye, p[2]},
                 {feet[0]-radius, feet[1], feet[2]-radius}, {feet[0]+radius, feet[1]+1.8f, feet[2]+radius},
-                a.plan.tracker == HeadYaw ? lane.yaw : command.yaw, command.pitch, a.plan.floor, 1, 1});
+                a.plan.tracker == HeadYaw ? lane.yaw : command.yaw, command.pitch, a.plan.floor, 1, 1},
+                a.terrain.enabled ? &a.terrain : nullptr);
             const auto& pick = lane.cached_pick;
             record(a, a.now, {-1, -1, {.feet=pick.point, .player=player, .has_position=pick.has_point,
                                       .flag=pick.kind}}, TargetPick, log);
@@ -919,7 +948,7 @@ public:
             const auto& armor = a.policy->armor[slot];
             legacy.push_back(armor[0] >= 0);
             for (int w = 0; w < 6; ++w) legacy.push_back(w == weapon);
-            for (int piece : armor) for (int k = 0; k < 5; ++k) legacy.push_back(armor[0] < 0 ? k == 0 : k == piece);
+            for (int piece : armor) for (int k = 0; k < 5; ++k) legacy.push_back(armor[0] >= 0 && k == piece);
             legacy.push_back(sneak);
             legacy.push_back(block);
         };
@@ -1002,6 +1031,20 @@ public:
         history.velocity_sample = c.velocity_total;
     }
 
+    void legacy_action(const Request& r, const swordbot::Choices& choices, const Time* delays, bool log) {
+        auto& a = arenas[r.arena];
+        const auto& rotation = a.tracking[r.player];
+        const auto& [yaw, pitch, forward, strafe, jump, sprint, attack, sneak, right] = choices;
+        const int yaw_count = swordbot::legacy_yaw[yaw], pitch_count = swordbot::legacy_pitch[pitch];
+        const double y = static_cast<float>(rotation.yaw + yaw_count * .15);
+        const double p = std::clamp<double>(static_cast<float>(rotation.pitch + pitch_count * .15), -90., 90.);
+        const int keys = (forward == 1 ? Forward : forward == 2 ? Back : 0)
+                       | (strafe == 1 ? Right : strafe == 2 ? Left : 0)
+                       | (jump ? Jump : 0) | (sprint ? Sprint : 0) | (sneak ? Sneak : 0);
+        a.policy->legacy[r.player].record(choices, yaw_count, pitch_count);
+        accept(a, {y, p, keys, attack, 0, -1, right >= 2, right == 1 || right == 2, -1}, delays, log);
+    }
+
     void policy_action(std::size_t i, const swordbot::Choices& choices, const Time* delays, bool log) {
         const auto& r = requests[i];
         auto& a = arenas[r.arena];
@@ -1067,7 +1110,7 @@ public:
 }
 
 extern "C" {
-int swordbot_wave_abi() { return 5; }
+int swordbot_wave_abi() { return 6; }
 
 // Isolated recorded-boundary probes. These call the same kernels as the
 // free-running wave and never feed observations into it.
@@ -1080,10 +1123,7 @@ swordbot::UseInput swordbot_replay_use(int delay, int active, int continuing, in
 }
 
 void swordbot_replay_travel(Motion* motion, const Command* command, double floor, double slipperiness) {
-    Plan plan{};
-    plan.floor = floor;
-    plan.slipperiness = slipperiness;
-    *motion = travel(*motion, *command, plan);
+    *motion = travel(*motion, *command, {false, {}, floor, slipperiness});
 }
 
 void swordbot_replay_melee(const Server* source, const Server* target, double attribute, int pvp,
@@ -1114,8 +1154,9 @@ void swordbot_replay_remote(const swordbot::RemoteView* initial, const Packet* p
     }
 }
 
-Wave* swordbot_wave_new(const State* states, const Plan* plans, const CombatSeed* seeds, const LinkRandom* links, swordbot::V2Spec spec, std::size_t size) {
-    try { return new Wave(states, plans, seeds, links, spec, size); } catch (...) { return nullptr; }
+Wave* swordbot_wave_new(const State* states, const Plan* plans, const CombatSeed* seeds, const LinkRandom* links, swordbot::V2Spec spec, std::size_t size,
+         const swordbot::BlockVolume* tiles, std::size_t tile_count) {
+    try { return new Wave(states, plans, seeds, links, spec, size, tiles, tile_count); } catch (...) { return nullptr; }
 }
 void swordbot_wave_delete(Wave* wave) { delete wave; }
 std::int64_t swordbot_wave_advance(Wave* wave, const Frame* frames, const Command* commands,
@@ -1156,13 +1197,15 @@ std::int64_t swordbot_wave_ready(Wave* wave, const Frame* frames, const Time* de
 }
 int swordbot_wave_reset_slots(Wave* wave, const int* slots, const State* states, const Plan* plans,
                               const CombatSeed* seeds, const LinkRandom* links, const PoolSchedule* clocks,
-                              const int* caps, std::size_t count) {
+                              const int* caps, std::size_t count, const swordbot::BlockVolume* tiles, std::size_t tile_count) {
     if (!wave->requests.empty() || !wave->spec.attacks || wave->link_random.empty()) return 0;
     for (std::size_t j = 0; j < count; ++j) {
         const int i = slots[j];
         const auto& plan = plans[j];
         if (i < 0 || static_cast<std::size_t>(i) >= wave->arenas.size() || !wave->arenas[i].combat ||
             !plan.combat || plan.impulses.count || plan.deadlines.count <= 0 ||
+            plan.platforms.first < 0 || plan.platforms.count < 0 ||
+            static_cast<std::size_t>(plan.platforms.first) + plan.platforms.count > tile_count ||
             caps[2*j] <= 0 || caps[2*j+1] <= 0) return 0;
         const auto& clock = clocks[j];
         if (clock.server_phase < 0 || clock.server_period <= 0) return 0;
@@ -1173,8 +1216,11 @@ int swordbot_wave_reset_slots(Wave* wave, const int* slots, const State* states,
         }
     }
     try {
-        for (std::size_t j = 0; j < count; ++j)
-            wave->reset(slots[j], states[j], plans[j], seeds[j], links[j], clocks[j], caps + 2*j);
+        for (std::size_t j = 0; j < count; ++j) {
+            const auto& blocks = plans[j].platforms;
+            wave->reset(slots[j], states[j], plans[j], seeds[j], links[j], clocks[j], caps + 2*j,
+                        std::span(tiles, tile_count).subspan(blocks.first, blocks.count));
+        }
         return 1;
     } catch (...) { return -1; }
 }
@@ -1267,6 +1313,12 @@ static int submit_v2(Wave* wave, const swordbot::Choices* choices, const Command
                       3, 3, 2, 2, attacks + 1, 2, 4};
     for (std::size_t i = 0; i < count; ++i) {
         if (pooled && scripted[i] == 2) continue;
+        if (pooled && scripted[i] == 3) {
+            constexpr int legacy_sizes[]{9, 7, 3, 3, 2, 2, 2, 2, 4};
+            for (int j = 0; j < 9; ++j)
+                if (choices[i][j] < 0 || choices[i][j] >= legacy_sizes[j]) return 0;
+            continue;
+        }
         if (scripted && scripted[i]) {
             if (!valid_command(commands[i])) return 0;
             continue;
@@ -1284,7 +1336,8 @@ static int submit_v2(Wave* wave, const swordbot::Choices* choices, const Command
             if (pooled && scripted[i] == 2) continue;
             const auto& r = wave->requests[i];
             wave->consume_observation(wave->arenas[r.arena], r.player);
-            if (scripted && scripted[i]) wave->accept(wave->arenas[wave->requests[i].arena], commands[i], delays, log != 0);
+            if (pooled && scripted[i] == 3) wave->legacy_action(r, choices[i], delays, log != 0);
+            else if (scripted && scripted[i]) wave->accept(wave->arenas[wave->requests[i].arena], commands[i], delays, log != 0);
             else wave->policy_action(i, choices[i], delays, log != 0);
         }
         wave->requests.clear();
@@ -1304,6 +1357,35 @@ int swordbot_wave_submit_pool(Wave* wave, const swordbot::Choices* choices, cons
 void swordbot_wave_ppo_rows(const Wave* wave, const float** legacy, const float** critic) {
     *legacy = wave->legacy.data();
     *critic = wave->critic.data();
+}
+
+int swordbot_wave_floor_patch(const Wave* wave, int radius, float* output, std::size_t count) {
+    if (radius < 0 || radius > 16 || count != wave->requests.size()) return 0;
+    for (const auto& r : wave->requests) {
+        const auto& world = wave->arenas[r.arena].terrain;
+        const auto& p = r.local.position;
+        const double x = std::floor(p[0]), z = std::floor(p[2]);
+        auto* row = output;
+        *output++ = p[0]-x;
+        *output++ = p[2]-z;
+        output += 2;
+        bool found = false;
+        for (int dz = -radius; dz <= radius; ++dz) {
+            for (int dx = -radius; dx <= radius; ++dx) {
+                const bool solid = world.solid({x+dx, world.height-1., z+dz});
+                *output++ = 1.f;
+                *output++ = solid;
+                found |= solid;
+            }
+        }
+        row[2] = found ? world.height-p[1] : 0.;
+        row[3] = found;
+    }
+    return 1;
+}
+
+void swordbot_wave_end_reasons(const Wave* wave, int* output) {
+    for (const auto& a : wave->arenas) *output++ = a.combat ? a.combat->end_reason : 0;
 }
 
 void swordbot_wave_ticks(const Wave* wave, int* output) {

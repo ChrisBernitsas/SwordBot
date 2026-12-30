@@ -108,6 +108,7 @@ public class Recorder {
         if (code == keys.keyBindAttack.getKeyCode()) recordInputEdge("attack", down, device, deviceTime);
         if (code == keys.keyBindUseItem.getKeyCode()) recordInputEdge("use", down, device, deviceTime);
         if (code == keys.keyBindJump.getKeyCode()) recordInputEdge("jump", down, device, deviceTime);
+        if (code == keys.keyBindSneak.getKeyCode()) recordInputEdge("sneak", down, device, deviceTime);
     }
 
     private void recordInputEdge(String binding, boolean down, String device, String deviceTime) {
@@ -490,6 +491,7 @@ public class Recorder {
          .append(",\"d\":").append(k.keyBindRight.isKeyDown())
          .append(",\"jump\":").append(k.keyBindJump.isKeyDown())
          .append(",\"sprint\":").append(k.keyBindSprint.isKeyDown())
+         .append(",\"sneak\":").append(k.keyBindSneak.isKeyDown())
          .append(",\"attack\":").append(k.keyBindAttack.isKeyDown())
          .append(",\"use\":").append(k.keyBindUseItem.isKeyDown())
          .append("},\"me\":").append(player(me))
@@ -514,6 +516,7 @@ public class Recorder {
         return "{\"id\":" + p.getEntityId() + ",\"pos\":" + vec(p.posX, p.posY, p.posZ)
                 + ",\"yaw\":" + p.rotationYaw + ",\"headYaw\":" + p.rotationYawHead + ",\"pitch\":" + p.rotationPitch
                 + ",\"ground\":" + p.onGround + ",\"sprinting\":" + p.isSprinting() + ",\"blocking\":" + p.isBlocking()
+                + ",\"sneaking\":" + p.isSneaking()
                 + ",\"swinging\":" + p.isSwingInProgress + ",\"swingProgress\":" + p.swingProgress
                 + ",\"hurt\":" + p.hurtTime + "}";
     }

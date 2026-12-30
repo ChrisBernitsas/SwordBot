@@ -3,7 +3,7 @@
 import math
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional
+from typing import Callable, Optional
 
 from physics._math import Vec3, float32, sin_cos
 from physics.geometry import Bounds, player_bounds
@@ -85,12 +85,17 @@ class ClientTarget:
     pickable: bool = True
 
 
-def _trace_flat_floor(start: Vec3, end: Vec3, floor_height: Optional[int]) -> MouseOver:
+def trace_blocks(start: Vec3, end: Vec3, floor_height: Optional[int] = None, *,
+                 solid_cell: Optional[Callable[[int, int, int], bool]] = None) -> MouseOver:
     """Walk unit cells over a level floor and keep the last air MISS."""
     end_cell = tuple(map(math.floor, end))
     cell = tuple(map(math.floor, start))
     cursor = start
     result = MouseOver(PickKind.MISS)
+    if solid_cell is not None and solid_cell(*cell):
+        face = intersect_segment(Bounds(cell, tuple(v+1 for v in cell)), start, end)
+        if face is not None:
+            return MouseOver(PickKind.BLOCK, face)
     # X loses ties against Y, and both lose ties against Z in World.rayTraceBlocks.
     for _ in range(201):
         if cell == end_cell:
@@ -110,7 +115,8 @@ def _trace_flat_floor(start: Vec3, end: Vec3, floor_height: Optional[int]) -> Mo
                        for i, (a, d) in enumerate(zip(cursor, remaining)))
         cell = tuple(math.floor(value) - int(i == axis and not positive)
                      for i, value in enumerate(cursor))
-        if floor_height is not None and cell[1] < floor_height:
+        if (solid_cell(*cell) if solid_cell is not None else
+                floor_height is not None and cell[1] < floor_height):
             x, y, z = cell
             local_start = (cursor[0] - x, cursor[1] - y, cursor[2] - z)
             local_end = (end[0] - x, end[1] - y, end[2] - z)
@@ -127,13 +133,14 @@ def pick_player(
     target: Optional[ClientTarget],
     *,
     floor_height: Optional[int] = None,
+    solid_cell: Optional[Callable[[int, int, int], bool]] = None,
 ) -> MouseOver:
     """Pick the opponent from a single client snapshot in Survival."""
     eyes = view.eyes
     x, y, z = (eye + axis * _SURVIVAL_BLOCK_REACH
                for eye, axis in zip(eyes, look_vector(view.head_yaw, view.pitch)))
     end = (x, y, z)
-    block = _trace_flat_floor(eyes, end, floor_height)
+    block = trace_blocks(eyes, end, floor_height, solid_cell=solid_cell)
     if target is None or not target.pickable:
         return block
 

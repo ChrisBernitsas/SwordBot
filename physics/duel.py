@@ -18,7 +18,8 @@ from physics.geometry import player_bounds
 from physics.item_use import RightClick, step_item_use
 from physics.knockback import WireVelocity, add_sprint_knockback, encode_velocity_packet, melee_knockback
 from physics.movement import ClientMovement, FlatGround, MovementInput, apply_velocity_packet, jump_motion, step_movement
-from physics.targeting import ClientTarget, ClientView, pick_player
+from physics.targeting import ClientTarget, ClientView, PickKind, pick_player, trace_blocks
+from physics.terrain import Terrain
 
 
 @dataclass(frozen=True)
@@ -161,12 +162,18 @@ class MovementReport:
 class EndReason(Enum):
     DEATH = "death"
     TIMEOUT = "timeout"
+    VOID = "void"
+    TRUNCATED = "truncated"
 
 
 @dataclass(frozen=True)
 class Outcome:
     reason: EndReason
     winner: Optional[int]
+
+    @property
+    def truncated(self) -> bool:
+        return self.reason is EndReason.TRUNCATED
 
 
 @dataclass(frozen=True)
@@ -187,8 +194,10 @@ class TargetingYaw(str, Enum):
 class DuelConfig:
     floor_height: int = 4
     slipperiness: float = 0.6
-    max_ticks: int = 1200
+    max_ticks: Optional[int] = 1200
     targeting_yaw: TargetingYaw = TargetingYaw.HEAD
+    terrain: Optional[Terrain] = None
+    administrative_limit: bool = False
 
 
 class Duel:
@@ -202,16 +211,18 @@ class Duel:
         seed: int = 0,
         config: DuelConfig = DuelConfig(),
     ):
-        if (not isinstance(config.max_ticks, int) or config.max_ticks <= 0
+        if ((config.max_ticks is not None and (type(config.max_ticks) is not int or config.max_ticks <= 0))
                 or not isinstance(config.floor_height, int)
+                or (config.terrain is not None and not isinstance(config.terrain, Terrain))
                 or not 0 < config.slipperiness <= 1):
-            raise ValueError("expected a positive tick budget, integer floor and slipperiness in (0, 1]")
+            raise ValueError("expected a positive tick budget or None, valid floor, and slipperiness in (0, 1]")
         if config.targeting_yaw not in (TargetingYaw.HEAD, TargetingYaw.BODY):
             raise ValueError("targeting_yaw must be head or body")
         setups = first, second
         for setup in setups:
             if (not 0 < setup.damage.health <= setup.damage.max_health or
-                    setup.movement.position[1] < config.floor_height or
+                    (not config.terrain.admits_spawn(setup.movement.position) if config.terrain is not None
+                     else setup.movement.position[1] < config.floor_height) or
                     not 0 <= setup.damage.armor_points <= 20):
                 raise ValueError("initial players must be alive, above the floor and have valid armor")
             if setup.damage.blocking and setup.weapon is Weapon.EMPTY_HAND:
@@ -219,7 +230,8 @@ class Duel:
         setups = tuple(replace(p, damage=replace(p.damage, armor_points=p.armor.points))
                        if p.armor is not None else p for p in setups)
         self._config = config
-        self._world = FlatGround(config.floor_height, config.slipperiness)
+        self._world = config.terrain if config.terrain is not None else FlatGround(config.floor_height, config.slipperiness)
+        self._voided: set[int] = set()
         self._rng = random.Random(seed)
         self._tick = 0
         self._outcome: Optional[Outcome] = None
@@ -316,12 +328,14 @@ class Duel:
         # Dedicated-server queued packet handlers precede the player tick.
         self._server = [replace(state, damage=tick_hurt_resistance(state.damage)) for state in self._server]
         self._tick += 1
-        for player, state in enumerate(self._server):
-            if state.damage.dead:
-                self._outcome = Outcome(EndReason.DEATH, 1 - player)
-                break
-        if self._outcome is None and self._tick >= self._config.max_ticks:
-            self._outcome = Outcome(EndReason.TIMEOUT, None)
+        dead = [p for p, state in enumerate(self._server) if state.damage.dead]
+        if dead:
+            reason = EndReason.VOID if self._voided else EndReason.DEATH
+            winner = None if self._config.terrain is not None and len(dead) == 2 else 1 - dead[0]
+            self._outcome = Outcome(reason, winner)
+        elif self._config.max_ticks is not None and self._tick >= self._config.max_ticks:
+            reason = EndReason.TRUNCATED if self._config.administrative_limit else EndReason.TIMEOUT
+            self._outcome = Outcome(reason, None)
         return TickResult(
             self._tick, tuple(e for e in ordered if isinstance(e, AttackEvent)),
             tuple(e for e in ordered if isinstance(e, MovementReport)), self._outcome, tuple(ordered),
@@ -358,6 +372,7 @@ class Duel:
             ClientView(client.movement.position, pick_yaw, pitch, client.movement.eye_height),
             ClientTarget(1 - player, player_bounds(opponent.feet)),
             floor_height=self._config.floor_height,
+            solid_cell=self._world.solid_cell if isinstance(self._world, Terrain) else None,
         )
         click = step_attack_input(
             client.miss_counter, pick, queued_presses=action.attack_presses, held=action.attack_held,
@@ -382,9 +397,15 @@ class Duel:
     def _resolve_attack(self, intent: AttackIntent) -> AttackEvent:
         source = self._server[intent.attacker]
         target = self._server[intent.target]
+        visible = True
+        if self._config.terrain is not None:
+            def eyes(p: ServerState) -> Vec3:
+                height = ClientMovement(p.feet, (0., 0., 0.), p.on_ground, sneaking=p.sneaking).eye_height
+                return (p.feet[0], p.feet[1] + height, p.feet[2])
+            visible = trace_blocks(eyes(source), eyes(target), solid_cell=self._world.solid_cell).kind is not PickKind.BLOCK
         admitted = not source.damage.dead and admits_player_attack(
             intent.target, ServerPlayer(intent.attacker, source.feet),
-            ServerPlayer(intent.target, target.feet), visible=True,
+            ServerPlayer(intent.target, target.feet), visible=visible,
         )
         hit = resolve_melee_attempt(
             MeleeAttacker(weapon=source.weapon, sprinting=source.sprinting, fall_distance=source.fall_distance,
@@ -453,13 +474,19 @@ class Duel:
         return MovementReport(player, movement.position, movement.on_ground, state.yaw, state.pitch,
                               sprint_change, sneak_change)
 
-    def _accept_movement(self, report: MovementReport) -> None:
+    def _accept_movement(self, report: MovementReport, *, scheduled: bool = False) -> None:
         player = report.player
         state = self._server[player]
         neighbor = self._server[1 - player]
         self._server[player], self._server[1 - player] = apply_server_movement(
             state, neighbor, report, self._world,
         )
+        if self._config.terrain is not None and report.feet[1] < self._config.terrain.void_y:
+            current = self._server[player]
+            self._server[player] = replace(current, damage=replace(current.damage, health=0.))
+            self._voided.add(player)
+            if not scheduled:
+                self._apply_client_health(player, 0.)
 
 
 def validate_action(action: DuelAction) -> None:
@@ -477,7 +504,7 @@ def validate_action(action: DuelAction) -> None:
 
 
 def apply_server_movement(
-    state: ServerState, neighbor: ServerState, report: MovementReport, world: FlatGround,
+    state: ServerState, neighbor: ServerState, report: MovementReport, world: FlatGround | Terrain,
 ) -> Tuple[ServerState, ServerState]:
     """Apply one trusted vanilla-style report for ordinary flat Survival play."""
     sprint = state.sprinting if report.sprint_change is None else report.sprint_change
@@ -485,7 +512,7 @@ def apply_server_movement(
     # onUpdateEntity runs at the old pose and refreshes equipment attributes.
     travel = step_movement(
         ClientMovement(state.feet, state.velocity, state.on_ground, sprint_ticks=int(sprint)),
-        MovementInput(), world, yaw=state.yaw, sprint_override=sprint,
+        MovementInput(sneak=sneak and isinstance(world, Terrain)), world, yaw=state.yaw, sprint_override=sprint,
     )
     velocity, other_velocity = resolve_player_push(
         CollisionBody(travel.position, travel.velocity),
@@ -499,8 +526,9 @@ def apply_server_movement(
     pushed = velocity != travel.velocity
     if jumped:
         velocity = jump_motion(velocity, yaw=report.yaw, sprinting=sprint)
-    if world.move(state.feet, delta).clipped_y:
-        velocity = (velocity[0], 0.0, velocity[2])
+    moved = world.move(state.feet, delta, edge_sneak=sneak and state.on_ground)
+    velocity = tuple(0. if clipped else v for clipped, v in
+                     zip((moved.clipped_x, moved.clipped_y, moved.clipped_z), velocity, strict=True))
     fall_distance = 0.0 if report.on_ground else state.fall_distance
     if not report.on_ground and delta[1] < 0.0:
         fall_distance = float32(fall_distance + float32(-delta[1]))

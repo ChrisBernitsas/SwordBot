@@ -2,6 +2,8 @@
 
 The opt-in collector in `learning.native_pool` reached **21.0k server ticks/s through collection and PPO at 512 arenas** on Mac16,1. The previous complete-fight native collector reached 9.73k/s in the local reference measurement. Neither path uses evaluation or promotion seeds for training. The original complete-fight native and Python collectors remain available.
 
+The [static terrain and parallel shard follow-up](NATIVE-TERRAIN-SPECIALISTS.md) extends the optional collector and provides current benchmarks. The results below describe the initial resident milestone.
+
 ## Architecture
 
 The upstream trainer uses 32,768 persistent NumPy arenas and 128 synchronous rollout steps per update. It resets completed fights within the arena batch, preserves hidden state for surviving fights, bootstraps once at the fragment boundary, and gates the number of simultaneously active historical policies. Its reported 296k env-steps/s is for a different physics, observation, and update workload. SwordBot retains two independent client clocks, a server clock, bidirectional FIFO packet delivery, tracker state, client input timing, and its own PPO and critic. [Upstream collector](https://github.com/robbiebusinessacc/rl-mc-pvp-bot/blob/f9182eac4f2402c7ddbbaa9c237e18939f060f6d/pvpbot/train/run.py#L64-L119) · [Upstream league](https://github.com/robbiebusinessacc/rl-mc-pvp-bot/blob/f9182eac4f2402c7ddbbaa9c237e18939f060f6d/pvpbot/train/league.py#L195-L235)

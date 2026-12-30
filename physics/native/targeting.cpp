@@ -8,6 +8,7 @@
 #include "trig.hpp"
 
 #include "targeting.hpp"
+#include "terrain.hpp"
 
 namespace swordbot {
 namespace {
@@ -52,10 +53,17 @@ Vec cell_of(const Vec& p) {
     return {std::floor(p[0]), std::floor(p[1]), std::floor(p[2])};
 }
 
-Pick trace_floor(Vec cursor, const Vec& end, const Query& input) {
+}  // namespace
+
+Pick trace_blocks(const Vec& start, const Vec& end, const Query& input, const Terrain* terrain) {
+    Vec cursor = start;
     const Vec destination = cell_of(end);
     Vec cell = cell_of(cursor);
     Pick result;
+    if (terrain && terrain->solid(cell)) {
+        const Vec high{cell[0]+1., cell[1]+1., cell[2]+1.};
+        if (const auto face = intersection(cell, high, start, end)) return {*face, Block, 1};
+    }
     for (int i = 0; i < 201 && cell != destination; ++i) {
         Vec remaining{};
         double fraction = std::numeric_limits<double>::infinity(), plane = 0.0;
@@ -80,7 +88,7 @@ Pick trace_floor(Vec cursor, const Vec& end, const Query& input) {
         }
         cell = cell_of(cursor);
         if (!positive) cell[axis] -= 1.0;
-        if (input.has_floor && cell[1] < input.floor_height) {
+        if (terrain ? terrain->solid(cell) : input.has_floor && cell[1] < input.floor_height) {
             Vec local_start{}, local_end{};
             for (std::size_t j = 0; j < 3; ++j) {
                 local_start[j] = cursor[j] - cell[j];
@@ -95,14 +103,12 @@ Pick trace_floor(Vec cursor, const Vec& end, const Query& input) {
     return result;
 }
 
-}  // namespace
-
-Pick pick(const Query& input) {
+Pick pick(const Query& input, const Terrain* terrain) {
     const Vec& eyes = input.eyes;
     const auto direction = look(input.yaw, input.pitch);
     const Vec end{eyes[0] + direction[0] * block_reach, eyes[1] + direction[1] * block_reach,
                   eyes[2] + direction[2] * block_reach};
-    const auto block = trace_floor(eyes, end, input);
+    const auto block = trace_blocks(eyes, end, input, terrain);
     if (!input.pickable) return block;
 
     Vec low{}, high{};

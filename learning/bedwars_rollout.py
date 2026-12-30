@@ -84,30 +84,39 @@ def historical_batch(model, group):
         (rival, observation), = group
         return [rival.act(observation)]
     rows = torch.tensor([rival.encode(obs) for rival, obs in group])
+    choices = historical_choices(model, [rival for rival, _ in group], rows).tolist()
+    return [rival.apply(obs, tuple(pick)) for (rival, obs), pick in zip(group, choices, strict=True)]
+
+
+def historical_choices(model, rivals, rows):
+    """Sample existing archived policies with independent per-fight RNG streams."""
     if isinstance(model, LeagueActor):
-        uniforms = torch.cat([rival.uniforms() for rival, _ in group]) if group[0][0].sampled else None
+        uniforms = torch.cat([rival.uniforms() for rival in rivals]) if rivals[0].sampled else None
         if model.recurrent:
-            template = next((rival.hidden for rival, _ in group if rival.hidden is not None), None)
+            template = next((rival.hidden for rival in rivals if rival.hidden is not None), None)
             hidden = None if template is None else torch.cat([
-                rival.hidden if rival.hidden is not None else torch.zeros_like(template) for rival, _ in group
+                rival.hidden if rival.hidden is not None else torch.zeros_like(template) for rival in rivals
             ], dim=1)
             state, hidden = model.encode_sequence(rows[:, None], hidden)
-            for (rival, _), memory in zip(group, hidden.split(1, dim=1), strict=True):
+            for rival, memory in zip(rivals, hidden.split(1, dim=1), strict=True):
                 rival.hidden = memory.contiguous()
             state = state[:, 0]
         else:
             state, _ = model.encode_sequence(rows)
-        choices = model.choose(state, uniforms)[0].tolist()
+        choices = model.choose(state, uniforms)[0]
     else:
         heads = model(rows, None)[0].split(model.heads, dim=-1)
-        if group[0][0].sampled:
+        if rivals[0].sampled:
             probabilities = [head.softmax(-1) for head in heads]
             # Preserve one multinomial draw per original head and per-duel stream.
-            choices = [tuple(torch.multinomial(head[i], 1, generator=rival.random).item()
-                             for head in probabilities) for i, (rival, _) in enumerate(group)]
+            columns = torch.empty((len(rivals),len(heads)), dtype=torch.int64)
+            for i, rival in enumerate(rivals):
+                columns[i] = torch.cat([torch.multinomial(head[i], 1, generator=rival.random)
+                                        for head in probabilities])
+            choices = columns
         else:
-            choices = torch.stack([head.argmax(-1) for head in heads], dim=-1).tolist()
-    return [rival.apply(obs, tuple(pick)) for (rival, obs), pick in zip(group, choices, strict=True)]
+            choices = torch.stack([head.argmax(-1) for head in heads], dim=-1)
+    return choices
 
 
 class DuelMatch(Match):

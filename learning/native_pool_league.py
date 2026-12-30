@@ -67,16 +67,20 @@ class ActiveArchive:
 
 
 class PoolLeague:
-    def __init__(self, actor, frozen, archive, *, width, seed, stage=3, peer=None, arm="fixed"):
+    def __init__(self, actor, frozen, archive, *, width, seed, stage=3, peer=None, arm="fixed", world_for=None, shard=0, shards=1):
         self.actor, self.frozen, self.archive = actor, frozen, archive
         self.width, self.seed, self.stage, self.peer, self.arm = width, seed, stage, peer, arm
+        if not 0 <= shard < shards:
+            raise ValueError("invalid arena shard index")
+        self.world_for, self.shard, self.shards = world_for, shard, shards
         self.fraction = 0.
 
     def __call__(self, slot, number):
-        ordinal = number * self.width + slot
+        seat_slot = slot * self.shards + self.shard
+        ordinal = number * self.width * self.shards + seat_slot
         # This stream never consumes action, packet, curriculum or process RNG.
         seed = (1 << 61) + Random((self.seed << 64) + ordinal).getrandbits(52)
-        job = training_job(seed, (slot + number) % 2, self.stage, "peer" if self.peer is not None else None,
+        job = training_job(seed, (seat_slot + number) % 2, self.stage, "peer" if self.peer is not None else None,
                            self.archive.active)
         if job.rival == "self":
             rival = self.actor
@@ -93,8 +97,12 @@ class PoolLeague:
         caps[job.side] = Random(seed ^ 0x61C94D2C).randint(low, high)
         if job.rival == "self":
             caps[1-job.side] = Random(seed ^ 0x857225AB).randint(low, high)
-        return ArenaAssignment(Game(job, self.actor, self.frozen, other=rival, training=True, measure=False),
-                               tuple(caps))
+        settings = {}
+        if self.world_for is not None:
+            terrain, spawns = self.world_for(job)
+            settings = dict(terrain=terrain, terrain_spawns=spawns)
+        return ArenaAssignment(Game(job, self.actor, self.frozen, other=rival, training=True, measure=False,
+                                    **settings), tuple(caps))
 
 
 def load_actor(path, prototype):

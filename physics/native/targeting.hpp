@@ -20,5 +20,7 @@ struct Pick {
     std::int32_t kind = Miss, has_point = 0;
 };
 
-Pick pick(const Query& input);
+struct Terrain;
+Pick pick(const Query& input, const Terrain* terrain = nullptr);
+Pick trace_blocks(const Vec& start, const Vec& end, const Query& input, const Terrain* terrain = nullptr);
 }

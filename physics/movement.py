@@ -62,7 +62,7 @@ class MovementWorld(Protocol):
     def slipperiness_at(self, position: Vec3) -> float:
         ...
 
-    def move(self, position: Vec3, displacement: Vec3) -> CollisionResult:
+    def move(self, position: Vec3, displacement: Vec3, *, edge_sneak: bool = False) -> CollisionResult:
         ...
 
 
@@ -74,7 +74,7 @@ class FlatGround:
     def slipperiness_at(self, position: Vec3) -> float:
         return self.slipperiness
 
-    def move(self, position: Vec3, displacement: Vec3) -> CollisionResult:
+    def move(self, position: Vec3, displacement: Vec3, *, edge_sneak: bool = False) -> CollisionResult:
         x, y, z = position
         dx, dy, dz = displacement
         if y < self.height:
@@ -165,7 +165,7 @@ def step_movement(
                                   float32(forward * input_scale * float32(0.98)), speed, yaw)
     vx += ax
     vz += az
-    moved = world.move(state.position, (vx, vy, vz))
+    moved = world.move(state.position, (vx, vy, vz), edge_sneak=controls.sneak and state.on_ground)
     on_ground = moved.clipped_y and vy < 0.0
     vx = 0.0 if moved.clipped_x else vx
     vy = 0.0 if moved.clipped_y else vy

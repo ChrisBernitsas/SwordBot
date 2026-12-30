@@ -22,8 +22,9 @@ from learning.league_critic import PrivilegedCritic, critic_features
 from learning.league_sequence_ppo import selected_log_probs
 from learning.pilot import Decision
 from learning.pilot_env import LoadoutOptions, scenario
+from learning.reentry_specialist import PARAMETER_PRESETS, ReentrySpecialist
 from learning.scripted_population import SparringOpponent
-from physics.duel import AttackIntent, DuelAction, TargetingYaw
+from physics.duel import AttackIntent, DuelAction, EndReason, TargetingYaw
 from physics.equipment import Armor
 from physics.fixed_rule import has_pick
 from physics.practice_hacker import PracticeHacker
@@ -107,6 +108,8 @@ def opponent_for(name, seed, frozen, sampled):
     if name == "HumanReentryLive":
         from learning.human_reentry import HumanReentryLive
         return HumanReentryLive(seed).act
+    if name in PARAMETER_PRESETS:
+        return ReentrySpecialist(seed, PARAMETER_PRESETS[name]).act
     if name == "P4":
         return PracticeHacker(seed).act
     if name in frozen:
@@ -126,7 +129,7 @@ class Bout:
 
 
 class Game:
-    def __init__(self, job, learner, frozen, *, other=None, sampled=True, training=False, measure=True, swap_roles=False):
+    def __init__(self, job, learner, frozen, *, other=None, sampled=True, training=False, measure=True, swap_roles=False, terrain=None, terrain_spawns=None):
         if job.stratum == "one-hit":
             half = (1.18, 1.45)
             settings = dict(loadouts=(LoadoutOptions(), LoadoutOptions((Armor(),), (2.4, 4.))),
@@ -140,7 +143,7 @@ class Game:
             settings = dict(loadouts=job.loadouts(), role_rtt_ranges=job.rtt)
         self.scheduler, seeds, rtt = scenario(job.seed, bool(job.side) ^ swap_roles, 0, TargetingYaw.BODY,
             half_separation=half, yaw_offset=job.yaw, max_ticks=job.tick_limit or 300,
-            client_feedback=True, **settings)
+            client_feedback=True, terrain=terrain, terrain_spawns=terrain_spawns, **settings)
         self.rtt = rtt[::-1] if swap_roles else rtt
         self.armor = job.armor[::-1] if swap_roles else job.armor
         own_seed, other_seed = seeds[::-1] if swap_roles else seeds
@@ -276,7 +279,8 @@ class Game:
         win = self.outcome.winner == self.player
         return Bout(dict(seed=self.job.seed, rival=self.job.rival, side=self.player, band=self.job.band,
                          armor=self.armor, kit=self.kit, rtt=self.rtt, ticks=self.ticks, win=win,
-                         timeouts=self.outcome.winner is None, reward=1. if win else -1.,
+                         timeouts=self.outcome.reason is EndReason.TIMEOUT,
+                         reward=1. if win else -1.,
                          starting_health=self.starting_health,
                          ending_health=tuple(self.scheduler.duel.server[i].damage.health
                                              for i in (self.player, 1-self.player)), stats=dict(self.stats)),
