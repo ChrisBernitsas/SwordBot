@@ -13,7 +13,7 @@ mkdir -p "$SRC" out
 build() { (cd template && ./gradlew clean build); cp template/build/libs/examplemod-1.0.0.jar "out/$1"; }
 
 LICENSE=template/src/main/resources/META-INF/PracticeHacker-MIT.txt
-rm -f "$LICENSE" "$SRC/PracticeHacker.java" "$SRC/SwordBot.java" "$SRC/BotBrain.java" "$SRC/LocalLab.java" "$SRC/TrainedPolicy.java"
+rm -f "$LICENSE" "$SRC/PracticeHacker.java" "$SRC/SwordBot.java" "$SRC/BotBrain.java" "$SRC/LocalLab.java" "$SRC/TrainedPolicy.java" "$SRC/V2Policy.java" "$SRC/V2LiveInput.java"
 cp src/Recorder.java src/RecordingEvents.java src/RoundClient.java "$SRC/"
 if [ "${1:-}" = "--lab" ]; then
   cp diagnostics/LocalLab.java "$SRC/"

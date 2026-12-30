@@ -31,7 +31,8 @@ final class RoundClient {
     private int retryTicks;
 
     boolean managesBot() { return managed && bot; }
-    boolean onLoopback() { return socket != null && Recorder.isLabSocket(socket); }
+    boolean onLoopback() { return socket != null && Recorder.isManagedRoundSocket(socket); }
+    Channel verifiedSocket() { return onLoopback() ? socket : null; }
     boolean fighting() { return fighting; }
     String opponent() { return opponent; }
     int roundId() { return roundId; }
@@ -58,7 +59,7 @@ final class RoundClient {
                 return;
             }
         }
-        if (!Recorder.isLabSocket(socket)) return;
+        if (!Recorder.isManagedRoundSocket(socket)) return;
         if (markers == null && socket.pipeline().get("packet_handler") != null) {
             markers = new Markers();
             socket.pipeline().addBefore("packet_handler", HANDLER, markers);

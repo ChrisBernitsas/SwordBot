@@ -252,7 +252,7 @@ def install_oneclient(cli, mods, artifact, backups):
         raise
 
 
-def deploy(launch, *, fixed_duel=False, trained=False):
+def deploy(launch, *, fixed_duel=False, trained=False, sustained=None):
     if platform.system() != "Darwin":
         raise RuntimeError("Deployment supports the macOS localhost test profiles")
     OUT.mkdir(exist_ok=True)
@@ -269,6 +269,9 @@ def deploy(launch, *, fixed_duel=False, trained=False):
             if trained:
                 from diagnostics.trained_policy import bundle
                 bundle(bot)
+            if sustained:
+                from diagnostics.sustained_policy import bundle as bundle_sustained
+                bundle_sustained(bot, sustained)
         else:
             bot = recorder = latest_build()
         for artifact in (bot, recorder):

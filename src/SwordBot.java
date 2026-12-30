@@ -38,6 +38,9 @@ public class SwordBot {
     private int activeRound = -1;
     private final Random policyRandom = new Random();
     private TrainedPolicy policy;
+    private V2Policy v2;
+    private V2LiveInput v2Input;
+    private boolean v2Reset;
     private String policyName;
     private boolean sampled, policyReset;
 
@@ -91,6 +94,8 @@ public class SwordBot {
             activeRound = -1;
             policyName = null;
             policy = null;
+            clearV2Input();
+            v2 = null;
             practiceRound = false;
             if (managed) {
                 if (enabled) disable(null);
@@ -106,6 +111,7 @@ public class SwordBot {
             if (!rounds.fighting()) {
                 if (activeRound >= 0) releaseAll();
                 activeRound = -1;
+                clearV2Input();
                 return;
             }
             if (activeRound != rounds.roundId()) {
@@ -136,7 +142,8 @@ public class SwordBot {
             return;
         }
         if (policyName != null) {
-            if (policy != null && managed && rounds.onLoopback()) playPolicy(me, target, recorder);
+            if (v2 != null && managed && rounds.onLoopback()) playV2(me, target, recorder, rounds);
+            else if (policy != null && managed && rounds.onLoopback()) playPolicy(me, target, recorder);
             else releaseAll();
             return;
         }
@@ -169,9 +176,22 @@ public class SwordBot {
     private void selectRoundOpponent(String name) {
         policyName = null;
         policy = null;
+        clearV2Input();
+        v2 = null;
         practiceRound = "p4".equals(name);
         if (practiceRound) {
             practice.reset();
+            return;
+        }
+        if (name.matches("v2[ab]-(greedy|sampled)")) {
+            policyName = name.substring(0, 3);
+            sampled = name.endsWith("-sampled");
+            try {
+                v2 = V2Policy.load(SwordBot.class.getResourceAsStream(
+                        "/assets/swordbot/policies/" + policyName + ".bin"));
+            } catch (IOException error) {
+                say(error.getMessage());
+            }
             return;
         }
         if (name.matches("v[34]-(greedy|sampled)")) {
@@ -195,6 +215,44 @@ public class SwordBot {
                 return;
             }
         }
+    }
+
+    private void clearV2Input() {
+        if (v2Input != null) v2Input.close();
+        v2Input = null;
+        if (v2 != null) v2.reset();
+        v2Reset = true;
+    }
+
+    private void playV2(EntityPlayerSP own, EntityPlayer target, Recorder recorder, RoundClient rounds) {
+        if (v2Input == null) {
+            v2Input = new V2LiveInput(mc, rounds.verifiedSocket(), target);
+            if (!v2Input.hasCounters()) say("Some V2 cooldown counters are unavailable in this client mapping.");
+        }
+        long now = System.nanoTime();
+        float[] features = v2Input.observe(v2, now, own, target);
+        double[] draws = null;
+        if (sampled) {
+            draws = new double[V2Policy.HEADS];
+            for (int i = 0; i < draws.length; i++) draws[i] = policyRandom.nextDouble();
+        }
+        int[] a = v2.choose(v2.logits(features), draws);
+        float pitch = own.rotationPitch;
+        own.setAngles(v2.yaw[a[0]], -v2.pitch[a[1]]);
+        v2.remember(a, pitch, own.rotationPitch);
+        recorder.policyDecision(policyName, v2Reset, new double[0], features, draws, a);
+        v2Reset = false;
+        GameSettings keys = mc.gameSettings;
+        hold(keys.keyBindForward, a[2] == 1);
+        hold(keys.keyBindBack, a[2] == 2);
+        hold(keys.keyBindRight, a[3] == 1);
+        hold(keys.keyBindLeft, a[3] == 2);
+        hold(keys.keyBindJump, a[4] == 1);
+        hold(keys.keyBindSprint, a[5] == 1);
+        hold(keys.keyBindSneak, a[7] == 1);
+        hold(keys.keyBindUseItem, a[8] == 1 || a[8] == 2);
+        for (int i = 0; i < a[6]; i++) KeyBinding.onTick(keys.keyBindAttack.getKeyCode());
+        if (a[8] >= 2) KeyBinding.onTick(keys.keyBindUseItem.getKeyCode());
     }
 
     private void resetPolicy() {
@@ -260,7 +318,7 @@ public class SwordBot {
 
     private EntityPlayer nearest(EntityPlayerSP me, Integer roundTarget) {
         EntityPlayer best = null;
-        double bestDistance = 40.0;
+        double bestDistance = roundTarget == null ? 40.0 : Double.POSITIVE_INFINITY;
         for (EntityPlayer p : mc.theWorld.playerEntities) {
             if (roundTarget != null && p.getEntityId() != roundTarget) continue;
             if (p == me || p.isDead || p.getHealth() <= 0 || p.isInvisible() || p.isSpectator()) continue;
@@ -285,7 +343,7 @@ public class SwordBot {
     private void releaseAll() {
         GameSettings k = mc.gameSettings;
         for (KeyBinding key : new KeyBinding[] {k.keyBindForward, k.keyBindBack, k.keyBindLeft,
-                k.keyBindRight, k.keyBindJump, k.keyBindSprint}) {
+                k.keyBindRight, k.keyBindJump, k.keyBindSprint, k.keyBindSneak, k.keyBindUseItem}) {
             hold(key, false);
         }
     }

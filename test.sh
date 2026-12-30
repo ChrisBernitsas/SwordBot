@@ -3,7 +3,7 @@
 set -e
 cd "$(dirname "$0")"
 out="$(mktemp -d)"
-javac -d "$out" src/BotBrain.java tests/BrainTest.java src/PracticeHacker.java tests/PracticeHackerFixture.java src/RecordingEvents.java tests/RecordingEventsTest.java
+javac -d "$out" src/BotBrain.java tests/BrainTest.java src/PracticeHacker.java tests/PracticeHackerFixture.java src/RecordingEvents.java tests/RecordingEventsTest.java src/V2Policy.java tests/V2PolicyFixture.java
 java -cp "$out" com.example.BrainTest
 java -cp "$out" com.example.RecordingEventsTest
 python3 -B tests/kbtest.py

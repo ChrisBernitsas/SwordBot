@@ -228,7 +228,7 @@ public class Recorder {
             playerId = mc.thePlayer.getEntityId();
             tick = 0;
             String server = mc.getCurrentServerData() == null ? "singleplayer" : mc.getCurrentServerData().serverIP;
-            if (isLabSocket(channel)) server = "127.0.0.1:25565";
+            if (isManagedRoundSocket(channel)) server = "127.0.0.1:" + ((InetSocketAddress) channel.remoteAddress()).getPort();
             timing = server.matches("(?i)(localhost|127[.]0[.]0[.]1)(:[0-9]+)?");
             events.add("start", ",\"schema\":2,\"me\":" + playerId + ",\"server\":" + new JsonPrimitive(server)
                     + (timing ? ",\"timing\":true,\"aim_samples\":true,\"aim_cache_at_start\":true" : ""));
@@ -259,9 +259,14 @@ public class Recorder {
     }
 
     static boolean isLabSocket(Channel channel) {
-        if (!channel.isOpen() || !(channel.remoteAddress() instanceof InetSocketAddress)) return false;
+        return isManagedRoundSocket(channel) && ((InetSocketAddress) channel.remoteAddress()).getPort() == 25565;
+    }
+
+    static boolean isManagedRoundSocket(Channel channel) {
+        if (channel == null || !channel.isOpen() || !(channel.remoteAddress() instanceof InetSocketAddress)) return false;
         InetSocketAddress address = (InetSocketAddress) channel.remoteAddress();
-        return address.getPort() == 25565 && address.getAddress() != null
+        int port = address.getPort();
+        return (port == 25565 || port == 25566 || port == 25567) && address.getAddress() != null
                 && "127.0.0.1".equals(address.getAddress().getHostAddress());
     }
 
@@ -378,16 +383,17 @@ public class Recorder {
             }
         }
 
-        // These packets expose entity IDs only through world lookups or their wire format.
-        private static int packetEntityId(Packet<?> packet) throws IOException {
-            PacketBuffer buffer = new PacketBuffer(Unpooled.buffer());
-            try {
-                packet.writePacketData(buffer);
-                if (packet instanceof S19PacketEntityStatus) return buffer.readInt();
-                return buffer.readVarIntFromBuffer();
-            } finally {
-                buffer.release();
-            }
+    }
+
+    // These packets expose entity IDs only through world lookups or their wire format.
+    static int packetEntityId(Packet<?> packet) throws IOException {
+        PacketBuffer buffer = new PacketBuffer(Unpooled.buffer());
+        try {
+            packet.writePacketData(buffer);
+            if (packet instanceof S19PacketEntityStatus) return buffer.readInt();
+            return buffer.readVarIntFromBuffer();
+        } finally {
+            buffer.release();
         }
     }
 

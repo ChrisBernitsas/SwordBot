@@ -12,7 +12,7 @@ import net.minecraft.server.MinecraftServer;
 /** Optional two-player round control on the server thread of the loopback diagnostics server. */
 final class DuelRounds extends i {
     private static final String CHANNEL = "SwordBotRound";
-    private static final String USAGE = "/round start [distance] [fixed|easy|medium|hard|max|p4|v3-greedy|v3-sampled|v4-greedy|v4-sampled], /round reset, /round stop, /round status";
+    private static final String USAGE = "/round start [distance] [opponent] [seconds] (0 = no limit), /round reset, /round stop, /round status";
     private static final int COUNTDOWN = 100;
     private static final double X = -443.5, Y = 4, Z = -618.5;
     private static final String[] ARMOR = {"diamond_boots", "diamond_leggings", "diamond_chestplate", "diamond_helmet"};
@@ -29,6 +29,7 @@ final class DuelRounds extends i {
     private int id, wins, losses, draws, goTick, startTick;
     private long startNs;
     private double distance = 8;
+    private int limitSeconds;
     private String opponent = "fixed";
     private String lastResult = "No completed rounds";
 
@@ -95,17 +96,19 @@ final class DuelRounds extends i {
                     return;
                 case "reset":
                     if (args.length != 1) throw new IllegalArgumentException(USAGE);
-                    prepare(distance, opponent);
+                    prepare(distance, opponent, limitSeconds);
                     return;
                 case "start":
-                    if (args.length > 3) throw new IllegalArgumentException(USAGE);
+                    if (args.length > 4) throw new IllegalArgumentException(USAGE);
                     double requested = args.length > 1 ? Double.parseDouble(args[1]) : distance;
                     String selected = args.length > 2 ? args[2].toLowerCase(Locale.ROOT) : opponent;
                     if (!Double.isFinite(requested) || requested < 1.5 || requested > 24) {
                         throw new IllegalArgumentException("Choose a starting distance from 1.5 to 24 blocks.");
                     }
-                    if (!selected.matches("fixed|easy|medium|hard|max|p4|v[34]-(greedy|sampled)")) throw new IllegalArgumentException(USAGE);
-                    prepare(requested, selected);
+                    if (!selected.matches("fixed|easy|medium|hard|max|p4|(v[34]|v2[ab])-(greedy|sampled)")) throw new IllegalArgumentException(USAGE);
+                    int seconds = args.length > 3 ? Integer.parseInt(args[3]) : limitSeconds;
+                    if (seconds < 0 || seconds > 1800) throw new IllegalArgumentException("Choose 0 to 1800 seconds.");
+                    prepare(requested, selected, seconds);
                     return;
                 default: throw new IllegalArgumentException(USAGE);
             }
@@ -118,7 +121,7 @@ final class DuelRounds extends i {
         }
     }
 
-    private void prepare(double requested, String selected) {
+    private void prepare(double requested, String selected, int seconds) {
         lf human = human(), bot = bot();
         if (!pairReady(human, bot)) throw new IllegalArgumentException("Both configured players must be alone in the localhost Overworld.");
         if (phase == Phase.OFF) {
@@ -135,6 +138,7 @@ final class DuelRounds extends i {
         server.g(false);
         distance = requested;
         opponent = selected;
+        limitSeconds = seconds;
         id++;
         signal("round_ready", human, bot, details());
         resetPlayer(respawn(human), Z, 0);
@@ -175,7 +179,11 @@ final class DuelRounds extends i {
                 announce("Round " + id + " — fight!");
                 return;
             case FIGHTING:
-                if (human.bn() > 0 && bot.bn() > 0) return;
+                if (human.bn() > 0 && bot.bn() > 0) {
+                    if (limitSeconds > 0 && tick - startTick >= limitSeconds * 20)
+                        finish("administrative_limit", "truncated", human, bot);
+                    return;
+                }
                 String result = human.bn() > 0 ? "win" : bot.bn() > 0 ? "loss" : "draw";
                 if ("win".equals(result)) wins++;
                 if ("loss".equals(result)) losses++;
@@ -231,6 +239,7 @@ final class DuelRounds extends i {
         event.addProperty("round_id", id);
         event.addProperty("server_tick", server.at());
         event.addProperty("distance", distance);
+        event.addProperty("limit_seconds", limitSeconds);
         event.addProperty("opponent", opponent);
         event.addProperty("wins", wins);
         event.addProperty("losses", losses);
