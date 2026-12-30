@@ -218,13 +218,15 @@ Both players default to `bedwars`: unbreakable leather helmet and chestplate, Aq
 on the helmet, iron leggings and boots, and a wooden sword. Set each role independently
 between rounds.
 
-    /round kit human iron-iron-stone
+    /round kit human iron-wood
+    /round kit bot diamond-iron
     /round kit bot bedwars
-    /round kit bot diamond-diamond-iron
     /round kit human diamond
 
-Custom Bedwars kits keep the same permanent leather pieces. The three components are leggings material,
-boots material and sword material. Armor choices are leather, chain, iron and diamond.
+Use `armor-sword` to set leggings and boots to the same material. Custom Bedwars kits keep
+the permanent leather helmet and chestplate. The older `legs-boots-sword` form still works
+and lets you mix materials, for example `/round kit human chain-iron-stone`.
+Armor choices are leather, chain, iron and diamond.
 Sword choices are wood, stone, iron and diamond. The special diamond preset restores the
 original full-diamond loadout. The manager equips slot 1, heals both players to full, and logs
 both presets in the round markers. Use the assigned sword throughout the round.
@@ -255,6 +257,20 @@ a setting, preserves FIFO bytes already queued, and logs actual selected directi
 latency_ms round markers. Delays are nominal added one-way transport. Server queueing,
 application time and host scheduling are additional. Stop the proxy with Control-C after
 disconnecting both clients.
+
+If a round command fails unexpectedly, check the server console or `server/logs/latest.log`
+for its full stack trace. Each new server session loads its own diagnostics JAR, stored beside
+its authoritative trace. If updating only the server code, enter `stop` in the server console,
+then run `bash server.sh --fixed-rounds "$HUMAN" "$BOT"` from the same worktree. Keep the
+latency proxy and clients open, then reconnect both clients through their assigned proxy ports.
+This starts a new server trace. Older bot JARs may reconnect but need a client redeploy
+through `diagnostics.fixed_duel --server-only` to honor the configurable CPS cap.
+
+The disposable `python3 -B tests/fixed_rounds_local.py --proxy` test uses the installed
+vanilla 1.8.9 server and private test ports. It rebuilds the agent while the test JVM is
+running, then verifies fixed and randomized delay, round start, and both kit syntaxes.
+An in-place overwrite reproduced the original `NoClassDefFoundError` for
+`RoundLatency$Plan` and the subsequent `BootstrapMethodError` on round start.
 
 ### Combat chat and CPS
 

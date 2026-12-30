@@ -1,6 +1,6 @@
 """Opt-in 1.8.9 round-manager integration test on a disposable loopback server."""
 
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from io import BytesIO
 import json
 from pathlib import Path
@@ -107,7 +107,8 @@ class Player:
         self.sock.close()
 
 
-def duel(server, port, trace, log, players, proxy):
+def duel(server, port, trace, log, players, proxy_ports, agent):
+    proxy = proxy_ports is not None
     def console(command):
         server.stdin.write(command + "\n")
         server.stdin.flush()
@@ -122,9 +123,9 @@ def duel(server, port, trace, log, players, proxy):
         sleep(.1)
     else:
         raise AssertionError("disposable server did not become ready")
-    human = Player(25566 if proxy else port, HUMAN)
+    human = Player(proxy_ports[0] if proxy else port, HUMAN)
     players.append(human)
-    bot = Player(25567 if proxy else port, BOT)
+    bot = Player(proxy_ports[1] if proxy else port, BOT)
     players.append(bot)
     deadline = monotonic() + 5
     while not all(f"{name} joined the game" in log.read_text() for name in (HUMAN, BOT)):
@@ -134,14 +135,27 @@ def duel(server, port, trace, log, players, proxy):
     bot.command("start")
     human.command("start NaN fixed")
     if proxy:
-        human.command("latency human fixed 12 28")
-        human.command("latency bot random 60 90 0.25")
+        # Build again before first use of RoundLatency.Plan, while the JVM holds the old JAR open.
+        inode = agent.stat().st_ino
+        subprocess.run(("bash", "diagnostics/build.sh", str(agent)), cwd=ROOT, check=True, timeout=30)
+        assert agent.stat().st_ino != inode
+        human.command("latency human fixed 20 20")
+        human.command("latency bot fixed 40 40")
         human.command("kit human chain-iron-stone")
-        human.command("kit bot diamond-diamond-iron")
+        human.command("kit bot iron-wood")
         human.command("cps 8")
-    human.command("start 7 hard")
+    else:
+        human.command("latency human fixed 20 20")
+        human.command("start 8 v2a-greedy 0")
+        deadline = monotonic() + 5
+        while "Caused by: java.net.ConnectException" not in log.read_text():
+            assert monotonic() < deadline, "proxy connection failure lost its stack trace"
+            sleep(.05)
+        human.command("latency human proxy")
+    human.command("start 8 v2a-greedy 0")
     ready = human.wait_for("round_ready")
-    assert (ready["round_id"], ready["distance"], ready["opponent"], ready["bot"]) == (1, 7, "hard", False)
+    assert (ready["round_id"], ready["distance"], ready["opponent"], ready["bot"]) == (1, 8, "v2a-greedy", False)
+    assert ready["limit_seconds"] == 0
     assert bot.wait_for("round_ready")["bot"] is True
     start = human.wait_for("round_start")
     assert start["server_tick"] - ready["server_tick"] == 100
@@ -149,10 +163,10 @@ def duel(server, port, trace, log, players, proxy):
     human.command("cps 12")  # Active fights cannot change the current or next-round cap.
 
     if proxy:
-        assert start["latency_ms"]["human"] == [12, 28], start
-        outbound, inbound = start["latency_ms"]["bot"]
-        assert 60 <= outbound + inbound <= 90 and abs(3 * outbound - inbound) < 1e-8
+        assert start["latency_ms"] == {"human": [20, 20], "bot": [40, 40]}, start
         assert start["kits"]["human"]["weapon_id"] == 272 and start["kits"]["human"]["armor_points"] == 10
+        assert start["kits"]["bot"]["name"] == "iron-wood"
+        assert start["kits"]["bot"]["weapon_id"] == 268 and start["kits"]["bot"]["armor_points"] == 11
     assert bot.wait_for("round_start")["round_id"] == 1
     if proxy:
         console(f"tp {BOT} -443.5 4 -616.5")
@@ -184,14 +198,16 @@ def duel(server, port, trace, log, players, proxy):
     bot.wait_for("respawn")
 
     if proxy:
-        human.command("latency bot fixed 8 12")
+        human.command("latency bot random 60 90 0.25")
     human.command("reset")
     again = human.wait_for("round_ready")
-    assert again["distance"] == 7
+    assert again["distance"] == 8
     assert again["bot_cps"] == (8 if proxy else 30)
     if proxy:
-        assert again["latency_ms"] == {"human": [12, 28], "bot": [8, 12]}, again
-    assert bot.wait_for("round_ready")["distance"] == 7
+        assert again["latency_ms"]["human"] == [20, 20], again
+        outbound, inbound = again["latency_ms"]["bot"]
+        assert 60 <= outbound + inbound <= 90 and abs(3 * outbound - inbound) < 1e-8
+    assert bot.wait_for("round_ready")["distance"] == 8
     human.command("start 10 v4-sampled")
     aborted = human.wait_for("round_end")
     assert (aborted["reason"], aborted["duration_ticks"], aborted["wins"]) == ("reset", 0, 1)
@@ -216,6 +232,7 @@ def duel(server, port, trace, log, players, proxy):
     assert ready["kits"]["bot"]["helmet_aqua_affinity"] == 0
     console("stop")
     assert server.wait(timeout=20) == 0
+    assert "Couldn't process command" not in log.read_text()
 
     rows = list(map(json.loads, trace.read_text().splitlines()))
     assert rows[-1]["reason"] == "shutdown"
@@ -237,14 +254,19 @@ def duel(server, port, trace, log, players, proxy):
 
 
 def main():
-    subprocess.run(("bash", "diagnostics/build.sh"), cwd=ROOT, check=True, timeout=30)
     java_home = subprocess.check_output(("/usr/libexec/java_home", "-v", "1.8"), text=True).strip()
-    with socket.socket() as probe:
-        probe.bind((HOST, 0))
-        port = probe.getsockname()[1]
     proxy = "--proxy" in sys.argv[1:]
+    with ExitStack() as reserved:
+        ports = []
+        for _ in range(4):
+            probe = reserved.enter_context(socket.socket())
+            probe.bind((HOST, 0))
+            ports.append(probe.getsockname()[1])
+    port, human_port, bot_port, control = ports
     with tempfile.TemporaryDirectory(prefix="swordbot-round-test-") as directory:
         root = Path(directory)
+        agent = root / "duel-trace-agent.jar"
+        subprocess.run(("bash", "diagnostics/build.sh", str(agent)), cwd=ROOT, check=True, timeout=30)
         shutil.copyfile(ROOT / "server/eula.txt", root / "eula.txt")
         (root / "server.properties").write_text(
             f"server-ip={HOST}\nserver-port={port}\nonline-mode=false\nlevel-type=FLAT\n"
@@ -257,17 +279,19 @@ def main():
         with log.open("w") as stream:
             server = subprocess.Popen(
                 (f"{java_home}/bin/java", "-Xmx768m", f"-Dswordbot.rounds.human={HUMAN}",
-                 f"-Dswordbot.rounds.bot={BOT}", f"-javaagent:{ROOT}/out/duel-trace-agent.jar={trace}",
+                 f"-Dswordbot.rounds.bot={BOT}", f"-Dswordbot.rounds.proxy.control={control}",
+                 f"-javaagent:{agent}={trace}",
                  "-jar", str(ROOT / "server/server.jar"), "nogui"), cwd=root,
                 stdin=subprocess.PIPE, stdout=stream, stderr=subprocess.STDOUT, text=True)
             relay = None
             try:
                 if proxy:
                     relay = subprocess.Popen((sys.executable, "-B", "-c",
-                        f"from diagnostics import round_latency as r; r.BACKEND = {port}; r.main()"), cwd=ROOT,
+                        f"from diagnostics import round_latency as r; r.BACKEND = {port}; "
+                        f"r.PORTS = {{'human': {human_port}, 'bot': {bot_port}}}; r.CONTROL = {control}; r.main()"), cwd=ROOT,
                         stdout=subprocess.PIPE, text=True)
-                    assert "25566" in relay.stdout.readline() and "25567" in relay.stdout.readline()
-                duel(server, port, trace, log, players, proxy)
+                    assert f":{human_port}:" in relay.stdout.readline() and f":{bot_port}:" in relay.stdout.readline()
+                duel(server, port, trace, log, players, (human_port, bot_port) if proxy else None, agent)
             except Exception:
                 print(log.read_text()[-6000:])
                 raise

@@ -1,6 +1,7 @@
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -14,6 +15,7 @@ import com.google.gson.JsonParser;
 
 /** Round-only control of the local transport proxy, verified against its two live upstream ports. */
 final class RoundLatency {
+    private static final int CONTROL_PORT = Integer.getInteger("swordbot.rounds.proxy.control", 25568);
     private final Map<String, Plan> plans = new LinkedHashMap<>();
     private final Random random = new Random();
 
@@ -56,17 +58,26 @@ final class RoundLatency {
         request.add("peers", peers);
         request.add("delays", changes);
         try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", 25568), 150);
+            socket.connect(new InetSocketAddress("127.0.0.1", CONTROL_PORT), 150);
             socket.setSoTimeout(250);
             socket.getOutputStream().write((request.toString() + "\n").getBytes(StandardCharsets.UTF_8));
             BufferedReader response = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-            JsonObject reply = new JsonParser().parse(response.readLine()).getAsJsonObject();
+            String line = response.readLine();
+            if (line == null) throw new IOException("Latency proxy closed without responding");
+            JsonObject reply = new JsonParser().parse(line).getAsJsonObject();
             if (reply.has("delays")) return reply.getAsJsonObject("delays");
+            if (!reply.has("error")) throw new IOException("Latency proxy returned neither delays nor an error");
             if (!plans.isEmpty()) throw new IllegalArgumentException(reply.get("error").getAsString());
+        } catch (ConnectException error) {
+            if (!plans.isEmpty()) throw unavailable(error);
         } catch (IOException | com.google.gson.JsonParseException | IllegalStateException error) {
-            if (!plans.isEmpty()) throw new IllegalArgumentException("Round latency unavailable. Start the loopback proxy and check player ports.", error);
+            throw unavailable(error);
         }
         return null;
+    }
+
+    private static IllegalArgumentException unavailable(Exception error) {
+        return new IllegalArgumentException("Round latency unavailable. Start the loopback proxy and check player ports.", error);
     }
 
     private static int peer(lf player) {

@@ -8,9 +8,12 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import io.netty.buffer.Unpooled;
 import net.minecraft.server.MinecraftServer;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /** Optional two-player round control on the server thread of the loopback diagnostics server. */
 final class DuelRounds extends i {
+    private static final Logger LOG = LogManager.getLogger("SwordBot");
     private static final String CHANNEL = "SwordBotRound";
     private static final String USAGE = "/round start [distance] [opponent] [seconds] (0 = no limit), /round reset, /round stop, /round status, /round cps <1–30>";
     static final String LATENCY_USAGE = "/round latency <human|bot> fixed <out_ms> <in_ms>, random <min_rtt> <max_rtt> <out_fraction>, or proxy";
@@ -64,15 +67,15 @@ final class DuelRounds extends i {
         if (active != null) {
             try {
                 active.advance();
-            } catch (RuntimeException error) {
-                System.err.println("SwordBot rounds interrupted: " + error);
-                active.stop("round_error");
+            } catch (RuntimeException | LinkageError error) {
+                LOG.error("SwordBot round tick failed", error);
+                active.stopSafely("round_error");
             }
         }
     }
 
     static void shutdown() {
-        if (active != null) active.stop("server_shutdown");
+        if (active != null) active.stopSafely("server_shutdown");
     }
 
     private static boolean validName(String name) {
@@ -105,7 +108,7 @@ final class DuelRounds extends i {
                 case "kit":
                     betweenRounds();
                     if (args.length != 3 || !("human".equals(args[1]) || "bot".equals(args[1]))) {
-                        throw new IllegalArgumentException("/round kit <human|bot> <bedwars|diamond|legs-boots-sword>");
+                        throw new IllegalArgumentException("/round kit <human|bot> <armor-sword|legs-boots-sword|bedwars|diamond>");
                     }
                     RoundKit kit = RoundKit.parse(args[2]);
                     if ("human".equals(args[1])) humanKit = kit;
@@ -151,11 +154,21 @@ final class DuelRounds extends i {
                 default: throw new IllegalArgumentException(USAGE);
             }
         } catch (IllegalArgumentException error) {
+            if (error.getCause() != null) LOG.warn("SwordBot /round " + command + " failed", error);
             sender.a(new fa("[SwordBot] " + error.getMessage()));
-        } catch (RuntimeException error) {
-            stop("setup_error");
-            System.err.println("SwordBot round setup failed: " + error);
-            sender.a(new fa("[SwordBot] Round setup interrupted. Check the server console."));
+        } catch (RuntimeException | LinkageError error) {
+            LOG.error("SwordBot /round " + command + " failed", error);
+            stopSafely("setup_error");
+            sender.a(new fa("[SwordBot] Round command interrupted (" + error.getClass().getSimpleName()
+                    + "). See the server console or server/logs/latest.log for the stack trace."));
+        }
+    }
+
+    private void stopSafely(String reason) {
+        try {
+            stop(reason);
+        } catch (RuntimeException | LinkageError error) {
+            LOG.error("SwordBot round cleanup failed (" + reason + ")", error);
         }
     }
 

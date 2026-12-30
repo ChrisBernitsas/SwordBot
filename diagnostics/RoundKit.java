@@ -23,11 +23,12 @@ final class RoundKit {
     static RoundKit parse(String name) {
         if ("bedwars".equals(name)) return BEDWARS;
         if ("diamond".equals(name)) return FULL_DIAMOND;
-        if (!name.matches("(leather|chain|iron|diamond)-(leather|chain|iron|diamond)-(wood|stone|iron|diamond)")) {
-            throw new IllegalArgumentException("Choose bedwars, diamond or legs-boots-sword, e.g. iron-iron-stone or diamond-diamond-iron.");
+        String material = "(leather|chain|iron|diamond)";
+        if (!name.matches(material + "(-" + material + ")?-(wood|stone|iron|diamond)")) {
+            throw new IllegalArgumentException("Choose armor-sword (e.g. iron-wood), legs-boots-sword, bedwars or diamond.");
         }
         String[] parts = name.split("-");
-        return bedwars(name, parts[0], parts[1], parts[2]);
+        return bedwars(name, parts[0], parts.length == 2 ? parts[0] : parts[1], parts[parts.length - 1]);
     }
 
     private static RoundKit bedwars(String name, String legs, String boots, String sword) {
