@@ -87,6 +87,7 @@ struct Plan {
     double floor, slipperiness, void_y;
     Time outbound[2], inbound[2];
     int first_player, tracker, combat, terrain_enabled, deadline_kind;
+    swordbot::CombatRules combat_rules;
 };
 struct Packet {
     Vec feet;
@@ -594,12 +595,12 @@ public:
         }
         const bool admitted = source_combat.damage.health > 0 && dx*dx + dy*dy + dz*dz < reach_squared;
         const auto hit = swordbot::damage(target_combat.damage, admitted, source_combat.attribute,
-                                          source.sprinting, source.grounded, source.fall);
+                                          source.sprinting, source.grounded, source.fall, a.plan.combat_rules);
         Vec wire{};
         if (hit.kind == swordbot::Fresh || hit.sprint) {
             a.tracking[target].dirty = true;
             const auto velocity = swordbot::knockback(source.feet, victim.feet, victim.velocity, source.yaw, hit,
-                                                      [&] { return a.combat->random.direction(); });
+                                                      [&] { return a.combat->random.direction(); }, a.plan.combat_rules);
             if (hit.kind == swordbot::Fresh) wire = swordbot::encode_velocity(velocity);
             else victim.velocity = velocity;
         }
@@ -1116,7 +1117,7 @@ public:
 }
 
 extern "C" {
-int swordbot_wave_abi() { return 7; }
+int swordbot_wave_abi() { return 8; }
 
 // Isolated recorded-boundary probes. These call the same kernels as the
 // free-running wave and never feed observations into it.

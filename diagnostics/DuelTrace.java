@@ -21,7 +21,7 @@ public final class DuelTrace {
 
     private static void open(String path) throws IOException {
         out = Files.newBufferedWriter(Paths.get(path), StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW);
-        EVENTS.add("start", ",\"schema\":1,\"kind\":\"vanilla-duel-server\"");
+        EVENTS.add("start", ",\"schema\":1,\"kind\":\"vanilla-duel-server\"" + LocalCombatRules.traceFields());
         EVENTS.drainTo(out);
         out.flush();
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {

@@ -5,6 +5,7 @@ from enum import Enum
 from typing import Optional
 
 from physics._math import float32
+from physics.combat_rules import CombatRules, VANILLA
 
 
 class Weapon(Enum):
@@ -110,12 +111,14 @@ _WEAPON_DAMAGE = {
 }
 
 
-def classify_hit(target: PlayerDamageState, incoming_damage: float) -> HitKind:
+def classify_hit(target: PlayerDamageState, incoming_damage: float, *, rules: CombatRules = VANILLA) -> HitKind:
     """Classify raw damage against the live target's resistance window."""
     incoming_damage = float32(incoming_damage)
     if target.dead or incoming_damage <= 0.0:
         return HitKind.REJECTED
-    if target.hurt_resistant_time * 2 > target.max_hurt_resistant_time:
+    threshold = (max(0, target.max_hurt_resistant_time - rules.immunity_ticks) if rules.immunity_ticks
+                 else target.max_hurt_resistant_time / 2)
+    if target.hurt_resistant_time > threshold:
         if incoming_damage <= float32(target.last_damage):
             return HitKind.REJECTED
         return HitKind.ADDITIONAL
@@ -135,6 +138,7 @@ def resolve_melee_attempt(
     target: PlayerDamageState,
     *,
     valid_target: bool = True,
+    rules: CombatRules = VANILLA,
 ) -> MeleeResult:
     """Resolve a single attempt, without advancing either timer.
 
@@ -149,7 +153,7 @@ def resolve_melee_attempt(
     critical = critical_eligible(attacker)
     base = attack_damage(attacker.weapon) if attacker.attack_attribute is None else float32(attacker.attack_attribute)
     incoming = float32(base * 1.5) if critical else base
-    kind = classify_hit(target, incoming)
+    kind = classify_hit(target, incoming, rules=rules)
     if kind is HitKind.REJECTED:
         return MeleeResult(target, kind, incoming, critical_eligible=critical)
 

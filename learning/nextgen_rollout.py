@@ -24,6 +24,7 @@ from learning.pilot import Decision
 from learning.pilot_env import LoadoutOptions, scenario
 from learning.reentry_specialist import PARAMETER_PRESETS, ReentrySpecialist
 from learning.scripted_population import SparringOpponent
+from physics.combat_rules import VANILLA
 from physics.duel import AttackIntent, DuelAction, EndReason, TargetingYaw
 from physics.equipment import Armor
 from physics.fixed_rule import has_pick
@@ -139,7 +140,7 @@ class Bout:
 
 
 class Game:
-    def __init__(self, job, learner, frozen, *, other=None, sampled=True, training=False, measure=True, swap_roles=False, terrain=None, terrain_spawns=None, administrative_limit=False):
+    def __init__(self, job, learner, frozen, *, other=None, sampled=True, training=False, measure=True, swap_roles=False, terrain=None, terrain_spawns=None, administrative_limit=False, combat_rules=VANILLA):
         if job.stratum == "one-hit":
             half = (1.18, 1.45)
             settings = dict(loadouts=(LoadoutOptions(), LoadoutOptions((Armor(),), (2.4, 4.))),
@@ -154,7 +155,7 @@ class Game:
         self.scheduler, seeds, rtt = scenario(job.seed, bool(job.side) ^ swap_roles, 0, TargetingYaw.BODY,
             half_separation=half, yaw_offset=job.yaw, max_ticks=job.tick_limit or 300,
             client_feedback=True, terrain=terrain, terrain_spawns=terrain_spawns,
-            administrative_limit=administrative_limit, **settings)
+            administrative_limit=administrative_limit, combat_rules=combat_rules, **settings)
         self.rtt = rtt[::-1] if swap_roles else rtt
         self.armor = job.armor[::-1] if swap_roles else job.armor
         own_seed, other_seed = seeds[::-1] if swap_roles else seeds

@@ -5,6 +5,7 @@ from math import atan2, cos, degrees, hypot, radians, sin
 from random import Random
 
 from physics.damage import PlayerDamageState, Weapon
+from physics.combat_rules import VANILLA
 from physics.duel import AttackIntent, Duel, DuelConfig, Observation, PlayerSetup, TargetingYaw
 from physics.equipment import Armor, FULL_DIAMOND
 from physics.movement import ClientMovement
@@ -106,7 +107,7 @@ class Match:
 def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4), yaw_offset=15,
              approach_motion=((0., 0.), (0., 0.)), yaw_bias=(0., 0.), max_ticks=MAX_TICKS,
              loadouts=(LoadoutOptions(), LoadoutOptions()), role_rtt_caps=None, role_rtt_ranges=None,
-             equipment_override=None, client_feedback=False, terrain=None, terrain_spawns=None, administrative_limit=False):
+             equipment_override=None, client_feedback=False, terrain=None, terrain_spawns=None, administrative_limit=False, combat_rules=VANILLA):
     seeds = Random(seed)
     geometry, transport, clocks = (Random(seeds.getrandbits(64)) for _ in range(3))
     aim_seeds = tuple(seeds.getrandbits(48) for _ in range(2))
@@ -168,7 +169,7 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
     order = (1, 0) if flipped else (0, 1)
     duel = Duel(*(setups[i] for i in order), seed=seed,
                 config=DuelConfig(max_ticks=max_ticks, targeting_yaw=targeting, terrain=terrain,
-                                  administrative_limit=administrative_limit))
+                                  administrative_limit=administrative_limit, combat_rules=combat_rules))
     scheduler = DuelScheduler(duel, client_clocks=tuple(frames[i] for i in order),
                               links=tuple(links[i] for i in order), timing_seed=timing_seed, client_order=order,
                               client_feedback=client_feedback)

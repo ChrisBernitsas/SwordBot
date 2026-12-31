@@ -11,6 +11,12 @@
 #include "trig.hpp"
 
 namespace swordbot {
+struct CombatRules {
+    double horizontal = .4f, vertical = .4f, sprint_horizontal = .5, sprint_vertical = .1,
+           vertical_limit = .4f, horizontal_divisor = 2., vertical_divisor = 2.;
+    int immunity_ticks = 0;
+};
+
 struct Damage {
     double health, maximum, last;
     int resistance, max_resistance, hurt, armor, blocking;
@@ -26,14 +32,16 @@ inline float weapon_damage(int weapon) {
     return values[weapon];
 }
 
-inline Hit damage(Damage& target, bool admitted, double attribute, bool sprint, bool ground, double fall) {
+inline Hit damage(Damage& target, bool admitted, double attribute, bool sprint, bool ground, double fall, const CombatRules& rules = {}) {
     if (!admitted) return {};
     const bool critical = !ground && static_cast<float>(fall) > 0;
     const float base = static_cast<float>(attribute);
     const float incoming = critical ? base * 1.5f : base;
     Hit hit{incoming, 0, Rejected, critical, 0};
     if (target.health <= 0 || incoming <= 0) return hit;
-    const bool resistant = target.resistance * 2LL > target.max_resistance;
+    const bool resistant = rules.immunity_ticks
+        ? target.resistance > std::max(0, target.max_resistance - rules.immunity_ticks)
+        : target.resistance * 2LL > target.max_resistance;
     const float last = static_cast<float>(target.last);
     if (resistant && incoming <= last) return hit;
     hit.kind = resistant ? Additional : Fresh;
@@ -52,7 +60,7 @@ inline Hit damage(Damage& target, bool admitted, double attribute, bool sprint, 
 }
 
 template<class Overlap>
-Vec knockback(const Vec& source, const Vec& target, Vec v, double yaw, const Hit& hit, Overlap overlap) {
+Vec knockback(const Vec& source, const Vec& target, Vec v, double yaw, const Hit& hit, Overlap overlap, const CombatRules& rules = {}) {
     if (hit.kind == Fresh) {
         double dx = target[0] - source[0], dz = target[2] - source[2];
         double square = dx*dx + dz*dz;
@@ -63,13 +71,14 @@ Vec knockback(const Vec& source, const Vec& target, Vec v, double yaw, const Hit
             square = dx*dx + dz*dz;
         }
         const double length = static_cast<float>(std::sqrt(square));
-        constexpr double strength = .4f;
-        v = {v[0]/2 + dx/length*strength, std::min(v[1]/2 + strength, strength),
-             v[2]/2 + dz/length*strength};
+        v = {v[0]/rules.horizontal_divisor + dx/length*rules.horizontal,
+             std::min(v[1]/rules.vertical_divisor + rules.vertical, rules.vertical_limit),
+             v[2]/rules.horizontal_divisor + dz/length*rules.horizontal};
     }
     if (hit.sprint) {
         const auto [sine, cosine] = sin_cos(static_cast<float>(yaw) * std::numbers::pi_v<float> / 180.f);
-        v = {v[0] - sine*.5, v[1] + .1, v[2] + cosine*.5};
+        v = {v[0] - sine*static_cast<float>(rules.sprint_horizontal), v[1] + rules.sprint_vertical,
+             v[2] + cosine*static_cast<float>(rules.sprint_horizontal)};
     }
     return v;
 }

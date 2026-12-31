@@ -14,6 +14,7 @@ public final class DuelTraceAgent implements Opcodes {
 
     public static void premain(String tracePath, Instrumentation instrumentation) {
         path = tracePath;
+        if (LocalCombatRules.enabled()) System.err.println("SwordBot localhost melee override enabled");
         instrumentation.addTransformer(new Hooks());
     }
 
@@ -21,7 +22,8 @@ public final class DuelTraceAgent implements Opcodes {
         @Override
         public byte[] transform(ClassLoader loader, final String owner, Class<?> redefining,
                                 ProtectionDomain protection, byte[] bytes) {
-            if (!owner.equals("lm") && !owner.equals("lf")
+            boolean rules = LocalCombatRules.enabled();
+            if (!(rules && (owner.equals("pr") || owner.equals("wn"))) && !owner.equals("lm") && !owner.equals("lf")
                     && !owner.equals("net/minecraft/server/MinecraftServer")) return null;
             ClassReader reader = new ClassReader(bytes);
             ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
@@ -41,6 +43,12 @@ public final class DuelTraceAgent implements Opcodes {
                                     "(Lnet/minecraft/server/MinecraftServer;)V", false);
                         }
                     };
+                    if (rules && owner.equals("pr") && name.equals("a")) {
+                        if (desc.equals("(Lpk;FDD)V")) return baseKnockback(method);
+                        if (desc.equals("(Low;F)Z")) return resistance(method);
+                    }
+                    if (rules && owner.equals("wn") && name.equals("f") && desc.equals("(Lpk;)V"))
+                        return sprintKnockback(method);
                     if (owner.equals("lf") && name.equals("l") && desc.equals("()V"))
                         return phase(method, "living", "Llf;");
                     if (owner.equals("lf") && name.equals("a") && desc.equals("(Low;F)Z"))
@@ -58,6 +66,77 @@ public final class DuelTraceAgent implements Opcodes {
             }, 0);
             return writer.toByteArray();
         }
+    }
+
+    // These sites are pinned by diagnostics/build.sh to the authorized 1.8.9 JAR.
+    private static MethodVisitor baseKnockback(MethodVisitor method) {
+        return new MethodVisitor(ASM5, method) {
+            private int divisions, impulse;
+            private boolean skipConversion;
+
+            private void parameter(int index) {
+                mv.visitVarInsn(ALOAD, 0);
+                mv.visitIntInsn(BIPUSH, index);
+                mv.visitMethodInsn(INVOKESTATIC, "LocalCombatRules", "parameter", "(Lpk;I)D", false);
+            }
+
+            @Override public void visitLdcInsn(Object value) {
+                if (Double.valueOf(2.).equals(value)) parameter(divisions++ == 1 ? 6 : 5);
+                else if (Double.valueOf(.4f).equals(value)) parameter(4);
+                else super.visitLdcInsn(value);
+            }
+
+            @Override public void visitVarInsn(int opcode, int slot) {
+                if (opcode == FLOAD && slot == 8) {
+                    parameter(impulse++ == 1 ? 1 : 0);
+                    skipConversion = true;
+                } else super.visitVarInsn(opcode, slot);
+            }
+
+            @Override public void visitInsn(int opcode) {
+                // The three fload 8 values already leave doubles on the operand stack.
+                if (opcode == F2D && skipConversion) {
+                    skipConversion = false;
+                    return;
+                }
+                super.visitInsn(opcode);
+            }
+        };
+    }
+
+    private static MethodVisitor resistance(MethodVisitor method) {
+        return new MethodVisitor(ASM5, method) {
+            private boolean maxRead;
+
+            @Override public void visitFieldInsn(int opcode, String owner, String name, String desc) {
+                super.visitFieldInsn(opcode, owner, name, desc);
+                maxRead = opcode == GETFIELD && owner.equals("pr") && name.equals("aD") && desc.equals("I");
+            }
+
+            @Override public void visitInsn(int opcode) {
+                super.visitInsn(opcode);
+                if (maxRead && opcode == FDIV) {
+                    maxRead = false;
+                    mv.visitVarInsn(ALOAD, 0);
+                    mv.visitMethodInsn(INVOKESTATIC, "LocalCombatRules", "resistanceThreshold", "(FLpr;)F", false);
+                }
+            }
+        };
+    }
+
+    private static MethodVisitor sprintKnockback(MethodVisitor method) {
+        return new MethodVisitor(ASM5, method) {
+            @Override public void visitLdcInsn(Object value) {
+                if (Float.valueOf(.5f).equals(value)) {
+                    mv.visitVarInsn(ALOAD, 1);
+                    mv.visitMethodInsn(INVOKESTATIC, "LocalCombatRules", "sprintHorizontal", "(Lpk;)F", false);
+                } else if (Double.valueOf(.1).equals(value)) {
+                    mv.visitVarInsn(ALOAD, 1);
+                    mv.visitInsn(ICONST_3);
+                    mv.visitMethodInsn(INVOKESTATIC, "LocalCombatRules", "parameter", "(Lpk;I)D", false);
+                } else super.visitLdcInsn(value);
+            }
+        };
     }
 
     private static MethodVisitor phase(MethodVisitor method, final String kind, final String receiver) {

@@ -2,7 +2,7 @@
 
 import ctypes as c
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import astuple, dataclass, field
 from time import perf_counter
 
 import numpy as np
@@ -13,7 +13,7 @@ from learning.league_sequence_ppo import selected_log_probs
 from learning.native_rollout import link_random, pack_command, training_setups, visible_state
 from learning.nextgen_rollout import Game
 from physics.duel import TargetingYaw
-from physics.native_event_wave import (CombatSeed, Command, EventWave, Int, LEGACY_WIDTH, LinkRandom, Plan,
+from physics.native_event_wave import (CombatSeed, Command, EventWave, Int, LEGACY_WIDTH, LinkRandom, NativeCombatRules, Plan,
                                        Deadline, PolicySpec, RandomState, Request, Span, State, Tile, Time, initial_state)
 from physics.movement import FlatGround
 from physics.terrain import Terrain
@@ -83,6 +83,7 @@ class PoolInputs:
             plan.first_player = scheduler._client_order[0]
             plan.tracker = 2
             plan.combat = 1
+            plan.combat_rules = NativeCombatRules(*astuple(config.combat_rules))
         self.tiles = (Tile * len(tiles))(*tiles)
 
 

@@ -7,6 +7,7 @@ import shutil
 import unittest
 
 from physics.client_feedback import RemoteSwing
+from physics.combat_rules import REPORTED_HYPOTHESIS, VANILLA
 from physics.damage import HitKind, PlayerDamageState, Weapon
 from physics.duel import AttackIntent, Duel, DuelAction, DuelConfig, PlayerSetup, TargetingYaw, VelocityUpdate
 from physics.equipment import BEDWARS_ARMOR
@@ -63,7 +64,7 @@ def scheduler_for(fixture, players, seed):
     duel = Duel(*players, seed=seed, config=DuelConfig(
         max_ticks=None if fixture.end is Deadline.OPEN else len(fixture.deadlines),
         administrative_limit=fixture.end is Deadline.TRUNCATE, targeting_yaw=fixture.targeting,
-        floor_height=fixture.world.height, slipperiness=fixture.world.slipperiness, terrain=terrain))
+        floor_height=fixture.world.height, slipperiness=fixture.world.slipperiness, terrain=terrain, combat_rules=fixture.combat_rules))
     first = fixture.first_player
     streams = [[iter(values) if values else None for values in lanes]
                for lanes in (fixture.outbound_delays, fixture.inbound_delays, fixture.swing_delays)]
@@ -153,11 +154,16 @@ class CombatParityTest(unittest.TestCase):
         counts = {k: 0 for k in range(3)}
         for seed, players, frames, deadlines, delays in scenarios():
             with self.subTest(seed=seed):
+                rules = REPORTED_HYPOTHESIS if seed % 2 else VANILLA
+                if seed % 5 == 1:
+                    rules = replace(REPORTED_HYPOTHESIS, horizontal=.31, vertical=.28, vertical_limit=.37,
+                                    vertical_divisor=3.1, sprint_horizontal=.42)
                 fixture = Fixture.fight(players, tuple(tuple((time, tuple(map(Command.combat, actions)))
                                                              for time, actions in lane) for lane in frames),
                                         deadlines, seed=seed, first_player=seed % 2,
                                         targeting=(TargetingYaw.HEAD if seed % 3 else TargetingYaw.BODY),
-                                        outbound_delays=delays, inbound_delays=delays, swing_delays=delays)
+                                        outbound_delays=delays, inbound_delays=delays, swing_delays=delays,
+                                        combat_rules=rules)
                 ref, events, hits = reference(fixture, players, seed, frames)
                 with EventWave(self.library, WaveInputs((fixture,))) as wave:
                     wave.advance(len(deadlines), trace=True)

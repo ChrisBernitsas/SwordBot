@@ -51,7 +51,7 @@ def fixture(game):
     links = scheduler._links
     return Fixture.fight(training_setups(scheduler), frames, tuple(deadlines),
                          seed=game.job.seed, world=duel._world,
-                         targeting=config.targeting_yaw, first_player=scheduler._client_order[0],
+                         targeting=config.targeting_yaw, combat_rules=config.combat_rules, first_player=scheduler._client_order[0],
                          outbound=tuple(link.outbound_ns for link in links),
                          inbound=tuple(link.inbound_ns for link in links),
                          jitter=tuple((link.outbound_jitter_ns, link.inbound_jitter_ns) for link in links),

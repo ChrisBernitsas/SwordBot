@@ -5,14 +5,13 @@ from typing import Callable, Optional, Tuple, Union
 
 from physics._math import Vec3, float32, sin_cos, travel_radians
 
+from physics.combat_rules import CombatRules, VANILLA
+
 WireVelocity = Tuple[int, int, int]
 
 _PACKET_SCALE = 8000
 _PACKET_LIMIT = 3.9
 _MIN_SEPARATION_SQUARED = 1e-4
-
-
-_BASE_STRENGTH = float32(0.4)
 
 
 def melee_knockback(
@@ -23,6 +22,7 @@ def melee_knockback(
     attacker_yaw: float = 0.0,
     sprinting: bool = False,
     overlap_direction: Optional[Union[Tuple[float, float], Callable[[], Tuple[float, float]]]] = None,
+    rules: CombatRules = VANILLA,
 ) -> Vec3:
     """Return target velocity at the server's packet-send point, before encoding.
 
@@ -43,19 +43,19 @@ def melee_knockback(
 
     distance = float32(math.sqrt(distance_squared))
     vx, vy, vz = target_velocity
-    vx = vx / 2.0 + dx / distance * _BASE_STRENGTH
-    vy = min(vy / 2.0 + _BASE_STRENGTH, _BASE_STRENGTH)
-    vz = vz / 2.0 + dz / distance * _BASE_STRENGTH
+    vx = vx / rules.horizontal_divisor + dx / distance * rules.horizontal
+    vy = min(vy / rules.vertical_divisor + rules.vertical, rules.vertical_limit)
+    vz = vz / rules.horizontal_divisor + dz / distance * rules.horizontal
 
     velocity = (vx, vy, vz)
-    return add_sprint_knockback(velocity, attacker_yaw) if sprinting else velocity
+    return add_sprint_knockback(velocity, attacker_yaw, rules=rules) if sprinting else velocity
 
 
-def add_sprint_knockback(velocity: Vec3, attacker_yaw: float) -> Vec3:
+def add_sprint_knockback(velocity: Vec3, attacker_yaw: float, *, rules: CombatRules = VANILLA) -> Vec3:
     """Add the sprint impulse to current motion, with or without base knockback."""
     vx, vy, vz = velocity
     sine, cosine = sin_cos(travel_radians(attacker_yaw))
-    return vx - sine * 0.5, vy + 0.1, vz + cosine * 0.5
+    return vx - float32(sine * rules.sprint_horizontal), vy + rules.sprint_vertical, vz + float32(cosine * rules.sprint_horizontal)
 
 
 def encode_velocity_packet(velocity: Vec3) -> WireVelocity:

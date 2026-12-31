@@ -46,6 +46,9 @@ if [ "${1:-}" = "--duel-trace" ] || [ "${1:-}" = "--fixed-rounds" ]; then
     echo "Duel diagnostics require server-ip=127.0.0.1." >&2
     exit 1
   fi
+  if [ -n "${SWORDBOT_LOCAL_COMBAT_RULES:-}" ]; then
+    trace+=("-Dswordbot.combat.rules=$SWORDBOT_LOCAL_COMBAT_RULES")
+  fi
   mkdir -p ../recordings
   dir="$(mktemp -d ../recordings/duel.XXXXXXXX)"
   bash ../diagnostics/build.sh "$dir/duel-trace-agent.jar"

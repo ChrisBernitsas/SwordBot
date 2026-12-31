@@ -2,13 +2,14 @@
 
 from array import array
 import ctypes as c
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from enum import IntEnum
 from math import isfinite
 from pathlib import Path
 from random import Random
 import subprocess
 
+from physics.combat_rules import CombatRules, VANILLA
 from physics.damage import Weapon
 from physics.duel import TargetingYaw
 from physics.equipment import ArmorMaterial
@@ -21,7 +22,7 @@ Spatial = c.c_double * 16
 Time = c.c_int64
 Int = c.c_int32
 _SIZE = 2
-_WAVE_ABI = 7
+_WAVE_ABI = 8
 LEGACY_WIDTH = 99
 _WEAPONS = tuple(Weapon)
 _MATERIALS = (None, *ArmorMaterial)
@@ -204,11 +205,19 @@ class Impulse(c.Structure):
     _fields_ = [("arrival", Time), ("wire", Int * 3), ("player", Int), ("replacement", Int)]
 
 
+class NativeCombatRules(c.Structure):
+    _fields_ = [(name, c.c_double) for name in (
+        "horizontal", "vertical", "sprint_horizontal", "sprint_vertical", "vertical_limit",
+        "horizontal_divisor", "vertical_divisor",
+    )] + [("immunity_ticks", Int)]
+
+
 class Plan(c.Structure):
     _fields_ = [("frames", Span * _SIZE), ("deadlines", Span), ("impulses", Span),
                 ("outbound_delays", Span * _SIZE), ("inbound_delays", Span * _SIZE), ("swing_delays", Span * _SIZE),
                 ("platforms", Span), ("floor", c.c_double), ("slipperiness", c.c_double), ("void_y", c.c_double),
-                ("outbound", Time * _SIZE), ("inbound", Time * _SIZE), ("first_player", Int), ("tracker", Int), ("combat", Int), ("terrain", Int), ("end", Int)]
+                ("outbound", Time * _SIZE), ("inbound", Time * _SIZE), ("first_player", Int), ("tracker", Int), ("combat", Int), ("terrain", Int), ("end", Int),
+                ("combat_rules", NativeCombatRules)]
 
 
 class Packet(c.Structure):
@@ -263,6 +272,7 @@ class Fixture:
 
     link_random: LinkRandom | None = None
     end: Deadline = Deadline.LEGACY_TIMEOUT
+    combat_rules: CombatRules = VANILLA
 
     @classmethod
     def fight(cls, setups, frames, deadlines, *, seed=0, latency_ms=((None, None), (None, None)),
@@ -405,7 +415,8 @@ class WaveInputs:
                               (Span * 2)(*inbound_spans), (Span * 2)(*swing_spans), platform_span,
                               arena.world.height, arena.world.slipperiness, terrain.void_y if terrain else 0.,
                               (Time * 2)(*arena.outbound), (Time * 2)(*arena.inbound),
-                              arena.first_player, _TRACKING_MODES[arena.targeting], arena.combat is not None, terrain is not None, arena.end))
+                              arena.first_player, _TRACKING_MODES[arena.targeting], arena.combat is not None, terrain is not None, arena.end,
+                              NativeCombatRules(*astuple(arena.combat_rules))))
         self.visible = bool(tracked) and all(tracked)
         self.link_random = ((LinkRandom * len(rngs))(*(rng or LinkRandom() for rng in rngs))
                             if any(rng is not None for rng in rngs) else None)

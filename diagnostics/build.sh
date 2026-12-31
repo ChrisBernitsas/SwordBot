@@ -19,7 +19,7 @@ tmp="$(mktemp -d "$(dirname "$destination")/.duel-trace-build.XXXXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/classes"
 "$jdk/bin/javac" -XDignore.symbol.file -cp "$jar_path" -d "$tmp/classes" \
-    src/RecordingEvents.java diagnostics/DuelTraceAgent.java diagnostics/DuelTrace.java diagnostics/DuelRounds.java diagnostics/RoundLatency.java diagnostics/RoundKit.java diagnostics/RoundTelemetry.java
+    src/RecordingEvents.java diagnostics/LocalCombatRules.java diagnostics/DuelTraceAgent.java diagnostics/DuelTrace.java diagnostics/DuelRounds.java diagnostics/RoundLatency.java diagnostics/RoundKit.java diagnostics/RoundTelemetry.java
 printf 'Premain-Class: DuelTraceAgent\n' > "$tmp/manifest"
 "$jdk/bin/jar" cfm "$tmp/duel-trace-agent.jar" "$tmp/manifest" -C "$tmp/classes" .
 # Running JVMs can read agent classes lazily. Never rewrite the live inode.

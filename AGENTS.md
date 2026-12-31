@@ -231,3 +231,10 @@ The [resident fragment PPO milestone](NATIVE-FRAGMENT-PPO.md) validates per-role
 rolling CPS, automatic native resets, bootstrap cuts and full PPO throughput.
 Use the complete-fight collectors as fallbacks. The matched fixed/random/staged
 CPS study is prepared for review and has not run. Keep the promotion holdout sealed.
+
+The [post-A223/B223 diagnostics](COMBAT-PHYSICS-DIAGNOSTICS.md) add optional
+per-arena melee parameters and pinned loopback server controls while retaining
+vanilla defaults. They distinguish the published Duels delay change from the
+unverified knockback profile, quantify local sprint-attack damping and action
+interventions, and propose an interception-focused league and parallel terrain
+milestone. Keep public-server research passive and the promotion panel sealed.

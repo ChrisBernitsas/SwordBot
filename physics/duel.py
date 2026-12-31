@@ -16,6 +16,7 @@ from physics.damage import (
 from physics.equipment import Armor
 from physics.geometry import player_bounds
 from physics.item_use import RightClick, step_item_use
+from physics.combat_rules import CombatRules, VANILLA
 from physics.knockback import WireVelocity, add_sprint_knockback, encode_velocity_packet, melee_knockback
 from physics.movement import ClientMovement, FlatGround, MovementInput, apply_velocity_packet, jump_motion, step_movement
 from physics.targeting import ClientTarget, ClientView, PickKind, pick_player, trace_blocks
@@ -198,6 +199,7 @@ class DuelConfig:
     targeting_yaw: TargetingYaw = TargetingYaw.HEAD
     terrain: Optional[Terrain] = None
     administrative_limit: bool = False
+    combat_rules: CombatRules = VANILLA
 
 
 class Duel:
@@ -216,6 +218,8 @@ class Duel:
                 or (config.terrain is not None and not isinstance(config.terrain, Terrain))
                 or not 0 < config.slipperiness <= 1):
             raise ValueError("expected a positive tick budget or None, valid floor, and slipperiness in (0, 1]")
+        if not isinstance(config.combat_rules, CombatRules):
+            raise ValueError("combat_rules must be a CombatRules instance")
         if config.targeting_yaw not in (TargetingYaw.HEAD, TargetingYaw.BODY):
             raise ValueError("targeting_yaw must be head or body")
         setups = first, second
@@ -410,16 +414,17 @@ class Duel:
         hit = resolve_melee_attempt(
             MeleeAttacker(weapon=source.weapon, sprinting=source.sprinting, fall_distance=source.fall_distance,
                           on_ground=source.on_ground, attack_attribute=source.attack_attribute),
-            target.damage, valid_target=admitted,
+            target.damage, valid_target=admitted, rules=self._config.combat_rules,
         )
         self._server[intent.target] = replace(target, damage=hit.target, airborne_dirty=target.airborne_dirty or hit.applies_knockback)
         velocity = None
         if hit.applies_knockback:
             if hit.base_knockback:
                 motion = melee_knockback(source.feet, target.feet, target.velocity, attacker_yaw=source.yaw,
-                                         sprinting=hit.sprint_bonus, overlap_direction=self._overlap_direction)
+                                         sprinting=hit.sprint_bonus, overlap_direction=self._overlap_direction,
+                                         rules=self._config.combat_rules)
             else:
-                motion = add_sprint_knockback(target.velocity, source.yaw)
+                motion = add_sprint_knockback(target.velocity, source.yaw, rules=self._config.combat_rules)
             if hit.sends_velocity:
                 velocity = VelocityUpdate(intent.target, encode_velocity_packet(motion))
             else:

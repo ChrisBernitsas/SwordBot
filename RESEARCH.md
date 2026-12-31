@@ -58,3 +58,12 @@ collection-plus-PPO workload. CPU batching leads MPS once transfer and
 sampling are included at the tested widths. The static local voxel channel
 and administrative cutoff have Python reference parity. Axis clipping
 matched the authorized locally installed vanilla 1.8.9 JAR.
+
+### Custom combat physics follow-up
+
+| Source | Relevance and verification | License/status |
+|---|---|---|
+| [Hypixel Duels v1.5](https://hypixel.net/threads/duels-v1-5-war-spleef-update.5853809/) | Official announcement of a 20-to-18-tick delay change and mode-dependent knockback changes. Effective immunity boundary and current Bedwars settings remain unverified. | Public announcement |
+| [Hypixel Duels knockback community report](https://hypixel.net/threads/fix-duels-knockback.5818710/) and [SportPaper](https://github.com/WalrusNetwork/SportPaper/blob/master/sportpaper.yml) | Community discussion of friction and hit chaining and an independent server implementation with configurable knockback. Neither establishes production Hypixel numbers. Settings and original implementation checked independently in the [combat diagnostics](COMBAT-PHYSICS-DIAGNOSTICS.md). | Public discussion and independent open source, no code reused |
+| [AlphaStar](https://www.nature.com/articles/s41586-019-1724-z) and [OpenAI Five](https://arxiv.org/abs/1912.06680) | Published evidence for historical/exploiter diversity and substantial scaled self-play, respectively. No rate or training sample target transfers directly to SwordBot. | Research references |
+| [MineStudio](https://github.com/CraftJarvis/MineStudio) and [MineRL demonstrations](https://www.cs.cmu.edu/afs/cs/user/mmv/www/papers/19ijcai-minerl.pdf) | Local game tasks, memory-based learning and video/input demonstrations. Transfer to 1.8.9 combat and training throughput remain unverified. | Research references, no code or dataset imported |
