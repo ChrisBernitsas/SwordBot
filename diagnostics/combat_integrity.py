@@ -51,7 +51,7 @@ def bounds_distance(aim, target):
     return dist(eye,nearest)
 
 
-def scan_client(path, prefix, probes):
+def scan_client(path, prefix, probes, *, inputs=False):
     events = lambda: iter_trace(path,2,"round_session_stop")
     decisions = {e["tick"]:e for e in events() if e["type"]=="policy_decision"}
     counters, samples, pending = Counter(), [], []
@@ -78,6 +78,8 @@ def scan_client(path, prefix, probes):
             velocity = event
             pending.append(event)
         elif kind in ("use_send","release_send","action","move_send","attack","swing_send"):
+            pending.append(event)
+        elif inputs and kind in ("track_entity_flags","own_speed_receive") and event["id"] == own:
             pending.append(event)
         if round_data and (kind=="swing_send" or kind=="policy_decision" and event["choices"][6]):
             requested = kind=="policy_decision"
@@ -118,13 +120,14 @@ def scan_client(path, prefix, probes):
                     e["type"]=="release_send" and e["seq"]<attack["seq"] for e in pending)
         counters["blocking_ticks"] += me["blocking"]
         counters["blocking_and_sprinting"] += me["blocking"] and me["sprinting"]
-        if not me["blocking"]:
+        if not inputs and not me["blocking"]:
             continue
         controls = MovementInput(*(keys[name] for name in ("w","s","a","d","jump","sprint","sneak")))
-        block_error, parity = predict(start,me,controls,attacks,True,probes)
-        free_error, _ = predict(start,me,controls,attacks,False,None)
-        counters["blocking_model_mismatch"] += block_error is None or block_error>TOLERANCE
-        counters["blocking_axis_test_limited"] += block_error is not None and free_error is not None and abs(block_error-free_error)<=TOLERANCE
+        block_error, parity = predict(start,me,controls,attacks,me["blocking"],probes)
+        free_error, _ = predict(start,me,controls,attacks,False,None) if me["blocking"] else (None,None)
+        if me["blocking"]:
+            counters["blocking_model_mismatch"] += block_error is None or block_error>TOLERANCE
+            counters["blocking_axis_test_limited"] += block_error is not None and free_error is not None and abs(block_error-free_error)<=TOLERANCE
         target = next((p for p in event["others"] if p["id"]==valid_target),None)
         toward = None
         if target:
@@ -138,6 +141,13 @@ def scan_client(path, prefix, probes):
                             pos=moves[-1]["reported_pos"] if moves else None,block_error=block_error,
                             free_error=free_error,native_error=parity,wire=pending,
                             last_velocity=velocity,velocity_age_ms=event["ms"]-velocity["ms"] if velocity else None))
+        if inputs:
+            samples[-1].update(block=me["blocking"], sneak=me["sneaking"], start_sprint=start["own_sprint"],
+                               start_sprint_timer=start["own_sprint_timer"], move_input=event.get("move_input"))
+            if me["sneaking"]:
+                no_sneak, _ = predict(start, me, MovementInput(controls.forward, controls.back, controls.left,
+                    controls.right, controls.jump, controls.sprint), attacks, me["blocking"], None)
+                samples[-1]["without_sneak_error"] = no_sneak
     return counters,samples
 
 
@@ -159,8 +169,12 @@ def server_evidence(server, samples):
             if active!=sample["round"] or abs(sample["ms"]-row["ms"])>500:
                 continue
             own = next(p for p in row["states"] if p["id"]==sample["own"])
+            if own["pos"] != row["reported_pos"]:
+                continue
+            if "server" in sample and abs(sample["server"]["ms"]-sample["ms"]) <= abs(row["ms"]-sample["ms"]):
+                continue
             sample["server"] = dict(tick=row["tick"],seq=row["seq"],ms=row["ms"],block=own["blocking"],
-                                    sprint=own["sprinting"], motion=own["motion"],pos=own["pos"])
+                                    sprint=own["sprinting"], sneak=own["sneaking"], motion=own["motion"],pos=own["pos"])
 
 
 def lunar_evidence(paths, samples):
@@ -182,7 +196,7 @@ def lunar_evidence(paths, samples):
         ms,seq,others = min(rows[max(0,mid-1):mid+1],key=lambda r:abs(r[0]-s["ms"]))
         target = next((p for p in others if p["id"]==s["own"]),None)
         if target is not None and abs(ms-s["ms"])<=50:
-            s["lunar"] = dict(seq=seq,ms=ms,block=target["blocking"],pos=target["pos"])
+            s["lunar"] = dict(seq=seq,ms=ms,block=target["blocking"],sneak=target["sneaking"],pos=target["pos"])
 
 
 def main():
@@ -191,18 +205,20 @@ def main():
     parser.add_argument("output",type=Path)
     parser.add_argument("--library",type=Path)
     parser.add_argument("--policy",default="overnight-a-")
+    parser.add_argument("--inputs", action="store_true", help="include all aligned policy ticks and sneak controls")
     args = parser.parse_args()
     probes = Probes(args.library) if args.library else None
     totals, rows = Counter(), []
     for path in sorted(args.captures.glob("oneclient-*.jsonl")):
-        count,samples = scan_client(path,args.policy,probes)
+        count,samples = scan_client(path,args.policy,probes,inputs=args.inputs)
         totals.update(count)
         rows.extend(samples)
     if not rows:
         parser.error("no matching blocking samples")
     fast = [s for s in rows if s["speed"]>=FAST]
-    server_evidence(args.captures/"server.jsonl",fast)
-    lunar_evidence(sorted(args.captures.glob("lunar-*.jsonl")),fast)
+    scored = rows if args.inputs else fast
+    server_evidence(args.captures/"server.jsonl",scored)
+    lunar_evidence(sorted(args.captures.glob("lunar-*.jsonl")),scored)
     with args.output.open("x") as out:
         for row in rows:
             print(json.dumps(row),file=out)

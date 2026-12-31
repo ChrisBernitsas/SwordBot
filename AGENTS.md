@@ -276,3 +276,9 @@ The [combat integrity review](COMBAT-INTEGRITY-REVIEW.md) pairs 19 A-q2 localhos
 rounds with authoritative movement reports. Fast blocked travel matches retained
 momentum and vanilla item-use slowdown. The loopback OneClient F7 HUD separates
 requested inputs, native axes, blocking/sprint flags and emitted swing CPS.
+
+The [input integrity follow-up](COMBAT-INPUT-INTEGRITY.md) verifies blocked
+and sneaking travel against both simulators, audits the installed PolySprint
+sprint-key override, and records the overnight CPS distribution. Disable
+PolySprint on the bot profile for reference comparisons. F7 toggles the
+localhost keystrokes HUD and Shift+F7 shows applied axes and input diagnostics.

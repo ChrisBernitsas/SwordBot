@@ -113,6 +113,7 @@ public class Recorder {
         if (code == keys.keyBindAttack.getKeyCode()) recordInputEdge("attack", down, device, deviceTime);
         if (code == keys.keyBindUseItem.getKeyCode()) recordInputEdge("use", down, device, deviceTime);
         if (code == keys.keyBindJump.getKeyCode()) recordInputEdge("jump", down, device, deviceTime);
+        if (code == keys.keyBindSprint.getKeyCode()) recordInputEdge("sprint", down, device, deviceTime);
         if (code == keys.keyBindSneak.getKeyCode()) recordInputEdge("sneak", down, device, deviceTime);
     }
 

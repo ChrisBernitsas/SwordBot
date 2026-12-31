@@ -11,6 +11,12 @@ final class WireRate {
         size = Math.min(size + 1, times.length);
     }
 
+    synchronized boolean recent(long now, long duration) {
+        if (size == 0) return false;
+        long age = now - times[(next + times.length - 1) % times.length];
+        return age >= 0 && age < duration;
+    }
+
     synchronized int count(long now) {
         int current = 0;
         for (int i = 0; i < size; i++) {

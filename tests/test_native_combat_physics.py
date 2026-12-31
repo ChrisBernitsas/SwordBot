@@ -14,6 +14,7 @@ from physics.equipment import BEDWARS_ARMOR
 from physics.event_wave_benchmark import DeadlineClock, state_values
 from physics.item_use import RightClick
 from physics.movement import ClientMovement, FlatGround, MovementInput, step_movement
+from physics.native_combat_replay import Probes
 from physics.native_event_wave import Command, Deadline, EventWave, Fixture, PacketKind, WaveInputs, WaveStage, build
 from physics.scheduler import (ArmSwing, DuelScheduler, HealthUpdate, HurtUpdate, RemoteHurt,
                                SelectWeapon, Stage, SwordUse)
@@ -149,6 +150,25 @@ class CombatParityTest(unittest.TestCase):
         root = TemporaryDirectory()
         cls.addClassCleanup(root.cleanup)
         cls.library = build(Path(root.name) / "wave.so")
+
+    def test_slower_stances_cancel_sprint_without_erasing_carry(self):
+        probes = Probes(self.library)
+        floor = FlatGround(4.)
+        initial = ClientMovement((0., 4., 0.), (0., -.0784, .24), True, sprint_ticks=100)
+        cases = ((False, False, .1274, True), (True, False, .0294, False),
+                 (False, True, .0196, False), (True, True, .00588, False))
+        for sneak, block, acceleration, sprinting in cases:
+            with self.subTest(sneak=sneak, block=block):
+                # The released sprint binding does not cancel ordinary forward sprint.
+                keys = MovementInput(forward=True, sneak=sneak)
+                modeled = step_movement(initial, keys, floor, yaw=0., using_item=block)
+                native = probes.travel(initial, keys, floor, yaw=0., using_item=block)
+                self.assertEqual(native.position, modeled.position)
+                self.assertEqual(native.velocity, modeled.velocity)
+                self.assertEqual(native.sprinting, sprinting)
+                self.assertEqual(modeled.sprinting, sprinting)
+                self.assertAlmostEqual(modeled.position[2], .24 + acceleration)
+                self.assertAlmostEqual(modeled.velocity[2], (.24 + acceleration) * .546)
 
     def test_randomized_duels(self):
         counts = {k: 0 for k in range(3)}

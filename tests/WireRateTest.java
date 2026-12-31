@@ -4,10 +4,14 @@ public final class WireRateTest {
     public static void main(String[] args) {
         WireRate rate = new WireRate();
         check(rate.count(10), 0);
+        check(rate.recent(10, 100) ? 1 : 0, 0);
         rate.mark(50);
         rate.mark(60);
         check(rate.count(59), 1);
         check(rate.count(60), 2);
+        check(rate.recent(59, 100) ? 1 : 0, 0);
+        check(rate.recent(159, 100) ? 1 : 0, 1);
+        check(rate.recent(160, 100) ? 1 : 0, 0);
         check(rate.count(1_000_000_050L), 1);
         check(rate.count(1_000_000_060L), 0);
         for (int i = 0; i < 200; i++) rate.mark(2_000_000_000L + i);

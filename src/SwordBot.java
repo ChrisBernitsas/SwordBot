@@ -21,6 +21,7 @@ import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.InputEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 import org.lwjgl.input.Keyboard;
+import org.lwjgl.input.Mouse;
 
 @Mod(modid = "swordbot", version = "0.1", clientSideOnly = true)
 public class SwordBot {
@@ -71,9 +72,11 @@ public class SwordBot {
     @SubscribeEvent
     public void onKey(InputEvent.KeyInputEvent event) {
         if (hudKey.isPressed() && isLocal()) {
-            hud.enabled = !hud.enabled;
-            if (!hud.enabled) hud.detach();
-            say("Combat input HUD " + (hud.enabled ? "on" : "off"));
+            boolean diagnostics = Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
+            say("Combat input HUD " + hud.toggle(diagnostics));
+        }
+        if (Keyboard.getEventKeyState() && !Keyboard.isRepeatEvent()) {
+            hud.press(Keyboard.getEventKey());
         }
         boolean toggle = toggleKey.isPressed(), level = levelKey.isPressed();
         if (privateDuel != null) {
@@ -115,9 +118,16 @@ public class SwordBot {
     }
 
     @SubscribeEvent
+    public void onMouse(InputEvent.MouseInputEvent event) {
+        if (Mouse.getEventButton() >= 0 && Mouse.getEventButtonState()) {
+            hud.press(Mouse.getEventButton() - 100);
+        }
+    }
+
+    @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent event) {
         if (event.phase == TickEvent.Phase.END) {
-            if (hud.enabled) {
+            if (hud.enabled()) {
                 Recorder recorder = Recorder.instance();
                 hud.sample(recorder != null && isLocal() ? recorder.rounds.verifiedSocket() : null);
             }
@@ -228,7 +238,7 @@ public class SwordBot {
             if (roundClicks.remaining(now) == 0) return;
             roundClicks.spend(now, 1);
         }
-        KeyBinding.onTick(mc.gameSettings.keyBindAttack.getKeyCode());
+        queuePress(mc.gameSettings.keyBindAttack, true);
     }
 
     private void selectRoundOpponent(String name, int cps) {
@@ -325,8 +335,8 @@ public class SwordBot {
         hold(keys.keyBindSprint, a[5] == 1);
         hold(keys.keyBindSneak, a[7] == 1);
         hold(keys.keyBindUseItem, a[8] == 1 || a[8] == 2);
-        for (int i = 0; i < a[6]; i++) KeyBinding.onTick(keys.keyBindAttack.getKeyCode());
-        if (a[8] >= 2) KeyBinding.onTick(keys.keyBindUseItem.getKeyCode());
+        for (int i = 0; i < a[6]; i++) queuePress(keys.keyBindAttack, duel == null);
+        if (a[8] >= 2) queuePress(keys.keyBindUseItem, duel == null);
     }
 
     @SubscribeEvent
@@ -419,6 +429,11 @@ public class SwordBot {
         String ip = mc.getCurrentServerData().serverIP.toLowerCase().trim();
         String host = ip.split(":")[0];
         return host.equals("localhost") || host.equals("127.0.0.1");
+    }
+
+    private void queuePress(KeyBinding key, boolean localHud) {
+        KeyBinding.onTick(key.getKeyCode());
+        if (localHud) hud.press(key.getKeyCode());
     }
 
     private void hold(KeyBinding key, boolean down) {
