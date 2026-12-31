@@ -1,6 +1,7 @@
 package com.example;
 
 import java.util.Locale;
+import java.util.function.Function;
 
 /** Explicit scope of the current private-duel authorization. */
 final class CompMcScope {
@@ -11,5 +12,16 @@ final class CompMcScope {
         if (address == null) return false;
         String value = address.trim().toLowerCase(Locale.ROOT);
         return HOST.equals(value) || (HOST + ":25565").equals(value);
+    }
+
+    static <T> T findOpponent(Iterable<T> players, T own, Function<T, String> name) {
+        T found = null;
+        for (T player : players) {
+            if (player == own || !TARGET.equalsIgnoreCase(name.apply(player))) continue;
+            if (found != null) throw new IllegalStateException("More than one entity matches " + TARGET + ".");
+            found = player;
+        }
+        if (found == null) throw new IllegalStateException(TARGET + " is not loaded in your current world.");
+        return found;
     }
 }

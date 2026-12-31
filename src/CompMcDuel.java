@@ -1,6 +1,5 @@
 package com.example;
 
-import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,10 +15,15 @@ import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemSword;
 import net.minecraft.network.NetworkManager;
 import net.minecraft.util.MovingObjectPosition;
+import net.minecraft.world.WorldSettings.GameType;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /** Opt-in private duel session. No round markers, matchmaking or packet injection. */
 final class CompMcDuel {
     static final String RESOURCE = "/assets/swordbot/compmc-private-duel";
+    private static final Logger LOG = LogManager.getLogger("SwordBot");
     private static final String[] MODELS = {"A162", "B162", "A223", "B223"};
     private static final int[] CAPS = {4, 6, 8, 10, 12, 15, 20, 30};
     private final Minecraft mc;
@@ -65,13 +69,15 @@ final class CompMcDuel {
     }
 
     void arm() {
-        if (!onServer() || mc.currentScreen != null || mc.theWorld == null
-                || mc.thePlayer == null || mc.getNetHandler() == null || !mc.inGameHasFocus) return;
-        if (lastDisarm != 0 && System.nanoTime() - lastDisarm < RollingClicks.SECOND) {
-            say.accept("Wait one second after disarming before starting again.");
-            return;
-        }
         try {
+            if (!onServer()) throw new IllegalStateException("Connect to " + CompMcScope.HOST + " first.");
+            if (mc.theWorld == null || mc.thePlayer == null || mc.playerController == null)
+                throw new IllegalStateException("The local player or world is still loading.");
+            if (mc.getNetHandler() == null) throw new IllegalStateException("The game connection is still loading.");
+            String focus = focusProblem();
+            if (focus != null) throw new IllegalStateException(focus);
+            if (lastDisarm != 0 && System.nanoTime() - lastDisarm < RollingClicks.SECOND)
+                throw new IllegalStateException("Wait one second after disarming before starting again.");
             Path configuration = mc.mcDataDir.toPath().resolve("swordbot-private-duel.properties");
             Properties properties = new Properties();
             if (Files.isRegularFile(configuration)) {
@@ -82,42 +88,51 @@ final class CompMcDuel {
                 throw new IllegalArgumentException("Current permission is scoped to " + CompMcScope.TARGET);
             own = mc.thePlayer;
             world = mc.theWorld;
-            target = soleOpponent();
-            if (!alive(own) || !alive(target) || !survival(own) || !survival(target))
-                throw new IllegalStateException("Enter the private Survival duel alone with " + name + " before arming.");
+            target = CompMcScope.findOpponent(world.playerEntities, own, EntityPlayer::getName);
+            String problem = participantProblem();
+            if (problem != null) throw new IllegalStateException(problem);
             connection = mc.getNetHandler().getNetworkManager();
             socket = Recorder.findChannel(connection);
             if (!socket.isActive()) throw new IllegalStateException("No active duel connection.");
             V2Policy selected = V2Policy.load(CompMcDuel.class.getResourceAsStream(
                     "/assets/swordbot/policies/" + MODELS[model] + ".bin"), CAPS[cap]);
             feedback = new V2LiveInput(mc, socket, target);
-            if (!feedback.hasCounters()) throw new IllegalStateException("V2 cooldown counters are unavailable.");
+            if (!feedback.hasCounters())
+                throw new IllegalStateException("Unavailable V2 client counters: " + feedback.missingCounters() + ".");
             rememberPosition();
             policy = selected;
             say.accept("Private duel armed | " + settings() + " | F8 disarms");
         } catch (Exception error) {
             close();
-            say.accept("Could not arm: " + error.getMessage());
+            String detail = error.getMessage();
+            if (detail == null || detail.isEmpty()) detail = error.getClass().getSimpleName();
+            LOG.warn("Private duel could not arm: {}", detail);
+            say.accept("Could not arm: " + detail);
         }
     }
 
-    private EntityPlayer soleOpponent() {
-        EntityPlayer found = null;
-        for (EntityPlayer player : world.playerEntities) {
-            if (player == own) continue;
-            if (found != null || !name.equalsIgnoreCase(player.getName())) return null;
-            found = player;
-        }
-        return found;
+    private String focusProblem() {
+        if (mc.currentScreen != null) return "Close " + mc.currentScreen.getClass().getSimpleName() + " before arming.";
+        if (!mc.inGameHasFocus) return "Click into the game window so Minecraft captures the mouse.";
+        return null;
     }
 
-    private static boolean alive(EntityPlayer player) {
-        return player != null && !player.isInvisible() && player.isEntityAlive() && !player.isSpectator();
+    private static boolean combatMode(GameType mode) {
+        return mode == GameType.SURVIVAL || mode == GameType.ADVENTURE;
     }
 
-    private boolean survival(EntityPlayer player) {
-        NetworkPlayerInfo info = mc.getNetHandler().getPlayerInfo(player.getUniqueID());
-        return info != null && "survival".equals(info.getGameType().getName());
+    private String participantProblem() {
+        if (!own.isEntityAlive()) return "Your player is dead.";
+        GameType ownMode = mc.playerController.getCurrentGameType();
+        if (own.isSpectator() || !combatMode(ownMode)) return "Your game mode is " + ownMode + "; use Survival or Adventure.";
+        if (!target.isEntityAlive()) return name + " is dead.";
+        if (target.isInvisible()) return name + " is currently invisible.";
+        if (target.isSpectator()) return name + " is a spectator.";
+        NetworkPlayerInfo info = mc.getNetHandler().getPlayerInfo(target.getUniqueID());
+        GameType mode = info == null ? null : info.getGameType();
+        if (mode != null && mode != GameType.NOT_SET && !combatMode(mode))
+            return name + "'s advertised game mode is " + mode + ".";
+        return null;
     }
 
     private void rememberPosition() {
@@ -128,8 +143,15 @@ final class CompMcDuel {
     String endReason() {
         if (!onServer() || mc.getNetHandler() == null || connection != mc.getNetHandler().getNetworkManager()
                 || !socket.isActive() || mc.theWorld != world || mc.thePlayer != own) return "connection or world changed";
-        if (!alive(own) || !alive(target) || soleOpponent() != target || !survival(own) || !survival(target))
-            return "duel participants changed or died";
+        if (mc.playerController == null) return "player controller changed";
+        try {
+            if (CompMcScope.findOpponent(world.playerEntities, own, EntityPlayer::getName) != target)
+                return name + "'s entity changed";
+        } catch (IllegalStateException error) {
+            return error.getMessage();
+        }
+        String problem = participantProblem();
+        if (problem != null) return problem;
         if (mc.currentScreen != null || !mc.inGameHasFocus) return "menu opened or window lost focus";
         if (own.getDistanceSq(ownX, ownY, ownZ) > 64 || target.getDistanceSq(targetX, targetY, targetZ) > 64)
             return "player position jumped";

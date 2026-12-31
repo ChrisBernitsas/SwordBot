@@ -72,6 +72,14 @@ final class V2LiveInput extends ChannelInboundHandlerAdapter {
 
     boolean hasCounters() { return jumpTicks != null && miss != null && useRetry != null; }
 
+    String missingCounters() {
+        java.util.StringJoiner missing = new java.util.StringJoiner(", ");
+        if (jumpTicks == null) missing.add("jump cooldown");
+        if (miss == null) missing.add("miss counter");
+        if (useRetry == null) missing.add("right-click delay");
+        return missing.toString();
+    }
+
     @Override public void channelRead(ChannelHandlerContext context, Object msg) throws Exception {
         // Vanilla enqueues its apply task before we enqueue the feedback update.
         super.channelRead(context, msg);
