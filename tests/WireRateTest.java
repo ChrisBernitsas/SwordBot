@@ -1,0 +1,21 @@
+package com.example;
+
+public final class WireRateTest {
+    public static void main(String[] args) {
+        WireRate rate = new WireRate();
+        check(rate.count(10), 0);
+        rate.mark(50);
+        rate.mark(60);
+        check(rate.count(59), 1);
+        check(rate.count(60), 2);
+        check(rate.count(1_000_000_050L), 1);
+        check(rate.count(1_000_000_060L), 0);
+        for (int i = 0; i < 200; i++) rate.mark(2_000_000_000L + i);
+        check(rate.count(2_000_000_200L), 128);
+        System.out.println("ok  HUD rolling wire CPS window, finite storage and timestamp boundary");
+    }
+
+    private static void check(int observed, int expected) {
+        if (observed != expected) throw new AssertionError(observed + " != " + expected);
+    }
+}

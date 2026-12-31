@@ -271,3 +271,8 @@ includes actual pinned-vanilla fall and enchantment controls, sharded terrain
 rollout and optimizer-restore parity, and bounded end-to-end benchmarks.
 Use the staged launch in dry-run mode until the live terrain controls and the
 next training run are separately approved.
+
+The [combat integrity review](COMBAT-INTEGRITY-REVIEW.md) pairs 19 A-q2 localhost
+rounds with authoritative movement reports. Fast blocked travel matches retained
+momentum and vanilla item-use slowdown. The loopback OneClient F7 HUD separates
+requested inputs, native axes, blocking/sprint flags and emitted swing CPS.

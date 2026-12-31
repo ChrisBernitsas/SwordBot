@@ -527,7 +527,16 @@ public class Recorder {
          .append(",\"sneak\":").append(k.keyBindSneak.isKeyDown())
          .append(",\"attack\":").append(k.keyBindAttack.isKeyDown())
          .append(",\"use\":").append(k.keyBindUseItem.isKeyDown())
-         .append("},\"me\":").append(player(me))
+         .append("}");
+        if (me.movementInput != null) {
+            s.append(",\"move_input\":{\"forward\":").append(me.movementInput.moveForward)
+             .append(",\"strafe\":").append(me.movementInput.moveStrafe)
+             .append(",\"jump\":").append(me.movementInput.jump)
+             .append(",\"sneak\":").append(me.movementInput.sneak).append('}');
+        }
+        s.append(",\"using_item\":").append(me.isUsingItem())
+         .append(",\"item_use_ticks\":").append(me.getItemInUseCount())
+         .append(",\"me\":").append(player(me))
          .append(",\"motion\":").append(vec(me.motionX, me.motionY, me.motionZ))
          .append(",\"health\":").append(me.getHealth())
          .append(",\"fall\":").append(me.fallDistance)

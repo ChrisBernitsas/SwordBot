@@ -12,6 +12,7 @@ import net.minecraft.client.settings.GameSettings;
 import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.util.ChatComponentText;
+import net.minecraftforge.client.event.RenderGameOverlayEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.client.registry.ClientRegistry;
 import net.minecraftforge.fml.common.Mod;
@@ -30,6 +31,8 @@ public class SwordBot {
     private boolean fixedRule, practiceRound;
     private final PracticeHacker practice = new PracticeHacker(System.nanoTime());
     private final KeyBinding toggleKey = new KeyBinding("Toggle sword bot", Keyboard.KEY_B, "SwordBot");
+    private final CombatHud hud = new CombatHud(mc);
+    private final KeyBinding hudKey = new KeyBinding("Toggle local combat input HUD", Keyboard.KEY_F7, "SwordBot");
     private final KeyBinding levelKey = new KeyBinding("Bot difficulty", Keyboard.KEY_N, "SwordBot");
     private final CompMcDuel privateDuel = SwordBot.class.getResource(CompMcDuel.RESOURCE) == null
             ? null : new CompMcDuel(mc, this::say);
@@ -55,6 +58,7 @@ public class SwordBot {
     public void init(FMLInitializationEvent event) {
         ClientRegistry.registerKeyBinding(toggleKey);
         ClientRegistry.registerKeyBinding(levelKey);
+        ClientRegistry.registerKeyBinding(hudKey);
         if (privateDuel != null) {
             ClientRegistry.registerKeyBinding(duelToggle);
             ClientRegistry.registerKeyBinding(duelCps);
@@ -66,6 +70,11 @@ public class SwordBot {
 
     @SubscribeEvent
     public void onKey(InputEvent.KeyInputEvent event) {
+        if (hudKey.isPressed() && isLocal()) {
+            hud.enabled = !hud.enabled;
+            if (!hud.enabled) hud.detach();
+            say("Combat input HUD " + (hud.enabled ? "on" : "off"));
+        }
         boolean toggle = toggleKey.isPressed(), level = levelKey.isPressed();
         if (privateDuel != null) {
             if (duelToggle.isPressed()) {
@@ -107,7 +116,13 @@ public class SwordBot {
 
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent event) {
-        if (event.phase != TickEvent.Phase.START) return;
+        if (event.phase == TickEvent.Phase.END) {
+            if (hud.enabled) {
+                Recorder recorder = Recorder.instance();
+                hud.sample(recorder != null && isLocal() ? recorder.rounds.verifiedSocket() : null);
+            }
+            return;
+        }
         if (privateDuel != null) privateDuel.observeConnection();
         if (privateDuel != null && privateDuel.active()) {
             try {
@@ -287,6 +302,7 @@ public class SwordBot {
             for (int i = 0; i < draws.length; i++) draws[i] = policyRandom.nextDouble();
         }
         int[] a = model.choose(model.logits(features), draws);
+        if (duel == null) hud.request(a);
         float pitch = own.rotationPitch;
         own.setAngles(model.yaw[a[0]], -model.pitch[a[1]]);
         if (duel != null && (a[6] > 0 || a[8] != 0)) {
@@ -311,6 +327,11 @@ public class SwordBot {
         hold(keys.keyBindUseItem, a[8] == 1 || a[8] == 2);
         for (int i = 0; i < a[6]; i++) KeyBinding.onTick(keys.keyBindAttack.getKeyCode());
         if (a[8] >= 2) KeyBinding.onTick(keys.keyBindUseItem.getKeyCode());
+    }
+
+    @SubscribeEvent
+    public void onOverlay(RenderGameOverlayEvent.Post event) {
+        if (event.type == RenderGameOverlayEvent.ElementType.ALL) hud.draw();
     }
 
     private void disarmPrivate(String reason) {

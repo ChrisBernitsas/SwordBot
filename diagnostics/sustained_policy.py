@@ -51,6 +51,10 @@ def bundle_named(jar, checkpoints):
 
 
 def replay(path, checkpoints):
+    return replay_named(path,dict(zip(NAMES,checkpoints,strict=True)))
+
+
+def replay_named(path, checkpoints):
     import torch
     from learning.combat_space import CombatSpec, CURRENT_FIELDS
     from learning.nextgen_rollout import Actor
@@ -58,7 +62,7 @@ def replay(path, checkpoints):
     spec = CombatSpec(3, 30, 10)
     torch.set_num_threads(1)
     models = {}
-    for name, checkpoint in zip(NAMES, checkpoints, strict=True):
+    for name, checkpoint in checkpoints.items():
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
         if state["schema"] != spec.manifest():
             raise ValueError(f"Unexpected live V2 schema in {checkpoint}")
