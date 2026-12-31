@@ -18,7 +18,7 @@ cd "$HOME/Desktop/Bedwars AI/SwordBot-native-tracker"
 ../SwordBot/out/rl-venv/bin/python -B -m diagnostics.compmc_duel --install
 ```
 
-Open OneClient 1.8.9, connect manually to `compmc.net`, arrange a private Top Fight against **KDK0** and wait for the game-start banner before pressing F8. KDK0 must be loaded and within 100 blocks, including when spectators are present. Attack reach remains the normal client reach. The controller does not retarget. Lobby, match-end and disconnect guards still apply. CompMC recording remains disabled under the current gameplay-only permission. See the [private-duel runbook](EXPERIMENTAL-COMBAT-LEAGUE.md#compmc-private-duel).
+Open OneClient 1.8.9, connect manually to `compmc.net`, arrange a private duel against **KDK0** and wait for server confirmation naming KDK0 as your opponent before pressing F8. KDK0 must be loaded and within 100 blocks, including when spectators are present. Attack reach remains the normal client reach. The controller does not retarget. Lobby, match-end and disconnect guards still apply. CompMC recording remains disabled under the current gameplay-only permission. See the [private-duel runbook](EXPERIMENTAL-COMBAT-LEAGUE.md#compmc-private-duel).
 
 The packaged model bytes matched the frozen exports. Java and Python agreed across 10,134 fixture decisions covering all four models, all eight caps and both inference modes. Maximum logit difference was 2.50e−6, and encoded feature differences were zero. This checks encoder and policy inference on identical inputs. The newly built JAR was not installed over the running client or exercised in a new CompMC duel.
 

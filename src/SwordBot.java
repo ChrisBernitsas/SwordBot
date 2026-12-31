@@ -286,12 +286,14 @@ public class SwordBot {
             for (int i = 0; i < draws.length; i++) draws[i] = policyRandom.nextDouble();
         }
         int[] a = model.choose(model.logits(features), draws);
-        if (duel != null) {
+        float pitch = own.rotationPitch;
+        own.setAngles(model.yaw[a[0]], -model.pitch[a[1]]);
+        if (duel != null && (a[6] > 0 || a[8] != 0)) {
+            // Use the client's regular picker for this decision's camera and current world.
+            mc.entityRenderer.getMouseOver(1.0F);
             if (!duel.canAttack()) a[6] = 0;
             if (!duel.canUse()) a[8] = 0;
         }
-        float pitch = own.rotationPitch;
-        own.setAngles(model.yaw[a[0]], -model.pitch[a[1]]);
         model.remember(a, pitch, own.rotationPitch);
         if (recorder != null) {
             recorder.policyDecision(policyName, v2Reset, new double[0], features, draws, a, now);

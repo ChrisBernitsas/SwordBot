@@ -23,8 +23,13 @@ public final class CompMcScopeTest {
         assertRefused(Arrays.asList(target, "Spectator"), target, "not loaded");
         if (!CompMcScope.withinArmRange(10_000) || CompMcScope.withinArmRange(10_000.01))
             throw new AssertionError("100-block arming boundary");
+        if (!CompMcScope.mayAttack(true, target, target)
+                || CompMcScope.mayAttack(false, null, target)
+                || CompMcScope.mayAttack(false, target, target)
+                || CompMcScope.mayAttack(true, new String(target), target))
+            throw new AssertionError("Attack requires the current entity pick to be the pinned target");
         checkMatch();
-        System.out.println("ok  private duel scope, 100-block arming boundary and Top Fight lifecycle");
+        System.out.println("ok  private duel scope, arming boundary, entity-only attack and mode-independent lifecycle");
     }
 
     private static void checkMatch() {
@@ -42,17 +47,16 @@ public final class CompMcScopeTest {
         if (match.active(arena)) throw new AssertionError("Unexpected opponent should consume acceptance");
 
         match.receive("Starting duel vs [Member] KDK0 on Antenna...", 5, lobby, own);
-        match.receive("[Coal] KDK0: Top Bridge Duel", 6, arena, own);
-        match.receive("GAME STARTED!\nOpponent: KDK0 (20ms)", 7, arena, own);
-        if (match.active(arena)) throw new AssertionError("Unconfirmed arena header");
-        match.receive(announcement, 8, arena, own);
+        match.receive("[Coal] KDK0: Opponent: KDK0 (20ms)", 6, arena, own);
+        if (match.active(arena)) throw new AssertionError("Player chat is not an opponent announcement");
+        match.receive("Opponent: [Member] KDK0", 8, arena, own);
         if (!match.active(arena) || match.active(lobby)) throw new AssertionError("Expected approved arena only");
         long beforeDeath = match.generation();
-        match.receive("LocalPlayer fell into the void.", 9, arena, own);
-        if (!match.active(arena) || match.generation() == beforeDeath)
+        match.receive("LocalPlayer was knocked into the void by KDK0.", 9, arena, own);
+        if (!match.active(arena) || !match.recentDeath(9) || match.generation() == beforeDeath)
             throw new AssertionError("Death should invalidate the active controller while keeping the match");
-        match.receive("§cDEFEAT", 10, arena, own);
-        if (match.active(arena)) throw new AssertionError("Result should end match permission");
+        match.receiveTitle("§cDEFEAT!");
+        if (match.active(arena)) throw new AssertionError("A result title should end match permission");
 
         match.receive("Starting duel vs [Member] KDK0 on Antenna...", 11, lobby, own);
         match.receive(announcement, 12, arena, own);

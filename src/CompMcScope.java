@@ -13,6 +13,10 @@ final class CompMcScope {
         return distanceSquared >= 0 && distanceSquared <= ARM_RANGE * ARM_RANGE;
     }
 
+    static boolean mayAttack(boolean entityPick, Object picked, Object target) {
+        return entityPick && target != null && picked == target;
+    }
+
     static boolean server(String address) {
         if (address == null) return false;
         String value = address.trim().toLowerCase(Locale.ROOT);

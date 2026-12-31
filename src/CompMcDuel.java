@@ -18,7 +18,9 @@ import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemSword;
 import net.minecraft.network.NetworkManager;
 import net.minecraft.network.play.client.C01PacketChatMessage;
+import net.minecraft.network.play.client.C02PacketUseEntity;
 import net.minecraft.network.play.server.S02PacketChat;
+import net.minecraft.network.play.server.S45PacketTitle;
 import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.world.WorldSettings.GameType;
 
@@ -100,6 +102,7 @@ final class CompMcDuel {
     }
 
     private final class ChatObserver extends ChannelDuplexHandler {
+        private volatile Integer attackTarget;
         @Override public void channelRead(ChannelHandlerContext ctx, Object message) throws Exception {
             super.channelRead(ctx, message);
             if (message instanceof S02PacketChat) {
@@ -113,10 +116,25 @@ final class CompMcDuel {
                         match.receive(text, now, mc.theWorld, player == null ? null : player.getName());
                     }
                 });
+            } else if (message instanceof S45PacketTitle) {
+                S45PacketTitle title = (S45PacketTitle) message;
+                if (title.getMessage() == null) return;
+                String text = title.getMessage().getUnformattedText();
+                mc.addScheduledTask(() -> {
+                    if (chatObserver == this && onServer()) match.receiveTitle(text);
+                });
             }
         }
 
         @Override public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) throws Exception {
+            Integer expectedId = attackTarget;
+            if (expectedId != null && message instanceof C02PacketUseEntity
+                    && ((C02PacketUseEntity) message).getAction() == C02PacketUseEntity.Action.ATTACK
+                    && Recorder.packetEntityId((C02PacketUseEntity) message) != expectedId) {
+                // A later client pick must not turn an ordinary key tap into an attack on a bystander.
+                promise.trySuccess();
+                return;
+            }
             if (message instanceof C01PacketChatMessage) {
                 String text = ((C01PacketChatMessage) message).getMessage();
                 mc.addScheduledTask(() -> {
@@ -151,7 +169,7 @@ final class CompMcDuel {
             if (mc.getNetHandler() == null) throw new IllegalStateException("The game connection is still loading.");
             if (observedSocket == null) throw new IllegalStateException("Private duel verification is unavailable on this connection.");
             if (!match.active(mc.theWorld))
-                throw new IllegalStateException("Wait for a confirmed private Top Fight start against " + CompMcScope.TARGET + ".");
+                throw new IllegalStateException("Wait for a confirmed private duel with " + CompMcScope.TARGET + ".");
             String focus = focusProblem();
             if (focus != null) throw new IllegalStateException(focus);
             if (lastDisarm != 0 && System.nanoTime() - lastDisarm < RollingClicks.SECOND)
@@ -181,6 +199,7 @@ final class CompMcDuel {
                 throw new IllegalStateException("Unavailable V2 client counters: " + feedback.missingCounters() + ".");
             rememberPosition();
             armedGeneration = match.generation();
+            chatObserver.attackTarget = target.getEntityId();
             policy = selected;
             say.accept("Private duel armed | " + settings() + " | F8 disarms");
         } catch (Exception error) {
@@ -224,7 +243,7 @@ final class CompMcDuel {
     String endReason() {
         if (!onServer() || mc.getNetHandler() == null || connection != mc.getNetHandler().getNetworkManager()
                 || !socket.isActive() || mc.theWorld != world || mc.thePlayer != own) return "connection or world changed";
-        if (!match.active(world)) return "the private Top Fight is no longer confirmed";
+        if (!match.active(world)) return "the private duel is no longer confirmed";
         if (armedGeneration != match.generation()) return "a duel participant died";
         if (mc.playerController == null) return "player controller changed";
         try {
@@ -244,7 +263,8 @@ final class CompMcDuel {
 
     boolean canAttack() {
         MovingObjectPosition pick = mc.objectMouseOver;
-        return pick != null && (pick.entityHit == target || pick.typeOfHit == MovingObjectPosition.MovingObjectType.MISS);
+        return pick != null && CompMcScope.mayAttack(
+                pick.typeOfHit == MovingObjectPosition.MovingObjectType.ENTITY, pick.entityHit, target);
     }
 
     boolean canUse() {
@@ -259,6 +279,7 @@ final class CompMcDuel {
 
     void close() {
         if (active()) lastDisarm = System.nanoTime();
+        if (chatObserver != null) chatObserver.attackTarget = null;
         policy = null;
         if (feedback != null) feedback.close();
         feedback = null;
