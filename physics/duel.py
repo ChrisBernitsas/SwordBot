@@ -395,6 +395,7 @@ class Duel:
             x, y, z = move.velocity
             self._clients[player] = replace(
                 state, movement=replace(move, velocity=(x * .6, y, z * .6), sprint_ticks=0,
+                                        sprint_flag=None, sprint_speed=None,
                                         air_sprinting=move.air_sprinting if move.air_sprinting is not None else True),
             )
 

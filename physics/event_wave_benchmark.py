@@ -95,7 +95,7 @@ def reference(fixture, players, *, trace=False):
 
     first = fixture.first_player
     scheduler = DuelScheduler(duel, server_clock=DeadlineClock(fixture.deadlines), delay_ns=delay,
-                              client_order=(first, 1 - first))
+                              client_order=(first, 1 - first), mapped_client=False)
     scheduler._client_frames = [iter([(time, len(c)) for time, c in lane] + [(1 << 61, 0)])
                                 for lane in fixture.frames]
     scheduler._next_frame = [next(g) for g in scheduler._client_frames]

@@ -42,6 +42,11 @@ import net.minecraft.network.play.server.S12PacketEntityVelocity;
 import net.minecraft.network.play.server.S14PacketEntity;
 import net.minecraft.network.play.server.S18PacketEntityTeleport;
 import net.minecraft.network.play.server.S19PacketEntityHeadLook;
+import net.minecraft.network.play.server.S1CPacketEntityMetadata;
+import net.minecraft.network.play.server.S20PacketEntityProperties;
+import net.minecraft.entity.DataWatcher;
+import net.minecraft.entity.SharedMonsterAttributes;
+import net.minecraft.entity.ai.attributes.AttributeModifier;
 import net.minecraft.network.play.server.S19PacketEntityStatus;
 import net.minecraft.network.play.server.S27PacketExplosion;
 import net.minecraft.util.AxisAlignedBB;
@@ -186,6 +191,9 @@ public class Recorder {
                             mc.thePlayer.motionX, mc.thePlayer.motionY, mc.thePlayer.motionZ))
                     + ",\"ground\":" + mc.thePlayer.onGround
                     + ",\"held\":" + mc.gameSettings.keyBindJump.isKeyDown() + "}"
+                    + ",\"own_sprint\":" + mc.thePlayer.isSprinting()
+                    + ",\"own_sprint_timer\":" + mc.thePlayer.sprintingTicksLeft
+                    + ",\"own_move_speed\":" + mc.thePlayer.getEntityAttribute(SharedMonsterAttributes.movementSpeed).getAttributeValue()
                     + targetingSnapshot(false));
             return;
         }
@@ -427,6 +435,27 @@ public class Recorder {
                 S0BPacketAnimation p = (S0BPacketAnimation) msg;
                 if (p.getAnimationType() == 0) {
                     events.add("swing_receive", ",\"id\":" + p.getEntityID());
+                }
+            } else if (msg instanceof S1CPacketEntityMetadata) {
+                S1CPacketEntityMetadata p = (S1CPacketEntityMetadata) msg;
+                if (p.func_149376_c() == null) return;
+                for (DataWatcher.WatchableObject obj : p.func_149376_c()) {
+                    if (obj.getDataValueId() == 0 && obj.getObject() instanceof Byte) {
+                        int flags = ((Byte) obj.getObject()) & 255;
+                        events.add("track_entity_flags", ",\"id\":" + p.getEntityId() + ",\"flags\":" + flags);
+                    }
+                }
+            } else if (msg instanceof S20PacketEntityProperties) {
+                S20PacketEntityProperties p = (S20PacketEntityProperties) msg;
+                if (p.getEntityId() != ownId) return;
+                for (S20PacketEntityProperties.Snapshot snapshot : p.func_149441_d()) {
+                    if (!"generic.movementSpeed".equals(snapshot.func_151409_a())) continue;
+                    boolean sprint = false;
+                    for (AttributeModifier mod : snapshot.func_151408_c()) {
+                        if ("662a6b8d-da3e-4c1c-8813-96ea6097278d".equals(mod.getID().toString())) sprint = true;
+                    }
+                    events.add("own_speed_receive", ",\"id\":" + ownId + ",\"base\":" + snapshot.func_151410_b()
+                            + ",\"sprint_modifier\":" + sprint);
                 }
             } else if (msg instanceof S14PacketEntity) {
                 S14PacketEntity p = (S14PacketEntity) msg;

@@ -19,13 +19,15 @@ using Spatial = std::array<double, 16>;
 using Time = std::int64_t;
 enum Keys : int { Forward=1, Back=2, Left=4, Right=8, Jump=16, Sprint=32, Sneak=64, Use=128 };
 enum PacketKind : int { Move=0, SprintFlag=1, SneakFlag=2, Velocity=3, TrackerPose=4, TrackerFlags=5, TrackerHead=6, Select=7, SwordUse=8, Swing=9, Attack=10,
-                        OwnHurt=11, RemoteHurt=12, Health=13, RemoteSwing=14, ReplaceStack=15 };
+                        OwnHurt=11, RemoteHurt=12, Health=13, RemoteSwing=14, ReplaceStack=15, OwnSprintFlag=16, OwnSprintSpeed=17 };
 enum TrackerMode : int { Disabled=0, HeadYaw=1, BodyYaw=2 };
 enum Stage : int { Generated=0, Delivered=1, Processed=2, Applied=3, ClientTick=4, ServerTick=5, TargetPick=6, HitResult=7 };
 
 struct Motion {
     Vec position, velocity;
     int grounded, jump_ticks, sprint_ticks, collided, air_sprinting, sneaking;
+    int sprint_flag = -1, sprint_speed = -1;
+    bool sprinting() const { return sprint_flag < 0 ? sprint_ticks > 0 : sprint_flag != 0; }
 };
 struct Server {
     Vec feet, velocity;
@@ -153,18 +155,34 @@ Motion travel(Motion body, const Command& command, const swordbot::Terrain& terr
     const int forward = bool(keys & Forward) - bool(keys & Back);
     const int strafe = bool(keys & Left) - bool(keys & Right);
     const bool sneak = keys & Sneak, use = keys & Use, jumping = keys & Jump;
-    const int old_sprint = body.sprint_ticks;
+    const bool old_sprint = body.sprinting();
+    bool sprinting = old_sprint;
+    bool speed_flag = body.sprint_speed < 0 ? old_sprint : body.sprint_speed != 0;
     auto& sprint = body.sprint_ticks;
+    const bool expired = sprint == 1;
     sprint = std::max(0, sprint - 1);
-    if (sprint_override >= 0) sprint = sprint_override;
-    else if (forward < 1 || body.collided || use || sneak) sprint = 0;
-    else if ((keys & Sprint) && !sprint) sprint = 600;
+    if (sprint_override >= 0) {
+        sprinting = speed_flag = sprint_override;
+        sprint = sprinting;
+    } else {
+        if (expired) sprinting = speed_flag = false;
+        const bool can_sprint = forward >= 1 && !(body.collided || use || sneak);
+        if (sprinting && !can_sprint) {
+            sprinting = speed_flag = false;
+            sprint = 0;
+        } else if (!sprinting && can_sprint && (keys & Sprint)) {
+            sprinting = speed_flag = true;
+            sprint = 600;
+        }
+    }
+    body.sprint_flag = sprinting == (sprint > 0) ? -1 : int(sprinting);
+    body.sprint_speed = speed_flag == sprinting ? -1 : int(speed_flag);
 
     auto& v = body.velocity;
     for (double& axis : v) if (std::abs(axis) < 0.005) axis = 0;
     body.jump_ticks = jumping ? std::max(0, body.jump_ticks - 1) : 0;
     if (jumping && body.grounded && !body.jump_ticks) {
-        v = jump(v, command.yaw, sprint > 0);
+        v = jump(v, command.yaw, sprinting);
         body.jump_ticks = 10;
     }
 
@@ -173,10 +191,10 @@ Motion travel(Motion body, const Command& command, const swordbot::Terrain& terr
     if (body.grounded) {
         friction *= static_cast<float>(terrain.friction(body.position));
         const float scale = 0.16277136f / ((friction * friction) * friction);
-        const float walk = sprint ? static_cast<float>(0.1f * (1.0 + 0.3f)) : 0.1f;
+        const float walk = speed_flag ? static_cast<float>(0.1f * (1.0 + 0.3f)) : 0.1f;
         speed = walk * scale;
     } else {
-        const bool air_sprinting = body.air_sprinting < 0 ? old_sprint > 0 : body.air_sprinting;
+        const bool air_sprinting = body.air_sprinting < 0 ? old_sprint : body.air_sprinting;
         speed = air_sprinting ? static_cast<float>(0.02f + 0.02f * 0.3) : 0.02f;
     }
     float input = sneak ? 0.3f : 1.0f;
@@ -258,7 +276,8 @@ struct TrackingLane {
     swordbot::Tracker sender;
     swordbot::Remote receiver;
     double server_head = 0., yaw = 0., pitch = 0.;
-    bool dirty = false, has_previous = false;
+    bool dirty = false, metadata_dirty = false, speed_dirty = false, has_previous = false;
+    bool sent_sprint = false;
     Vec previous{};
     swordbot::Pick cached_pick;
     int delay_at = 0, swing_delay_at = 0;
@@ -392,7 +411,7 @@ public:
                 c.remote_hurt = seed.damage[1-p].hurt;
                 c.blocking = d.blocking;
                 c.remote_blocking = c.pending_block = seed.damage[1-p].blocking;
-                c.sent_sprint = a.state.local[p].sprint_ticks > 0;
+                c.sent_sprint = a.state.local[p].sprinting();
                 c.sent_sneak = a.state.local[p].sneaking;
                 c.fall = a.state.local[p].grounded ? 0. : -1.;
             }
@@ -418,6 +437,7 @@ public:
             lane = {};
             lane.yaw = lane.server_head = s.yaw;
             lane.pitch = s.pitch;
+            lane.sent_sprint = a.state.local[player].sprinting();
             if (a.plan.tracker) lane.sender.reset(a.body(player));
         }
         if (a.plan.tracker) {
@@ -526,16 +546,18 @@ public:
     void move_client(Arena& a, int player, const Command& cmd, Time now, const Time* delays, bool log) {
         auto& state = a.state.local[player];
         auto* combat = a.combat ? &a.combat->side[player] : nullptr;
-        const bool old_sprint = combat ? combat->sent_sprint : state.sprint_ticks > 0;
+        auto& sent_sprint = a.tracking[player].sent_sprint;
+        const bool old_sprint = sent_sprint;
         const bool old_sneak = combat ? combat->sent_sneak : state.sneaking;
         const double height = state.position[1];
         state = travel(state, cmd, a.terrain);
-        if ((state.sprint_ticks > 0) != old_sprint) {
-            send(a, now, {.type=SprintFlag, .player=player, .flag=state.sprint_ticks > 0}, delays, log);
+        if (state.sprinting() != old_sprint) {
+            send(a, now, {.type=SprintFlag, .player=player, .flag=state.sprinting()}, delays, log);
         }
         if (state.sneaking != old_sneak) send(a, now, {.type=SneakFlag, .player=player, .flag=state.sneaking}, delays, log);
+        sent_sprint = state.sprinting();
         if (combat) {
-            combat->sent_sprint = state.sprint_ticks > 0;
+            combat->sent_sprint = sent_sprint;
             combat->sent_sneak = state.sneaking;
             if (state.grounded) combat->fall = 0.;
             else if (combat->fall >= 0.) {
@@ -561,7 +583,14 @@ public:
         auto& source = a.tracking[player];
         const int receiver = 1 - player;
         const auto send_inbound = [&](const Packet& packet) { inbound(a, now, packet, delays, log); };
-        source.sender.tick(a.body(player), source.dirty,
+        const auto own_updates = [&] {
+            if (source.metadata_dirty)
+                send_inbound({.type=OwnSprintFlag, .player=player, .flag=a.state.server[player].sprinting});
+            if (source.speed_dirty)
+                send_inbound({.type=OwnSprintSpeed, .player=player, .flag=a.state.server[player].sprinting});
+            source.metadata_dirty = source.speed_dirty = false;
+        };
+        source.sender.tick(a.body(player), source.dirty, source.metadata_dirty,
             [&](const swordbot::Pose& p) {
                 send_inbound({{static_cast<double>(p.coordinates[0]), static_cast<double>(p.coordinates[1]),
                                static_cast<double>(p.coordinates[2])}, static_cast<float>(p.look[0]),
@@ -571,6 +600,7 @@ public:
             [&](bool sprint, bool sneak, int weapon, int block) {
                 send_inbound({.type=TrackerFlags, .player=receiver, .flag=sprint | (sneak << 1) | (block << 2) | (weapon << 3)});
             },
+            [&] { own_updates(); },
             [&](int head) {
                 send_inbound({.yaw=static_cast<float>(head), .type=TrackerHead, .player=receiver});
             });
@@ -627,6 +657,7 @@ public:
             auto& neighbor = a.state.server[other];
             auto* c = a.combat ? &a.combat->side[player] : nullptr;
             const bool alive = !c || c->damage.health > 0;
+            const bool sprint_before = state.sprinting, sneak_before = state.sneaking;
             if (c) record(a, now, entry, Processed, log);
             if (packet.type == Attack) {
                 attack(a, entry, now, delays, log);
@@ -670,6 +701,10 @@ public:
                     c->active = c->damage.blocking ? c->selected : -1;
                 }
             }
+            auto& lane = a.tracking[player];
+            const bool sprint_changed = sprint_before != bool(state.sprinting);
+            lane.metadata_dirty |= sprint_changed || sneak_before != bool(state.sneaking);
+            lane.speed_dirty |= sprint_changed || (alive && packet.type == SprintFlag && packet.flag);
             if (!c) record(a, now, entry, Processed, log);
         }
         a.server_inbox.clear();
@@ -705,6 +740,13 @@ public:
                 c->velocity_at = a.now;
                 ++c->velocity_total;
             }
+        } else if (packet.type == OwnSprintFlag) {
+            auto& m = a.state.local[player];
+            if (m.air_sprinting < 0) m.air_sprinting = m.sprinting();
+            if (m.sprint_speed < 0) m.sprint_speed = m.sprinting();
+            m.sprint_flag = packet.flag;
+        } else if (packet.type == OwnSprintSpeed) {
+            a.state.local[player].sprint_speed = packet.flag;
         } else {
             apply_tracking(lane.receiver, packet, a.now);
             if (!c) return;
@@ -854,10 +896,11 @@ public:
             sync(weapon);
             packet(Attack);
             auto& m = a.state.local[player];
-            if (m.sprint_ticks) {
+            if (m.sprinting()) {
                 m.velocity[0] *= .6;
                 m.velocity[2] *= .6;
                 m.sprint_ticks = 0;
+                m.sprint_flag = m.sprint_speed = -1;
                 if (m.air_sprinting < 0) m.air_sprinting = 1;
             }
         }
@@ -941,7 +984,7 @@ public:
         for (double x : {distance/4, std::sin(error), std::cos(error), pitch/45,
                          (dx*cs+dz*sn)/4, dy/2, (dz*cs-dx*sn)/4, v[0]*cs+v[2]*sn, v[1], v[2]*cs-v[0]*sn,
                          ddx*cs+ddz*sn, ddy, ddz*cs-ddx*sn, c.health/20, c.own_hurt/10.,
-                         double(m.grounded), double(m.sprint_ticks>0), lane.pitch/90,
+                         double(m.grounded), double(m.sprinting()), lane.pitch/90,
                          c.remote_hurt/10., double(view.grounded), double(view.sprinting),
                          std::sin(body), std::cos(body)}) legacy.push_back(std::clamp(x, -2., 2.));
         legacy.insert(legacy.end(), history.recent.begin(), history.recent.end());
@@ -989,7 +1032,7 @@ public:
             fields(timestamp >= 0, timestamp < 0 ? 0. : (a.now - timestamp) / double(swordbot::second));
         };
         fields(lane.has_previous, true, lane.pitch/90, view.pitch/90, aim/90, c.health/20,
-               c.own_hurt/10., c.remote_hurt/10., m.grounded, view.grounded, m.sprint_ticks > 0, view.sprinting,
+               c.own_hurt/10., c.remote_hurt/10., m.grounded, view.grounded, m.sprinting(), view.sprinting,
                m.sneaking, view.sneaking, c.blocking, c.remote_blocking, m.jump_ticks/10.,
                m.grounded && m.jump_ticks <= 1, std::max(0., c.fall), c.fall >= 0., c.miss/10., c.right_delay/4.);
         const bool swing = c.remote_arm.frame >= -1;
@@ -1117,7 +1160,7 @@ public:
 }
 
 extern "C" {
-int swordbot_wave_abi() { return 8; }
+int swordbot_wave_abi() { return 9; }
 
 // Isolated recorded-boundary probes. These call the same kernels as the
 // free-running wave and never feed observations into it.

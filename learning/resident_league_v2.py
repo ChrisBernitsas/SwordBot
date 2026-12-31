@@ -15,7 +15,7 @@ from learning.bedwars_rollout import load_snapshot
 from learning.combat_space import CombatInput
 from learning.cps_training import ANCHORS
 from learning.league_sequence_ppo import update_fragment
-from learning.native_pool_league import load_actor
+from learning.native_pool_league import hydrate_weights, load_actor
 from learning.native_shards import ShardedCollector
 from learning.nextgen_pilot import evaluation_jobs, references
 from learning.nextgen_rollout import play_cohort
@@ -28,16 +28,16 @@ PANEL = ("B-73907","peer","Max","Fixed","Counterstep","ReentryCycle","HumanReent
 EVAL_SEED = 1987142400
 
 
-def evaluate(learners, references_, out, iteration, pairs, stopping):
-    jobs = tuple(evaluation_jobs(PANEL,EVAL_SEED,pairs))
+def evaluate(learners, references_, out, iteration, pairs, stopping, eval_seed, anchors):
+    jobs = tuple(evaluation_jobs((*PANEL, *anchors),eval_seed,pairs))
     for i, learner in enumerate(learners):
         for cap in (6,12,30):
             for sampled in (True,False):
-                for rival in PANEL:
+                for rival in (*PANEL, *anchors):
                     if stopping():
                         return
                     games = [AuditGame(j,learner.actor,references_,sampled=sampled,
-                                       other=learners[1-i].actor if rival=="peer" else None)
+                                       other=learners[1-i].actor if rival=="peer" else anchors.get(rival))
                              for j in jobs if j.rival==rival]
                     for g in games:
                         for client in g.players.values():
@@ -50,11 +50,39 @@ def evaluate(learners, references_, out, iteration, pairs, stopping):
                                           losses=len(rows)-wins-timeouts, rows=rows)),file=out)
 
 
+def resident_source(run, original):
+    """Load the finished two-lineage resident cut and its immutable archive."""
+    config = json.loads((run / "config.json").read_text())
+    if Path(config["source"]).resolve() != original.resolve():
+        raise ValueError("resident run was initialized from a different sustained run")
+    with (run / "progress.jsonl").open() as log:
+        rows = [json.loads(line) for line in log]
+    final = rows[-1]
+    if final["kind"] != "finished" or not final["matched"]:
+        raise ValueError("resident source has no clean completed budget")
+    iteration = final["iteration"]
+    path = run / "archive" / f"round-{iteration:05}.pt"
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    if state["iteration"] != iteration or len(state["lineages"]) != 2:
+        raise ValueError("resident checkpoint does not match the completed round")
+    for label, learner in zip("AB", state["lineages"], strict=True):
+        update = next(r for r in reversed(rows) if r["kind"] == "update" and r["lineage"] == label)
+        if update["iteration"] != iteration or learner["ticks"] != update["ticks"]:
+            raise ValueError(f"resident lineage {label} counters disagree with progress")
+    archive = {}
+    for snapshot in sorted((run / "archive").glob("league-*.pt")):
+        archive[f"previous-{snapshot.stem}"] = snapshot.resolve()
+    return state["lineages"], archive, path
+
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source",type=Path)
     p.add_argument("output",type=Path)
     p.add_argument("--library",required=True,type=Path)
+    p.add_argument("--resident-source", type=Path, help="finished resident run to initialize actor, critic and optimizers")
+    p.add_argument("--decisions", type=int, help="exact additional decisions per lineage, including a short final fragment")
     p.add_argument("--width",type=int,default=1536)
     p.add_argument("--length",type=int,default=32)
     p.add_argument("--workers",type=int,default=6)
@@ -64,6 +92,7 @@ def main():
     p.add_argument("--checkpoint-every",type=int,default=64)
     p.add_argument("--eval-every",type=int,default=192)
     p.add_argument("--eval-pairs",type=int,default=4)
+    p.add_argument("--eval-seed",type=int,default=EVAL_SEED)
     p.add_argument("--seed",type=int,default=7718441)
     p.add_argument("--execute",action="store_true")
     a = p.parse_args()
@@ -75,14 +104,28 @@ def main():
     torch.set_num_threads(a.threads)
     validate_library(a.library)
     resume = read_resume(a.source)
-    weights = [load_actor(a.source/ANCHORS[k],None) for k in "AB"]
-    if [state["ticks"] for state in resume.states] != [state["ticks"] for state,_ in weights]:
-        p.error("source continuation counters and anchor checkpoints differ")
+    prior_archive = {}
+    if a.resident_source is None:
+        weights = [load_actor(a.source/ANCHORS[k],None) for k in "AB"]
+        if [state["ticks"] for state in resume.states] != [state["ticks"] for state,_ in weights]:
+            p.error("source continuation counters and anchor checkpoints differ")
+    else:
+        states, prior_archive, cut = resident_source(a.resident_source, a.source)
+        if [s["seed"] for s in states] != [s["seed"] for s in resume.states]:
+            p.error("resident and sustained lineage seeds differ")
+        weights = [(s, hydrate_weights(s, None)) for s in states]
+    if a.decisions is not None and (a.decisions < a.width or a.decisions % a.width):
+        p.error("decision budget must be a positive multiple of arena width")
+    target = a.decisions if a.decisions is not None else a.width*a.length*a.iterations
     manifest = dict(vars(a),source=str(a.source.resolve()),output=str(a.output.resolve()),
                     library=str(a.library.resolve()),library_sha256=digest(a.library),
-                    decisions_per_lineage=a.width*a.length*a.iterations,
+                    decisions_per_lineage=target,
+                    resident_source=str(a.resident_source.resolve()) if a.resident_source else None,
+                    resident_cut_sha256=digest(cut) if a.resident_source else None,
+                    initial_ticks={k:s["ticks"] for k,(s,_) in zip("AB",weights,strict=True)},
+                    inherited_resident_archive={k:str(v) for k,v in prior_archive.items()},
                     reference={k:digest(a.source/v) for k,v in ANCHORS.items()},
-                    independent_eval_seed=EVAL_SEED,mix=[55,20,5,10,10],caps=[50,30,20])
+                    independent_eval_seed=a.eval_seed,mix=[55,20,5,10,10],caps=[50,30,20])
     print(json.dumps(manifest,indent=2),flush=True)
     if not a.execute:
         return
@@ -91,10 +134,16 @@ def main():
     (a.output/"config.json").write_text(json.dumps(manifest,indent=2)+"\n")
     (a.output/"archive").mkdir()
     learners = []
-    for state,actor in weights:
+    anchors = {}
+    for label,(state,actor) in zip("AB",weights,strict=True):
         learner = Lineage(state["seed"],actor.spec,state["critic"],1,1,1)
         learner.restore(state)
         learners.append(learner)
+        if a.resident_source:
+            anchors[f"{label}223"] = actor
+            frozen_path = (a.output/"archive"/f"reference-{label}223.pt").resolve()
+            atomic_save(actor.state_dict(),frozen_path)
+            prior_archive[f"{label}223"] = frozen_path
     frozen = {k:load_snapshot(v) for k,v in references().items()}
     started = monotonic()
     stop = False
@@ -119,24 +168,26 @@ def main():
         log = stack.enter_context((a.output/"progress.jsonl").open("x",buffering=1))
         evaluations = stack.enter_context((a.output/"evaluation.jsonl").open("x",buffering=1))
         pools = [stack.enter_context(ShardedCollector(a.source,a.library,learner.actor,a.width,a.length,a.workers,
-                  lineage=i,seed=a.seed+i,mixed=True,peer=learners[1-i].actor)) for i,learner in enumerate(learners)]
-        published = {}
-        iteration = 0
+                  lineage=i,seed=a.seed+i,mixed=True,peer=learners[1-i].actor,initial_archives=prior_archive)) for i,learner in enumerate(learners)]
+        published = dict(prior_archive)
+        iteration = decisions = 0
         save(iteration)
-        evaluate(learners,frozen,evaluations,iteration,a.eval_pairs,stopping)
-        while iteration < a.iterations and not stopping():
+        evaluate(learners,frozen,evaluations,iteration,a.eval_pairs,stopping,a.eval_seed,anchors)
+        while decisions < target and not stopping():
+            length = min(a.length, (target-decisions)//a.width)
             # Both rollouts sample from the same generation of the two policies.
             batches = []
             round_start = monotonic()
             for i,pool in enumerate(pools):
                 batches.append(pool.collect(peer=learners[1-i].actor,rotate=bool(iteration and iteration%16==0),
-                                            archives=published))
+                                            archives=published,length=length))
             for i,(s,batch) in enumerate(zip(learners,batches,strict=True)):
                 result = update_fragment(s.actor,s.opt,s.critic,s.critic_opt,batch,a.seed+iteration*2+i)
                 s.updates += 1
                 s.ticks += batch.ticks
                 print(json.dumps(dict(kind="update",lineage="AB"[i],iteration=iteration+1,
-                                      cumulative_decisions=(iteration+1)*a.width*a.length,ticks=s.ticks,sim_ticks=batch.ticks,**result)),file=log)
+                                      cumulative_decisions=decisions+a.width*length,ticks=s.ticks,sim_ticks=batch.ticks,**result)),file=log)
+            decisions += a.width*length
             iteration += 1
             span = monotonic()-round_start
             for s in learners:
@@ -151,11 +202,11 @@ def main():
                     atomic_save(s.actor.state_dict(),path)
                     published[label] = path
             if iteration % a.eval_every == 0 and not stopping():
-                evaluate(learners,frozen,evaluations,iteration,a.eval_pairs,stopping)
+                evaluate(learners,frozen,evaluations,iteration,a.eval_pairs,stopping,a.eval_seed,anchors)
         save(iteration)
         if iteration % a.eval_every and not stopping():
-            evaluate(learners,frozen,evaluations,iteration,a.eval_pairs,stopping)
-        print(json.dumps(dict(kind="finished",iteration=iteration,matched=iteration==a.iterations,
+            evaluate(learners,frozen,evaluations,iteration,a.eval_pairs,stopping,a.eval_seed,anchors)
+        print(json.dumps(dict(kind="finished",iteration=iteration,decisions_per_lineage=decisions,matched=decisions==target,
                               seconds=monotonic()-started)),file=log)
 
 

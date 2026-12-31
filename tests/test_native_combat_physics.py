@@ -13,7 +13,7 @@ from physics.duel import AttackIntent, Duel, DuelAction, DuelConfig, PlayerSetup
 from physics.equipment import BEDWARS_ARMOR
 from physics.event_wave_benchmark import DeadlineClock, state_values
 from physics.item_use import RightClick
-from physics.movement import ClientMovement, MovementInput
+from physics.movement import ClientMovement, FlatGround, MovementInput, step_movement
 from physics.native_event_wave import Command, Deadline, EventWave, Fixture, PacketKind, WaveInputs, WaveStage, build
 from physics.scheduler import (ArmSwing, DuelScheduler, HealthUpdate, HurtUpdate, RemoteHurt,
                                SelectWeapon, Stage, SwordUse)
@@ -227,6 +227,50 @@ class CombatParityTest(unittest.TestCase):
         self.assertTrue(results[1][0].packet.has_position and results[1][0].packet.has_look)
         self.assertEqual(tuple(final[1].server[1].velocity), (0., .020000000000000004, .5))
         self.assertFalse(any(r.packet.kind == PacketKind.VELOCITY for r in trace))
+
+    def test_own_sprint_metadata_can_preempt_the_next_local_attack_slowdown(self):
+        from physics.scheduler import OwnSprintFlag, OwnSprintSpeed
+
+        players = (
+            PlayerSetup(ClientMovement((0., 4., 0.), (0., -.0784, .2), True, sprint_ticks=50)),
+            PlayerSetup(ClientMovement((0., 4., 2.), (0., -.0784, 0.), True), yaw=180.),
+        )
+        action = DuelAction(MovementInput(forward=True, sprint=True), yaw=0., pitch=0., attack_presses=1)
+        commands = ((0, (Command.combat(action),)), (50*MS, (Command.combat(action),)))
+        for delay in (0, 70*MS):
+            with self.subTest(inbound_ns=delay):
+                fixture = Fixture.fight(players, (commands, ()), (0, 50*MS), inbound=(delay, 0))
+                reference = scheduler_for(fixture, players, 0)
+                first = reference.step(lambda *_: action)
+                self.assertTrue(first.server.attacks[0].damage.sprint_bonus)
+                self.assertTrue(reference.duel.clients[0].movement.sprinting)
+                before = []
+
+                def next_action(player, _):
+                    before.append(reference.observe(player).own.movement)
+                    return action
+
+                second = reference.step(next_action)
+                self.assertEqual(len(second.server.attacks), 1)
+                self.assertFalse(second.server.attacks[0].damage.accepted)
+                self.assertEqual(before[0].sprinting, bool(delay))
+                self.assertEqual(before[0].sprint_ticks, 600)
+                motion = before[0]
+                if delay:
+                    x, y, z = motion.velocity
+                    motion = replace(motion, velocity=(.6*x, y, .6*z), sprint_ticks=0, air_sprinting=True)
+                expected = step_movement(motion, action.movement, FlatGround(4), yaw=0.)
+                self.assertEqual(reference.duel.clients[0].movement, expected)
+                applied = [type(e.packet.payload) for e in second.packets if e.stage is Stage.APPLIED and
+                           isinstance(e.packet.payload, (OwnSprintFlag, OwnSprintSpeed))]
+                self.assertEqual(applied, [] if delay else [OwnSprintFlag, OwnSprintSpeed])
+                with EventWave(self.library, WaveInputs((fixture,))) as wave:
+                    wave.advance(2, trace=True)
+                    traces = wave.trace()
+                    self.assertEqual(wave.states()[0].local[0].movement(), reference.duel.clients[0].movement)
+                native_applied = [e.packet.kind for e in traces if e.stage == WaveStage.APPLIED
+                                  and e.packet.kind in (PacketKind.OWN_SPRINT_FLAG, PacketKind.OWN_SPRINT_SPEED)]
+                self.assertEqual(native_applied, [] if delay else [PacketKind.OWN_SPRINT_FLAG, PacketKind.OWN_SPRINT_SPEED])
 
     def test_observed_stack_replacement_and_jump_application(self):
         players = (

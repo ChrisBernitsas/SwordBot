@@ -52,10 +52,10 @@ struct Tracker {
                  2, 0, body.grounded, body.sprinting, body.sneaking, body.weapon, body.blocking};
     }
 
-    template <typename PoseSink, typename FlagSink, typename HeadSink>
-    void tick(const TrackedBody& body, bool airborne_dirty, PoseSink pose, FlagSink flags, HeadSink head_update) {
+    template <typename PoseSink, typename FlagSink, typename PropertySink, typename HeadSink>
+    void tick(const TrackedBody& body, bool airborne_dirty, bool metadata_dirty, PoseSink pose, FlagSink flags, PropertySink properties, HeadSink head_update) {
         const int now = age++;
-        const bool changed = body.sprinting != sprinting || body.sneaking != sneaking ||
+        const bool changed = metadata_dirty || body.sprinting != sprinting || body.sneaking != sneaking ||
                              body.weapon != weapon || body.blocking != blocking;
         if (now % 2 && !airborne_dirty && !changed) return;
 
@@ -87,6 +87,7 @@ struct Tracker {
             blocking = body.blocking;
             flags(sprinting, sneaking, weapon, blocking);
         }
+        properties();
         const int heading = wire_angle(body.head);
         if (std::abs(heading - head) >= 4) {
             head = heading;

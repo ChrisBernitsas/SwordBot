@@ -238,3 +238,10 @@ vanilla defaults. They distinguish the published Duels delay change from the
 unverified knockback profile, quantify local sprint-attack damping and action
 interventions, and propose an interception-focused league and parallel terrain
 milestone. Keep public-server research passive and the promotion panel sealed.
+
+
+The [independent sprint metadata and combat controls](SPRINT-METADATA-VALIDATION.md)
+verify own-player S1C/S20 on the pinned localhost runtime, add delayed application
+to both simulators (native ABI 9), and record the fresh intervention panel, manual
+terrain and native-client controls, and A223/B223 continuation commands. Vanilla
+remains the reference; the reported knockback profile is experimental.

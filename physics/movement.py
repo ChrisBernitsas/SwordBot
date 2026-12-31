@@ -23,6 +23,8 @@ class ClientMovement:
     horizontal_collision: bool = False
     air_sprinting: Optional[bool] = None
     sneaking: bool = False
+    sprint_flag: Optional[bool] = None
+    sprint_speed: Optional[bool] = None
 
     @property
     def eye_height(self) -> float:
@@ -30,7 +32,7 @@ class ClientMovement:
 
     @property
     def sprinting(self) -> bool:
-        return self.sprint_ticks > 0
+        return self.sprint_ticks > 0 if self.sprint_flag is None else self.sprint_flag
 
 
 @dataclass(frozen=True)
@@ -130,13 +132,21 @@ def step_movement(
     forward = int(controls.forward) - int(controls.back)
     strafe = int(controls.left) - int(controls.right)
     sprint_ticks = max(0, state.sprint_ticks - 1)
+    sprinting = state.sprinting
+    speed_flag = sprinting if state.sprint_speed is None else state.sprint_speed
     if sprint_override is not None:
-        sprint_ticks = 1 if sprint_override else 0
-    elif forward < 1 or state.horizontal_collision or using_item or controls.sneak:
-        sprint_ticks = 0
-    elif controls.sprint and sprint_ticks == 0:
-        sprint_ticks = 600
-    sprinting = sprint_ticks > 0
+        sprinting = speed_flag = sprint_override
+        sprint_ticks = int(sprinting)
+    else:
+        if state.sprint_ticks == 1:
+            sprinting = speed_flag = False
+        can_sprint = forward >= 1 and not (state.horizontal_collision or using_item or controls.sneak)
+        if sprinting and not can_sprint:
+            sprinting = speed_flag = False
+            sprint_ticks = 0
+        elif not sprinting and can_sprint and controls.sprint:
+            sprinting = speed_flag = True
+            sprint_ticks = 600
 
     vx, vy, vz = (v if abs(v) >= 0.005 else 0.0 for v in state.velocity)
     jump_ticks = max(0, state.jump_ticks - 1) if controls.jump else 0
@@ -149,7 +159,7 @@ def step_movement(
         friction = float32(float32(world.slipperiness_at(state.position)) * friction)
         scale = float32(float32(0.16277136) / float32(float32(friction * friction) * friction))
         walk = float32(tuning.walk_speed)
-        if sprinting:
+        if speed_flag:
             walk = float32(walk * (1.0 + float32(0.3)))
         speed = float32(walk * scale)
     else:
@@ -173,4 +183,6 @@ def step_movement(
     return ClientMovement(moved.position,
                           (vx * friction, (vy - 0.08) * float32(0.98), vz * friction),
                           on_ground, jump_ticks, sprint_ticks, moved.clipped_x or moved.clipped_z,
-                          sneaking=controls.sneak)
+                          sneaking=controls.sneak,
+                          sprint_flag=sprinting if sprinting != (sprint_ticks > 0) else None,
+                          sprint_speed=speed_flag if speed_flag != sprinting else None)

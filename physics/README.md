@@ -271,3 +271,13 @@ The same command can use `direct` or `latency`. `--profile /tmp/sword.prof` reco
 ## Stage 1 terrain
 
 See [terrain, void and longer fights](../TERRAIN-STAGE1.md) for coplanar block collision, edge sneak, the separate client floor feature lane, native parity, the explicit administrative end reason and the localhost runbook. Infinite flat ground remains the reference for existing recording replays and frozen benchmarks.
+
+
+### Own sprint metadata
+
+The mapped scheduled client receives the server's dirty sprint bit and watched
+movement-speed modifier through its own inbound connection. They can change
+the next local attack prediction independently of the local sprint timer and
+last C0B report. Neither packet sets velocity. The legacy immediate duel
+interface retains its synchronous mechanics scope. See the
+[sprint packet controls and matched validation](../SPRINT-METADATA-VALIDATION.md).

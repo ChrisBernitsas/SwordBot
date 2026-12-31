@@ -68,11 +68,11 @@ class PlayerTracker:
         return RemoteFlags(state.sprinting, state.damage.blocking, state.visible_weapon or state.weapon,
                            state.sneaking)
 
-    def tick(self, state: ServerState) -> tuple:
+    def tick(self, state: ServerState, *, metadata_dirty=False) -> tuple:
         age = self.age
         self.age += 1
         flags = self.flags_at(state)
-        flags_changed = flags != self.flags
+        flags_changed = metadata_dirty or flags != self.flags
         if age % 2 and not (state.airborne_dirty or flags_changed):
             return ()
         self.since_absolute += 1

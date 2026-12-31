@@ -11,7 +11,7 @@ from physics.event_wave_benchmark import DeadlineClock, native_payload, python_p
 from physics.geometry import player_bounds
 from physics.movement import ClientMovement, MovementInput
 from physics.native_event_wave import Command, EventWave, Fixture, PacketKind, WaveInputs, WaveStage, build, initial_state
-from physics.scheduler import DuelScheduler, Stage
+from physics.scheduler import DuelScheduler, OwnSprintFlag, OwnSprintSpeed, Stage
 from physics.targeting import ClientTarget, ClientView, PickKind, pick_player
 from physics.tracking import RemoteFlags, RemoteHead, RemotePose
 
@@ -23,6 +23,8 @@ def sent(packet):
         return PacketKind.TRACK_FLAGS, packet.sprinting, packet.sneaking
     if isinstance(packet, RemoteHead):
         return PacketKind.TRACK_HEAD, packet.yaw
+    if isinstance(packet, (OwnSprintFlag, OwnSprintSpeed)):
+        return (PacketKind.OWN_SPRINT_FLAG if isinstance(packet, OwnSprintFlag) else PacketKind.OWN_SPRINT_SPEED), packet.active
     return python_payload(packet)
 
 
@@ -34,6 +36,8 @@ def received(packet):
         return packet.kind, bool(packet.flag & 1), bool(packet.flag & 2)
     if packet.kind == PacketKind.TRACK_HEAD:
         return packet.kind, int(packet.yaw)
+    if packet.kind in (PacketKind.OWN_SPRINT_FLAG, PacketKind.OWN_SPRINT_SPEED):
+        return packet.kind, bool(packet.flag)
     return native_payload(packet)
 
 

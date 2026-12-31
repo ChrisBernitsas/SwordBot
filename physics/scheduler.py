@@ -40,6 +40,18 @@ class SneakAction:
 
 
 @dataclass(frozen=True)
+class OwnSprintFlag:
+    """Sprint bit in DataWatcher index 0 (S1C)."""
+    active: bool
+
+
+@dataclass(frozen=True)
+class OwnSprintSpeed:
+    """The sprint modifier in the movement-speed attribute (S20)."""
+    active: bool
+
+
+@dataclass(frozen=True)
 class ArmSwing:
     """The C0A sent by the local swing call, including clicks on air."""
 
@@ -93,7 +105,7 @@ class SelectedStackReplacement:
 Payload = Union[
     SelectWeapon, SwordUse, SprintAction, SneakAction, ArmSwing, AttackIntent, PlayerMovementPacket,
     HurtUpdate, HealthUpdate, SelectedStackReplacement, VelocityUpdate, OpponentView, RemotePose, RemoteFlags,
-    RemoteHead, RemoteHurt, RemoteSwing,
+    RemoteHead, RemoteHurt, RemoteSwing, OwnSprintFlag, OwnSprintSpeed,
 ]
 
 
@@ -195,6 +207,7 @@ class DuelScheduler:
         self._sent_views = self._views.copy()
         self._remotes = [RemotePlayer(duel.server[1 - player]) for player in (0, 1)] if mapped_client else None
         self._trackers = [PlayerTracker(state) for state in duel.server] if mapped_client else None
+        self._sprint_speed_dirty = [False, False]
         self._sent_health = [state.damage.health for state in duel.server]
         self._sent_weapons = [state.weapon for state in duel.clients]
         self._reporters = [WalkingReports(state.movement.position, (float32(state.yaw), float32(state.pitch)))
@@ -332,6 +345,7 @@ class DuelScheduler:
 
     def _process_server(self, now: int) -> TickResult:
         ordered = []
+        metadata_dirty, speed_dirty = [False, False], self._sprint_speed_dirty
         while self._server_inbox:
             sequence, packet = self._server_inbox.popleft()
             self._events.append(PacketEvent(sequence, now, Stage.PROCESSED, packet))
@@ -375,12 +389,26 @@ class DuelScheduler:
                 elif isinstance(payload, SneakAction):
                     self.duel._server[player] = replace(state, sneaking=payload.active)
 
+            after = self.duel.server[player]
+            sprint_changed = after.sprinting != state.sprinting
+            speed_dirty[player] |= sprint_changed or (isinstance(payload, SprintAction) and payload.active and not state.damage.dead)
+            metadata_dirty[player] |= sprint_changed or after.sneaking != state.sneaking
+
         result = self.duel._finish_tick(ordered)
         for player in self._client_order:
             if self._trackers is not None:
                 state = self.duel.server[player]
-                for update in self._trackers[player].tick(state):
+                tracker = self._trackers[player]
+                scans = (tracker.age % 2 == 0 or state.airborne_dirty or metadata_dirty[player]
+                         or tracker.flags_at(state) != tracker.flags)
+                for update in tracker.tick(state, metadata_dirty=metadata_dirty[player]):
+                    if isinstance(update, RemoteHead):
+                        self._send_own_sprint(player, state.sprinting, metadata_dirty[player], speed_dirty[player], now)
+                        metadata_dirty[player] = speed_dirty[player] = False
                     self._send(Packet(1 - player, False, update), now)
+                if scans:
+                    self._send_own_sprint(player, state.sprinting, metadata_dirty[player], speed_dirty[player], now)
+                    speed_dirty[player] = False
                 if state.airborne_dirty:
                     self.duel._server[player] = replace(state, airborne_dirty=False)
             else:
@@ -389,6 +417,12 @@ class DuelScheduler:
                     self._send(Packet(player, False, view), now)
                     self._sent_views[player] = view
         return result
+
+    def _send_own_sprint(self, player, sprinting, metadata_dirty, speed_dirty, now):
+        if metadata_dirty:
+            self._send(Packet(player, False, OwnSprintFlag(sprinting)), now)
+        if speed_dirty:
+            self._send(Packet(player, False, OwnSprintSpeed(sprinting)), now)
 
     def _server_view(self, player: int) -> OpponentView:
         state = self.duel.server[1 - player]
@@ -409,6 +443,16 @@ class DuelScheduler:
                 self.duel._apply_client_velocity(payload)
                 if feedback is not None:
                     feedback.receive_velocity(decode_velocity_packet(payload.wire), now)
+            elif isinstance(payload, (OwnSprintFlag, OwnSprintSpeed)):
+                state = self.duel.clients[player]
+                motion = state.movement
+                if isinstance(payload, OwnSprintFlag):
+                    speed = motion.sprinting if motion.sprint_speed is None else motion.sprint_speed
+                    air = motion.sprinting if motion.air_sprinting is None else motion.air_sprinting
+                    motion = replace(motion, sprint_flag=payload.active, sprint_speed=speed, air_sprinting=air)
+                else:
+                    motion = replace(motion, sprint_speed=payload.active)
+                self.duel._clients[player] = replace(state, movement=motion)
             elif isinstance(payload, HurtUpdate):
                 self.duel._apply_client_hurt(player, payload.ticks)
             elif isinstance(payload, HealthUpdate):

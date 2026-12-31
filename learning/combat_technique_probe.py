@@ -18,8 +18,11 @@ from learning.nextgen_rollout import play_cohort
 from learning.reentry_cycle import CYCLE_PRESETS, ReentryCycle
 from physics.combat_rules import REPORTED_HYPOTHESIS, VANILLA
 from physics.fixed_rule import has_pick
+from physics.timing import LinkTiming, MS_NS
+from physics.scheduler import OwnSprintFlag, OwnSprintSpeed, Stage
 
 SEED = 2_012_280_000
+INDEPENDENT_SEED = 2_016_870_000
 CYCLE_CANDIDATES = {
     "guarded-cycle": replace(CYCLE_PRESETS["ReentryCycleEarly"], block="both", block_at=3.15),
     "long-backstep-cycle": replace(CYCLE_PRESETS["ReentryCycleEarly"], turn_delay=8, block_at=3.5),
@@ -34,6 +37,17 @@ class ProbeGame(audit.AuditGame):
         self.intervention = intervention
         self.velocity_pending = False
         self.previous_remote = self.last_probe_velocity = None
+        if intervention == "ignore-own-sprint-sync":
+            apply = self.scheduler._apply_inbound
+
+            def ignore_sprint_packets(player, now):
+                inbox = self.scheduler._client_inboxes[player]
+                retained = [pair for pair in inbox if not isinstance(pair[1].payload, (OwnSprintFlag, OwnSprintSpeed))]
+                inbox.clear()
+                inbox.extend(retained)
+                apply(player, now)
+
+            self.scheduler._apply_inbound = ignore_sprint_packets
         if intervention == "keep-local-motion":
             duel = self.scheduler.duel
             predict = duel._predict_client_attack
@@ -122,6 +136,17 @@ class ProbeGame(audit.AuditGame):
             ("up", action.pitch < -20), ("turn45", abs(action.yaw - obs.own.yaw) >= 45),
         )})
 
+    def measure_frame(self, frame):
+        super().measure_frame(frame)
+        hits = frame.server.attacks
+        self.stats.update(
+            critical_overrides=sum(h.intent.attacker == self.player and h.damage.accepted and
+                                   h.damage.critical_eligible and not h.damage.base_knockback for h in hits),
+            own_sprint_clears=sum(e.packet.player == self.player and e.stage is Stage.APPLIED and
+                                  isinstance(e.packet.payload, OwnSprintFlag) and not e.packet.payload.active
+                                  for e in frame.packets),
+        )
+
     def advance(self, profile=None):
         # The relevant receipt may be inside the current server frame and precede
         # the next decision. Use the client-visible applied-velocity feature time.
@@ -137,20 +162,28 @@ class ProbeGame(audit.AuditGame):
 
 
 def fight(task):
-    label, rival, cap, intervention, first, count = task
+    label, rival, cap, intervention, first, count, independent = task
     actor = audit.actor_for(label, cap)
     other = audit.actor_for(rival, 30) if rival in audit.PATHS else None
     games = []
     for k in range(first, first + count):
-        seed = SEED + k
+        seed = (INDEPENDENT_SEED if independent else SEED) + k
         rng = Random(seed)
         armor = rng.choice(ARMOR_CROSS)
         band = ("close", "approach", "long")[k % 3]
         links = (((0, 0), (0, 0)), ((40, 40), (100, 100)), ((100, 100), (40, 40)))[(k // 3) % 3]
+        if independent:
+            links = (((0, 0), (0, 0)), ((5, 15), (82, 18)), ((82, 18), (5, 15)),
+                     ((30, 10), (20, 20)), ((18, 82), (15, 5)), ((15, 5), (18, 82)))[k % 6]
+            band = ("close", "approach", "long")[(k // 6) % 3]
         for side in (0, 1):
-            job = MixedJob(seed, side, rival, "technique", band, armor, links, 45, tick_limit=320)
+            rtt_ranges = tuple((sum(pair), sum(pair)) for pair in links) if independent else links
+            job = MixedJob(seed, side, rival, "technique", band, armor, rtt_ranges, 45, tick_limit=320)
             game = ProbeGame(job, actor, audit.sustained_v2.FROZEN, other=other,
                              intervention=intervention, combat_rules=RULES.get(intervention, VANILLA))
+            if independent:
+                role_links = tuple(LinkTiming(out*MS_NS, inc*MS_NS) for out, inc in links)
+                game.scheduler._links = role_links if side == 0 else role_links[::-1]
             if intervention in CYCLE_CANDIDATES:
                 stream = Random(seed)
                 for _ in range(3):
@@ -171,6 +204,8 @@ def main():
     group = p.add_mutually_exclusive_group()
     group.add_argument("--reentry-counters", action="store_true")
     group.add_argument("--reentry-candidates", action="store_true")
+    group.add_argument("--independent", action="store_true")
+    group.add_argument("--timing-control", action="store_true")
     args = p.parse_args()
     if min(args.pairs, args.workers) < 1:
         p.error("pairs and workers must be positive")
@@ -191,7 +226,16 @@ def main():
                             ("base", "intercept", "deny-entry", "guard-entry")))
     if args.reentry_candidates:
         tasks = set(product(("A223", "B223"), ("ReentryCycleEarly",), (6, 30), CYCLE_CANDIDATES))
-    work = [(*task, i, min(4, args.pairs-i)) for task in sorted(tasks) for i in range(0, args.pairs, 4)]
+    if args.independent:
+        labels, caps = ("A223", "B223"), (6, 30)
+        tasks = set(product(labels, ("ReentryCycleEarly", "HumanReentryLive", "Max", "P4"), caps,
+                            ("base", "one-press")))
+        tasks.update(product(labels, ("ReentryCycleEarly", "HumanReentryLive"), caps, ("intercept",)))
+        tasks.update(product(labels, ("ReentryCycleEarly", "HumanReentryLive", "P4"), caps, ("quiet-far",)))
+    if args.timing_control:
+        tasks = set(product(("A223", "B223"), ("ReentryCycleEarly", "Max"), (12, 30),
+                            ("base", "one-press", "ignore-own-sprint-sync")))
+    work = [(*task, i, min(4, args.pairs-i), args.independent or args.timing_control) for task in sorted(tasks) for i in range(0, args.pairs, 4)]
     with args.output.open("x", buffering=1) as stream, ProcessPoolExecutor(
             args.workers, mp_context=get_context("spawn"), initializer=audit.initialize, initargs=(models, "")) as pool:
         for rows in pool.map(fight, work):

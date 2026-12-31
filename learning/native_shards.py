@@ -16,6 +16,7 @@ from learning.nextgen_pilot import references
 from learning.sustained_resume import read_resume
 from physics.native_event_wave import LEGACY_WIDTH
 
+TIME_TENSORS = frozenset(("features","critic_inputs","choices","log_probs","rewards","terminal"))
 TENSORS = tuple(f.name for f in fields(Fragment) if f.name not in ("ticks","completed","truncations"))
 
 
@@ -30,7 +31,7 @@ def storage(actor, width, length, workers):
             for name,(shape,dtype) in zip(TENSORS,forms,strict=True)}
 
 
-def worker(link, source, library, width, shard, shards, learner_state, buffers, native_history, threads, direct, lineage, seed, mixed, peer_state, batch_multinomial):
+def worker(link, source, library, width, shard, shards, learner_state, buffers, native_history, threads, direct, lineage, seed, mixed, peer_state, batch_multinomial, initial_archives):
     try:
         torch.set_num_threads(threads)
         run = read_resume(source)
@@ -38,7 +39,7 @@ def worker(link, source, library, width, shard, shards, learner_state, buffers, 
         _, actor = load_actor(source/f'v2-{own["seed"]}-{own["ticks"]:09d}.pt', None)
         _, peer = load_actor(source/f'v2-{other["seed"]}-{other["ticks"]:09d}.pt', actor.spec)
         frozen = {k:load_snapshot(v) for k,v in references().items()}
-        archive = ActiveArchive(run.archive, actor.spec, 40819)
+        archive = ActiveArchive({**run.archive, **initial_archives}, actor.spec, 40819)
         archive.rotate()
         profile = defaultdict(float)
         schedule = PoolLeague(actor,frozen,archive,width=width,seed=seed,peer=peer,shard=shard,shards=shards,mixed=mixed)
@@ -50,6 +51,8 @@ def worker(link, source, library, width, shard, shards, learner_state, buffers, 
                 if message is None:
                     break
                 length, rotate, archives = message
+                local = {name: value[:, :length] if name in TIME_TENSORS else value
+                         for name, value in buffers.items()}
                 archive.files.update(archives)
                 if rotate:
                     archive.rotate()
@@ -60,11 +63,11 @@ def worker(link, source, library, width, shard, shards, learner_state, buffers, 
                     peer.load_state_dict(peer_state)
                 profile["snapshot_s"] = perf_counter()-begin
                 cpu = process_time()
-                fragment = collector.collect(length, output=buffers if direct else None)
+                fragment = collector.collect(length, output=local if direct else None)
                 profile["worker_cpu_s"] = process_time()-cpu
                 begin = perf_counter()
                 if not direct:
-                    for name, target in buffers.items():
+                    for name, target in local.items():
                         target.copy_(getattr(fragment,name))
                 profile["publish_s"] = perf_counter()-begin
                 link.send(("data",(fragment.ticks,fragment.completed,dict(profile),peak_mib(),
@@ -85,7 +88,7 @@ class ShardedCollector:
     """
 
     def __init__(self, source, library, actor, width, length, workers, *, native_history=True, worker_threads=1, direct=True,
-                 lineage=0, seed=409141, mixed=False, peer=None, batch_multinomial=True):
+                 lineage=0, seed=409141, mixed=False, peer=None, batch_multinomial=True, initial_archives=None):
         if workers < 2 or width < workers or width % workers:
             raise ValueError("parallel width must divide evenly across at least two workers")
         self.actor, self.length = actor, length
@@ -101,7 +104,7 @@ class ShardedCollector:
                 local = {name:rows[i] for name,rows in self.buffers.items()}
                 process = context.Process(target=worker,args=(child,source,library,width//workers,i,
                                           workers,self.state,local,native_history,worker_threads,direct,
-                                          lineage,seed,mixed,self.peer_state,batch_multinomial))
+                                          lineage,seed,mixed,self.peer_state,batch_multinomial,initial_archives or {}))
                 process.start()
                 child.close()
                 self.processes.append((process,parent))
@@ -119,7 +122,10 @@ class ShardedCollector:
             raise RuntimeError(f"native shard failed while waiting for {expected}\n{value}")
         return value
 
-    def collect(self, *, rotate=False, peer=None, archives=None):
+    def collect(self, *, rotate=False, peer=None, archives=None, length=None):
+        length = self.length if length is None else length
+        if not 1 <= length <= self.length:
+            raise ValueError("requested fragment exceeds allocated rollout storage")
         started = perf_counter()
         for name,v in self.actor.state_dict().items():
             self.state[name].copy_(v)
@@ -129,10 +135,11 @@ class ShardedCollector:
             for name,value in peer.state_dict().items():
                 self.peer_state[name].copy_(value)
         for _,link in self.processes:
-            link.send((self.length,rotate,archives or {}))
+            link.send((length,rotate,archives or {}))
         result = [self.receive(link,"data") for _,link in self.processes]
         received = perf_counter()
-        data = {name:rows.transpose(0,1).contiguous().flatten(0,1) for name,rows in self.buffers.items()}
+        data = {name:(rows[:, :, :length] if name in TIME_TENSORS else rows).transpose(0,1).contiguous().flatten(0,1)
+                for name,rows in self.buffers.items()}
         ticks = sum(r[0] for r in result)
         completed = [r for shard in result for r in shard[1]]
         self.profile = dict(snapshot_and_barrier_s=received-started, merge_s=perf_counter()-received,

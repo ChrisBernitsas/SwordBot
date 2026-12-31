@@ -22,7 +22,7 @@ Spatial = c.c_double * 16
 Time = c.c_int64
 Int = c.c_int32
 _SIZE = 2
-_WAVE_ABI = 8
+_WAVE_ABI = 9
 LEGACY_WIDTH = 99
 _WEAPONS = tuple(Weapon)
 _MATERIALS = (None, *ArmorMaterial)
@@ -46,6 +46,8 @@ class PacketKind(IntEnum):
     HEALTH = 13
     REMOTE_SWING = 14
     REPLACE_STACK = 15
+    OWN_SPRINT_FLAG = 16
+    OWN_SPRINT_SPEED = 17
 
 
 class WaveStage(IntEnum):
@@ -79,18 +81,23 @@ class Tile(c.Structure):
 
 class Motion(c.Structure):
     _fields_ = [("position", Vec), ("velocity", Vec), ("grounded", Int), ("jump_ticks", Int),
-                ("sprint_ticks", Int), ("collided", Int), ("air_sprinting", Int), ("sneaking", Int)]
+                ("sprint_ticks", Int), ("collided", Int), ("air_sprinting", Int), ("sneaking", Int),
+                ("sprint_flag", Int), ("sprint_speed", Int)]
 
     @classmethod
     def from_movement(cls, movement):
         air = -1 if movement.air_sprinting is None else int(movement.air_sprinting)
         return cls(Vec(*movement.position), Vec(*movement.velocity), movement.on_ground,
-                   movement.jump_ticks, movement.sprint_ticks, movement.horizontal_collision, air, movement.sneaking)
+                   movement.jump_ticks, movement.sprint_ticks, movement.horizontal_collision, air, movement.sneaking,
+                   -1 if movement.sprint_flag is None else movement.sprint_flag,
+                   -1 if movement.sprint_speed is None else movement.sprint_speed)
 
     def movement(self):
         return ClientMovement(tuple(self.position), tuple(self.velocity), bool(self.grounded), self.jump_ticks,
                               self.sprint_ticks, bool(self.collided),
-                              None if self.air_sprinting < 0 else bool(self.air_sprinting), bool(self.sneaking))
+                              None if self.air_sprinting < 0 else bool(self.air_sprinting), bool(self.sneaking),
+                              None if self.sprint_flag < 0 else bool(self.sprint_flag),
+                              None if self.sprint_speed < 0 else bool(self.sprint_speed))
 
 
 class Server(c.Structure):
