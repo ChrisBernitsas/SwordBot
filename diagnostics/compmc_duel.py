@@ -14,8 +14,8 @@ from diagnostics.deploy_lab import (
 from diagnostics.sustained_policy import export
 
 MODELS = {
-    "A162": "out/sustained-v2-native-overnight-20261230-b/v2-164113-162261606.pt",
-    "B162": "out/sustained-v2-native-overnight-20261230-b/v2-168307-162254994.pt",
+    "V2A": "../SwordBot-rollout-mp/out/sustained-v2-20261229-152403/v2-164113-039002826.pt",
+    "V2B": "../SwordBot-rollout-mp/out/sustained-v2-20261229-152403/v2-168307-039999733.pt",
     "A223": "out/resident-league-review-models/A223.pt",
     "B223": "out/resident-league-review-models/B223.pt",
 }

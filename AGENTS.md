@@ -252,3 +252,8 @@ added ten-tick profile is experimental and vanilla remains the reference. The
 separate CompMC private-duel artifact is scoped to the user-confirmed KDK0
 gameplay permission. CompMC recording requires separate permission. Standard
 localhost builds and the sealed promotion holdout stay separate.
+
+The [four-checkpoint CompMC review](COMPMC-FOUR-CHECKPOINT-REVIEW.md) bundles the
+original V2A/V2B and A223/B223 actors, verifies Java inference at all supported CPS
+caps, and compares the two localhost capture cohorts by condition. CompMC
+activation remains scoped to confirmed private Top Fight duels against KDK0.

@@ -29,7 +29,8 @@ import org.apache.logging.log4j.Logger;
 final class CompMcDuel {
     static final String RESOURCE = "/assets/swordbot/compmc-private-duel";
     private static final Logger LOG = LogManager.getLogger("SwordBot");
-    private static final String[] MODELS = {"A162", "B162", "A223", "B223"};
+    private static final String[] MODELS = {"V2A", "V2B", "A223", "B223"};
+    private static final String[] MODEL_LABELS = {"V2A (39M)", "V2B (40M)", "A223", "B223"};
     private static final int[] CAPS = {4, 6, 8, 10, 12, 15, 20, 30};
     private final Minecraft mc;
     private final Consumer<String> say;
@@ -41,7 +42,7 @@ final class CompMcDuel {
     private double observedX, observedY, observedZ;
     private long armedGeneration;
     private int model = MODELS.length - 1, cap = CAPS.length - 1;
-    private boolean sampled = true;
+    private boolean sampled;
     private String name = CompMcScope.TARGET;
     private EntityPlayer target;
     private EntityPlayerSP own;
@@ -139,7 +140,7 @@ final class CompMcDuel {
     }
 
     private String settings() {
-        return MODELS[model] + (sampled ? " sampled" : " greedy") + " | " + CAPS[cap] + " CPS | " + name;
+        return MODEL_LABELS[model] + (sampled ? " sampled" : " greedy") + " | " + CAPS[cap] + " CPS | " + name;
     }
 
     void arm() {

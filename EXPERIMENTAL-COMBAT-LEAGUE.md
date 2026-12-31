@@ -64,7 +64,7 @@ Allow roughly 40–45k combined learner decisions/s including dual-profile evalu
 
 ## CompMC private duel
 
-The current authorization covers gameplay against `KDK0` (zero) in a manually arranged private duel on `compmc.net`. This build uses the frozen A162/B162 and A223/B223 checkpoints. The standard localhost build has no private-duel activation resource. The dedicated installer updates only OneClient and backs up its previous SwordBot artifact. Lunar is untouched. The current permission does not include recording, so this build refuses to start a recording on CompMC. The existing localhost recorder and managed rounds retain their normal workflow.
+The current authorization covers gameplay against `KDK0` (zero) in a manually arranged private duel on `compmc.net`. This build uses the frozen original V2A (39M), original V2B (40M), A223 and B223 checkpoints. The standard localhost build has no private-duel activation resource. The dedicated installer updates only OneClient and backs up its previous SwordBot artifact. Lunar is untouched. The current permission does not include recording, so this build refuses to start a recording on CompMC. The existing localhost recorder and managed rounds retain their normal workflow.
 
 1. Close the OneClient game, then run:
 
@@ -74,19 +74,19 @@ The current authorization covers gameplay against `KDK0` (zero) in a manually ar
    ```
 
 2. Open OneClient's **1.8.9 Fabric** profile. Connect manually using `compmc.net` and arrange the private duel with KDK0. Wait for the private duel acceptance and the Top Fight or Top Bridge game-start banner naming KDK0. Enter Survival or Adventure gameplay with KDK0 loaded and within 100 blocks. Top Fight spectators and unrelated loaded players do not affect opponent selection. Close chat and menus.
-3. Press **F8** to arm with **B223 sampled at 30 CPS**. Press **F8** again to stop. Disarm manually before leaving or rematching if a duel ends without a detectable client transition.
+3. Press **F8** to arm with **B223 greedy at 30 CPS**. Press **F8** again to stop. Disarm manually before leaving or rematching if a duel ends without a detectable client transition.
 
 | Default key | Action |
 |---|---|
 | F8 | Arm or disarm |
 | F6 | While disarmed, cycle CPS through 4, 6, 8, 10, 12, 15, 20 and 30 |
-| F9 | While disarmed, cycle A162, B162, A223 and B223 |
+| F9 | While disarmed, cycle V2A (39M), V2B (40M), A223 and B223 |
 | F10 | While disarmed, toggle sampled or greedy |
 
 The keybinds are configurable in Minecraft Controls. The client reads `swordbot-private-duel.properties` in the game directory on arming. The `opponent=KDK0` entry defaults to the authorized account and only that account can arm. The allowed scope must be updated if another player is authorized.
 
 The client requires the server's private duel acceptance for KDK0 followed by the game-start banner naming KDK0. The handshake comes from normal client chat packets, is bound to the arena world, and expires if the match does not start after acceptance. If the server changes those announcements, arming fails until the markers are verified. A result banner, lobby or queue command, session change, or unexplained large local teleport invalidates the match. A reported life loss disarms the policy while keeping the current match eligible for manual rearming. The session pins the connected world, socket, local player and opponent. It disarms on death, disconnect, world or player replacement, an absent or ambiguous KDK0 entity, large position jumps, loss of gameplay focus or a change out of a combat game mode. The local game mode comes from the player controller. A missing opponent tab-list entry is allowed. An advertised spectator or Creative mode is rejected. F8 reports why it cannot arm, and the reason is also written to the client log. Combat uses normal client inputs and does not initiate matchmaking. The 100-block limit is for arming only. The dispatch gate allows swings on a miss and attacks only with the assigned player as the normal cached entity pick, with ordinary Minecraft reach. Sword use is limited to situations where the cached pick cannot use a block or another entity. The rolling limit accounts for the presses actually queued. A one-second rearm guard preserves the rolling window across sessions.
 
-The old client logged a combined participant-check failure during a confirmed private duel. An unrelated loaded entity was sufficient to cause that failure. The old message did not record whether a game-mode or target-visibility check also failed. The updated Forge build and JAR integrity checks ran locally. The four frozen checkpoints matched Python across 9,402 Java fixture decisions at the eight CPS limits, including greedy and sampled decisions. The fixture checks inference and cadence, while the client session guard still needs a live check. No connection to CompMC was made during verification. Continue using the existing `diagnostics.fixed_duel` command with the desired checkpoint pair for managed localhost rounds.
+The old client logged a combined participant-check failure during a confirmed private duel. An unrelated loaded entity was sufficient to cause that failure. The old message did not record whether a game-mode or target-visibility check also failed. The updated Forge build and JAR integrity checks ran locally. The four frozen checkpoints matched Python across 10,134 Java fixture decisions at the eight CPS limits, including greedy and sampled decisions. The fixture checks inference and cadence, while the client session guard still needs a live check. No connection to CompMC was made during verification. Continue using the existing `diagnostics.fixed_duel` command with the desired checkpoint pair for managed localhost rounds.
 
 The 100-block update replayed two private starts and one result from the saved client chat log. A deterministic fixture also checks the distance boundary, rejects an unconfirmed public match banner, and verifies that a result, an exit command or a world change revokes the arming permission. This validates the marker parser. Packet delivery and the updated F8 workflow still need a live check.
