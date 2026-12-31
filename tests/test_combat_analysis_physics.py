@@ -1,6 +1,10 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 from diagnostics.combat_analysis import attacks, classify, combos, match_sends
+from physics.validate_duel import read_trace
 
 
 class CombatAnalysisTests(unittest.TestCase):
@@ -28,6 +32,20 @@ class CombatAnalysisTests(unittest.TestCase):
         match_sends(handlers, sends)
         self.assertNotIn("client_seq", handlers[0])
         self.assertEqual(handlers[1]["client_seq"], 2)
+
+    def test_torn_last_client_record_requires_opt_in(self):
+        rows = [dict(type="start",schema=2,seq=0,elapsed_ns=0),
+                dict(type="tick",seq=1,elapsed_ns=1)]
+        prefix = "".join(json.dumps(row)+"\n" for row in rows)
+        with TemporaryDirectory() as folder:
+            path = Path(folder)/"capture.jsonl"
+            path.write_text(prefix+'{"type":"tick_')
+            with self.assertRaises(ValueError):
+                read_trace(path,2,"manual")
+            self.assertEqual(read_trace(path,2,None,allow_incomplete=True),rows)
+            path.write_text(prefix+'{"type":"tick_\n'+json.dumps(dict(type="end",seq=3,elapsed_ns=3)))
+            with self.assertRaises(ValueError):
+                read_trace(path,2,None,allow_incomplete=True)
 
     def test_combo_cutoff_and_counter(self):
         events = [dict(actor=side, tick=tick) for side, tick in

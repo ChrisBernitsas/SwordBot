@@ -52,6 +52,8 @@ Step by step, wants to understand why before building, short plain answers, uses
 | Stage 1 terrain | [Static platforms, bridges and void combat](TERRAIN-STAGE1.md) have Python and native parity coverage. Local edge trials are prepared. Administrative truncation and partial feed-forward PPO credit are opt-in for future collectors. |
 | Native combat and V2 batches | The opt-in [resident combat wave](NATIVE-RESIDENT-COMBAT.md) adds damage, knockback, client feedback and the full V2 decision tensor with rolling click masks. It matches Python in seeded duels and archived recorded-boundary probes. See the [optional native PPO collector](NATIVE-PPO-COLLECTION.md) for trajectory and optimizer parity, the managed-round PvP explanation and the deferred width benchmark. Python remains the default. |
 
+The [completed resident league review](RESIDENT-LEAGUE-REVIEW.md) verifies both 60M-decision budgets, selects A223/B223 on fresh evaluations, and analyzes the 72-round live follow-up and client-side rejected-attack slowdown. The first player-driven terrain trial remains pending.
+
 The [resident league follow-up](REENTRY-RESIDENT-NEXT.md) records the 2,728-bout re-entry search, native performance, cutoff and voxel parity, and the next flat-ground launch plan. The player-driven terrain gate remains pending.
 
 The [specialist, terrain and throughput results](NATIVE-TERRAIN-SPECIALISTS.md) validate optional resident static terrain and parallel rollout shards. The new re-entry presets remain offline benchmark opponents outside the current league defaults.

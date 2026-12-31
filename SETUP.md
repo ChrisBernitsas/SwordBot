@@ -374,3 +374,10 @@ and 65% inbound in the example. `/round reset` repeats the setup with a fresh dr
 last argument of zero disables the administrative limit. Leave both recorders active across
 rounds and stop them at the end of the session. See the
 [overnight report](SUSTAINED-V2-OVERNIGHT.md) for why A162, B162 and B120 were selected.
+
+### Resident A223 and B223 rounds
+
+Use the [A223/B223 server-only and round commands](RESIDENT-LEAGUE-REVIEW.md#launch-a223-and-b223-for-managed-localhost-rounds).
+The same controls select mode, kit, directional latency, rolling CPS and round
+duration. The [first terrain trial](RESIDENT-LEAGUE-REVIEW.md#first-live-terrain-trial)
+uses a separate disposable world with passive recording.

@@ -20,12 +20,17 @@ CLIENT_EVENTS = {"tick", "tick_start", "input", "move_send", "attack", "swing_se
 TURN_LIMITS = (27, 45, 65, 90, 180)
 
 
-def rounds(path):
+def rounds(path, *, allow_incomplete=False):
     """Validate ordered raw rows and retain at most one round at a time."""
     start, part, previous, row = None, [], -1, None
     with path.open() as stream:
         for seq, line in enumerate(stream):
-            row = json.loads(line)
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                if allow_incomplete and row is not None and not line.endswith("\n"):
+                    break
+                raise
             if row["seq"] != seq or row["elapsed_ns"] < previous or row["type"] == "capture_error":
                 raise ValueError(f"sequence or clock discontinuity at {path}:{seq + 1}")
             previous = row["elapsed_ns"]
@@ -43,7 +48,7 @@ def rounds(path):
                 start = None
             elif start:
                 part.append(row)
-    if start or row is None or row["type"] != "end":
+    if row is None or not allow_incomplete and (start or row["type"] != "end"):
         raise ValueError(f"incomplete trace {path}")
 
 
@@ -117,11 +122,24 @@ def describe(samples, events, hits, start, finish, reclosed):
                 max_pitch=max((abs(p) for _, p in turns), default=0.))
 
 
-def analyze(folder, *, analysis_path=None, capture_paths=None):
+def analyze(folder, *, analysis_path=None, capture_paths=None, allow_incomplete=False):
     with (analysis_path or folder / "analysis.jsonl").open() as stream:
         compact = list(map(json.loads, stream))
     paths = capture_paths or [[folder / f"{name}.jsonl"] for name in ("server", "lunar", "oneclient")]
-    traces = [chain.from_iterable(rounds(path) for path in role) for role in paths]
+    if allow_incomplete:
+        compact = [r for r in compact if all(r["clients"].values())]
+        keys = {(r["session"],r["round"]) for r in compact}
+
+        def selected(role, client):
+            for path in role:
+                for start, data, end in rounds(path,allow_incomplete=client):
+                    marker = start.get("round",start)
+                    if (marker["session_id"],marker["round_id"]) in keys:
+                        yield start,data,end
+
+        traces = [selected(role,i>0) for i,role in enumerate(paths)]
+    else:
+        traces = [chain.from_iterable(rounds(path) for path in role) for role in paths]
     for report, server, human, bot in zip(compact, *traces, strict=True):
         start, rows, end = server
         round_id = start["round_id"]
@@ -210,6 +228,7 @@ def main():
     parser.add_argument("--server", type=Path)
     parser.add_argument("--lunar", type=Path, action="append")
     parser.add_argument("--oneclient", type=Path, action="append")
+    parser.add_argument("--allow-incomplete-clients", action="store_true")
     args = parser.parse_args()
     paths = None
     if args.server or args.lunar or args.oneclient:
@@ -222,7 +241,8 @@ def main():
     writer = csv.writer(sys.stdout)
     if args.scorecard:
         writer.writerow(("round", "opponent", "result", *fields))
-    for row in analyze(args.capture, analysis_path=args.analysis, capture_paths=paths):
+    for row in analyze(args.capture, analysis_path=args.analysis, capture_paths=paths,
+                       allow_incomplete=args.allow_incomplete_clients):
         if args.scorecard:
             for item in row["phases"]:
                 writer.writerow((row["round"], row["opponent"], row["result"], *(item[k] for k in fields)))

@@ -27,13 +27,18 @@ ITEMS = {
 }
 
 
-def iter_trace(path, schema, reason):
+def iter_trace(path, schema, reason, *, allow_incomplete=False):
     """Stream a capture while checking its sequence, clock and termination."""
     last_elapsed = None
     row = None
     with Path(path).open(encoding="utf-8") as stream:
         for seq, line in enumerate(stream):
-            row = json.loads(line)
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                if allow_incomplete and row is not None and not line.endswith("\n"):
+                    break
+                raise
             if seq == 0 and (row["type"] != "start" or row.get("schema") != schema):
                 raise ValueError(f"{path}: expected a schema {schema} start")
             if row["seq"] != seq or row["type"] == "capture_error":
@@ -43,12 +48,12 @@ def iter_trace(path, schema, reason):
                 raise ValueError(f"{path}: elapsed clock regressed at row {seq + 1}")
             last_elapsed = elapsed
             yield row
-    if row is None or row["type"] != "end" or row.get("reason") != reason:
+    if row is None or (not allow_incomplete and (row["type"] != "end" or row.get("reason") != reason)):
         raise ValueError(f"{path}: expected a clean schema {schema} trace ending with {reason}")
 
 
-def read_trace(path, schema, reason):
-    return list(iter_trace(path, schema, reason))
+def read_trace(path, schema, reason, *, allow_incomplete=False):
+    return list(iter_trace(path, schema, reason, allow_incomplete=allow_incomplete))
 
 
 def index_client(rows):

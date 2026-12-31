@@ -183,16 +183,19 @@ def match_sends(handlers, sends):
             handler["send_to_handle_ms"] = handler["ms"] - packet["ms"]
 
 
-def capture_index(paths):
+def capture_index(paths, *, allow_incomplete=False):
     index = {}
     for path in paths:
         # A disconnect or manual stop is valid if both boundaries are present.
-        with path.open("rb") as stream:
-            stream.seek(max(path.stat().st_size - 4096, 0))
-            reason = json.loads(stream.readlines()[-1])["reason"]
-        if reason not in ("round_session_stop", "manual", "player_or_connection_changed"):
-            raise ValueError(f"{path}: unexpected recorder stop {reason}")
-        capture = read_trace(path, 2, reason)
+        if allow_incomplete:
+            capture = read_trace(path, 2, None, allow_incomplete=True)
+        else:
+            with path.open("rb") as stream:
+                stream.seek(max(path.stat().st_size - 4096, 0))
+                reason = json.loads(stream.readlines()[-1])["reason"]
+            if reason not in ("round_session_stop", "manual", "player_or_connection_changed"):
+                raise ValueError(f"{path}: unexpected recorder stop {reason}")
+            capture = read_trace(path, 2, reason)
         for key, boundaries in windows(capture, nested=True).items():
             if key in index:
                 raise ValueError(f"duplicate client segment for {key}")
@@ -200,11 +203,11 @@ def capture_index(paths):
     return index
 
 
-def analyze(folder, *, client_paths=None, server_path=None, mechanics=None):
+def analyze(folder, *, client_paths=None, server_path=None, mechanics=None, allow_incomplete=False):
     server = read_trace(server_path or folder / "server.jsonl", 1, "shutdown")
     if client_paths is None:
         client_paths = {"human": [folder / "lunar.jsonl"], "bot": [folder / "oneclient.jsonl"]}
-    clients = {side: capture_index(paths) for side, paths in client_paths.items()}
+    clients = {side: capture_index(paths, allow_incomplete=allow_incomplete) for side, paths in client_paths.items()}
     for key, boundaries in windows(server).items():
         end = boundaries.get("round_end")
         if end is None or "round_start" not in boundaries:
@@ -329,11 +332,14 @@ def main():
     parser.add_argument("--mechanics", type=Path, help="write the separate observed-state mechanics comparison")
     parser.add_argument("--lunar", type=Path, action="append")
     parser.add_argument("--oneclient", type=Path, action="append")
+    parser.add_argument("--allow-incomplete-clients", action="store_true",
+                        help="validate client prefixes and leave rounds without both client markers unpaired")
     args = parser.parse_args()
     paths = None if args.lunar is None and args.oneclient is None else {
         "human": args.lunar or [], "bot": args.oneclient or []}
     mechanics = Metrics() if args.mechanics else None
-    for round_result in analyze(args.capture, client_paths=paths, server_path=args.server, mechanics=mechanics):
+    for round_result in analyze(args.capture, client_paths=paths, server_path=args.server, mechanics=mechanics,
+                                allow_incomplete=args.allow_incomplete_clients):
         print(json.dumps(round_result))
     if mechanics is not None:
         args.mechanics.write_text("\n".join(mechanics.report()) + "\n")
