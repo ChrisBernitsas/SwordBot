@@ -16,7 +16,7 @@ TOLERANCE = .0005  # Older tick-end positions have five decimal places.
 FAST = .22         # Typical settled vanilla sprint is about .28 blocks/tick.
 
 
-def predict(start, end, controls, attacks, using, probes):
+def movement_fits(start, end, controls, attacks, using, probes):
     initial = start["jump_state"]
     x, y, z = initial["position"]
     vx, vy, vz = initial["motion"]
@@ -28,9 +28,10 @@ def predict(start, end, controls, attacks, using, probes):
     for air, damping in product((False,True), (.6,1.) if attacks and start["own_sprint"] else (1.,)):
         state = ClientMovement((x,y,z),(vx*damping,vy,vz*damping),initial["ground"],
                                jump_ticks=0 if jump else 10,
-                               sprint_ticks=start["own_sprint_timer"],
-                               sprint_flag=start["own_sprint"],
-                               sprint_speed=start["own_move_speed"] > .11, air_sprinting=air)
+                               sprint_ticks=start["own_sprint_timer"] if damping == 1. else 0,
+                               sprint_flag=start["own_sprint"] and damping == 1.,
+                               sprint_speed=start["own_move_speed"] > .11 and damping == 1.,
+                               air_sprinting=air)
         if state.position[1] < world.height:
             continue
         options = dict(yaw=end["yaw"],using_item=using)
@@ -38,8 +39,13 @@ def predict(start, end, controls, attacks, using, probes):
         native = probes.travel(state,controls,world,**options) if probes is not None else modeled
         target = end["pos"]
         fits.append((hypot(modeled.position[0]-target[0],modeled.position[2]-target[2]),
-                     max(dist(modeled.position,native.position),dist(modeled.velocity,native.velocity))))
-    return min(fits,default=(None,None))
+                     max(dist(modeled.position,native.position),dist(modeled.velocity,native.velocity)),
+                     damping, air))
+    return fits
+
+
+def predict(start, end, controls, attacks, using, probes):
+    return min(movement_fits(start, end, controls, attacks, using, probes), default=(None, None))[:2]
 
 
 def bounds_distance(aim, target):
@@ -51,13 +57,48 @@ def bounds_distance(aim, target):
     return dist(eye,nearest)
 
 
+def managed_events(path):
+    # A disconnect can close a recorder cleanly before the round-stop marker arrives.
+    return iter_trace(path, 2, ("round_session_stop", "player_or_connection_changed"))
+
+
+OUTBOUND = {"use_send", "release_send", "action", "move_send", "attack", "swing_send"}
+
+
+def align_outbound(events):
+    """Associate late Netty writes only when their C03 position identifies the tick."""
+    tick, tail = None, []
+    for event in events:
+        if tick is not None and event["type"] in (
+            "tick_start", "tick", "policy_decision", "round_start", "round_end", "round_stop", "end",
+        ):
+            yield tick
+            yield from tail
+            tick, tail = None, []
+        if event["type"] == "tick":
+            tick = event
+        elif tick is None:
+            yield event
+        else:
+            tail.append(event)
+            reported = event.get("reported_pos")
+            if event["type"] == "move_send" and reported is not None and dist(reported, tick["me"]["pos"]) < .00001:
+                yield from (row for row in tail if row["type"] in OUTBOUND)
+                yield tick
+                yield from (row for row in tail if row["type"] not in OUTBOUND)
+                tick, tail = None, []
+    if tick is not None:
+        yield tick
+        yield from tail
+
+
 def scan_client(path, prefix, probes, *, inputs=False):
-    events = lambda: iter_trace(path,2,"round_session_stop")
+    events = lambda: managed_events(path)
     decisions = {e["tick"]:e for e in events() if e["type"]=="policy_decision"}
     counters, samples, pending = Counter(), [], []
     round_data, start, velocity = None, None, None
     requests, swings = deque(), deque()
-    for event in events():
+    for event in align_outbound(events()):
         kind = event["type"]
         if kind=="start":
             own = event["me"]
@@ -123,7 +164,8 @@ def scan_client(path, prefix, probes, *, inputs=False):
         if not inputs and not me["blocking"]:
             continue
         controls = MovementInput(*(keys[name] for name in ("w","s","a","d","jump","sprint","sneak")))
-        block_error, parity = predict(start,me,controls,attacks,me["blocking"],probes)
+        fits = movement_fits(start,me,controls,attacks,me["blocking"],probes)
+        block_error, parity = min(fits,default=(None,None))[:2]
         free_error, _ = predict(start,me,controls,attacks,False,None) if me["blocking"] else (None,None)
         if me["blocking"]:
             counters["blocking_model_mismatch"] += block_error is None or block_error>TOLERANCE
@@ -143,7 +185,11 @@ def scan_client(path, prefix, probes, *, inputs=False):
                             last_velocity=velocity,velocity_age_ms=event["ms"]-velocity["ms"] if velocity else None))
         if inputs:
             samples[-1].update(block=me["blocking"], sneak=me["sneaking"], start_sprint=start["own_sprint"],
-                               start_sprint_timer=start["own_sprint_timer"], move_input=event.get("move_input"))
+                               start_sprint_timer=start["own_sprint_timer"], move_input=event.get("move_input"),
+                               start_pos=initial["position"], end_pos=me["pos"], yaw=me["yaw"],
+                               target_pos=target["pos"] if target else None,
+                               damped_fit=min((f[0] for f in fits if f[2]==.6),default=None),
+                               undamped_fit=min((f[0] for f in fits if f[2]==1.),default=None))
             if me["sneaking"]:
                 no_sneak, _ = predict(start, me, MovementInput(controls.forward, controls.back, controls.left,
                     controls.right, controls.jump, controls.sprint), attacks, me["blocking"], None)
@@ -181,7 +227,7 @@ def lunar_evidence(paths, samples):
     by_round = defaultdict(list)
     for path in paths:
         active = None
-        for row in iter_trace(path,2,"round_session_stop"):
+        for row in managed_events(path):
             if row["type"]=="round_start":
                 active = row["round"]["round_id"]
             elif row["type"]=="round_end":

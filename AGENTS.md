@@ -218,8 +218,8 @@ reads saved progress without changing the running trainer. Keep all checkpoints 
 promotion holdout separate from working evaluation.
 
 Managed localhost rounds can install selected checkpoints and start the server using
-`--server-only` while the user launches the clients. Rounds default to the Bedwars wooden-sword
-kit with permanent leather and Aqua Affinity I, with combat chat enabled. See the
+`--server-only` while the user launches the clients. Rounds default to 20 CPS, diamond-wood
+with permanent leather and Aqua Affinity I, and open-ended fights with combat chat enabled. See the
 [chat, rolling CPS and latency controls](SETUP.md#combat-chat-and-cps) for matched comparisons.
 
 The [162M live and CPS review](SUSTAINED-V2-LIVE-162-RESULTS.md) covers the 116 started
@@ -282,3 +282,9 @@ and sneaking travel against both simulators, audits the installed PolySprint
 sprint-key override, and records the overnight CPS distribution. Disable
 PolySprint on the bot profile for reference comparisons. F7 toggles the
 localhost keystrokes HUD and Shift+F7 shows applied axes and input diagnostics.
+
+
+The [PolySprint-off integrity follow-up](COMBAT-INTEGRITY-POLYSPRINT-OFF.md) preserves
+26 additional fights, reconciles late Netty writes, and reconstructs the final sprint-jump
+and blocked travel. Managed loopback HUDs expose inputs and authoritative round stats.
+Keep PolySprint disabled on OneClient for repeatable reference tests.

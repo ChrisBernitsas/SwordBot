@@ -73,7 +73,11 @@ public class SwordBot {
     public void onKey(InputEvent.KeyInputEvent event) {
         if (hudKey.isPressed() && isLocal()) {
             boolean diagnostics = Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
-            say("Combat input HUD " + hud.toggle(diagnostics));
+            boolean control = Keyboard.isKeyDown(Keyboard.KEY_LCONTROL) || Keyboard.isKeyDown(Keyboard.KEY_RCONTROL);
+            boolean alt = Keyboard.isKeyDown(Keyboard.KEY_LMENU) || Keyboard.isKeyDown(Keyboard.KEY_RMENU);
+            if (control) hud.edit();
+            else if (alt) say("Combat statistics HUD " + (hud.toggleStats() ? "on" : "off"));
+            else say("Combat input HUD " + hud.toggle(diagnostics));
         }
         if (Keyboard.getEventKeyState() && !Keyboard.isRepeatEvent()) {
             hud.press(Keyboard.getEventKey());
@@ -192,6 +196,11 @@ public class SwordBot {
                 activeBrain().reset();
             }
             return;
+        }
+        // Only the pause menu is dismissed, and only while the verified local round is active.
+        // Other screens keep the ordinary input-release behavior.
+        if (managed && rounds.onLoopback() && mc.currentScreen instanceof GuiIngameMenu) {
+            mc.displayGuiScreen(null);
         }
         EntityPlayer target = nearest(me, managed ? rounds.targetId() : null);
         if (mc.currentScreen != null || target == null) {
@@ -341,7 +350,8 @@ public class SwordBot {
 
     @SubscribeEvent
     public void onOverlay(RenderGameOverlayEvent.Post event) {
-        if (event.type == RenderGameOverlayEvent.ElementType.ALL) hud.draw();
+        Recorder recorder = Recorder.instance();
+        if (event.type == RenderGameOverlayEvent.ElementType.ALL && recorder != null) hud.draw(recorder.rounds);
     }
 
     private void disarmPrivate(String reason) {

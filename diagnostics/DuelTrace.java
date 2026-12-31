@@ -86,7 +86,7 @@ public final class DuelTrace {
                 int target = HIT_ID.getInt(packet);
                 event.addProperty("target", target);
                 RoundTelemetry combat = DuelRounds.combat();
-                if (combat != null) combat.attack("begin".equals(phase), handler.b, target, ACTIVE.get().at());
+                if (combat != null) combat.attack("begin".equals(phase), handler.b, target);
             } else if (packet instanceof is) {
                 kind = "action";
                 String action = ((is) packet).b().name();
@@ -94,9 +94,9 @@ public final class DuelTrace {
                 RoundTelemetry combat = DuelRounds.combat();
                 if (combat != null && "end".equals(phase)) {
                     if ("START_SPRINTING".equals(action) && handler.b.aw()) {
-                        combat.sprintAction(handler.b.F(), true, ACTIVE.get().at());
+                        combat.sprintAction(handler.b.F(), true);
                     } else if ("STOP_SPRINTING".equals(action) && !handler.b.aw()) {
-                        combat.sprintAction(handler.b.F(), false, ACTIVE.get().at());
+                        combat.sprintAction(handler.b.F(), false);
                     }
                 }
             } else if (packet instanceof ir && ((ir) packet).c().name().equals("RELEASE_USE_ITEM")) {

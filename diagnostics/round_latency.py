@@ -121,7 +121,7 @@ async def serve(delays):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for role in PORTS:
-        parser.add_argument(f"--{role}", nargs=2, metavar=("OUT_MS", "IN_MS"), type=milliseconds, default=(0., 0.))
+        parser.add_argument(f"--{role}", nargs=2, metavar=("OUT_MS", "IN_MS"), type=milliseconds, default=(.020, .020))
     args = parser.parse_args()
     try:
         asyncio.run(serve(vars(args)))

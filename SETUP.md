@@ -214,9 +214,11 @@ The last argument is an optional server-tick limit in seconds (0 leaves fights o
 death or a manual stop). A limit records `administrative_limit` and `truncated` and keeps
 the score unchanged. Resets repeat the previous setup. Keep toggle sprint and the chosen
 loadout consistent within comparisons. Both clients use continuous recordings across rounds.
-Both players default to `bedwars`: unbreakable leather helmet and chestplate, Aqua Affinity I
-on the helmet, iron leggings and boots, and a wooden sword. Set each role independently
-between rounds.
+Both players default to `diamond-wood`: permanent leather helmet and chestplate, Aqua
+Affinity I on the helmet, diamond leggings and boots, and a wooden sword. The `bedwars`
+preset keeps iron leggings and boots. Set each role independently between rounds.
+In online mode the managed loopback server grants operator status when the configured and
+authenticated human account `iB4NANA_` connects.
 
     /round kit human iron-wood
     /round kit bot diamond-iron
@@ -233,7 +235,7 @@ both presets in the round markers. Use the assigned sword throughout the round.
 
 For adjustable latency, run the proxy once in a second Terminal in the same worktree while the
 managed server is listening. The optional starting arguments are outgoing and incoming
-milliseconds, respectively. Omitted arguments default to zero added delay.
+milliseconds, respectively. Omitted arguments default to 20 ms in each direction for both players.
 
     ../SwordBot/out/rl-venv/bin/python -B -m diagnostics.round_latency --human 20 20 --bot 0 0
 
@@ -275,10 +277,11 @@ An in-place overwrite reproduced the original `NoClassDefFoundError` for
 ### Combat chat and CPS
 
 Combat chat is on by default. At round end it reports only bot damage-saving blocks and
-bot sprint resets that led to another accepted sprint hit. A reset needs an accepted
-sprint hit that clears sprint, a confirmed sprint restart within four server ticks, and
-another accepted sprint hit within 20 ticks without an intervening stop-sprint report.
-The server cannot confirm which key caused a sprint restart. A raised sword or a
+bot sprint resets that led to another accepted sprint hit. The denominator is the first
+accepted follow-up after a sprint hit cleared sprint. To count a reset, the server must
+observe a restart and the follow-up must be a sprint hit. A later STOP cancels a pending
+restart until another START. Rejected attacks do not consume the follow-up. The server
+cannot confirm which key caused a sprint restart. A raised sword or a
 blocked contact that saves no health stays out of chat. “HP saved” compares observed
 health loss with the same accepted damage without a block, including the lethal HP clamp.
 This calculation applies to the managed unenchanted combat presets.
@@ -290,7 +293,7 @@ summaries distinguish physical human CPS from V2 requested CPS, and retain candi
 W-taps and receipt-to-airborne jump timings.
 
 Use `/round cps N` between rounds. The matched evaluation caps are 4, 6, 8, 10, 12, 15,
-20 and 30. Any integer from 1 to 30 is accepted. The default is 30.
+20 and 30. Any integer from 1 to 30 is accepted. Managed rounds default to 20.
 The cap counts queued attack presses, including misses and attacks rejected by the server,
 in the trailing second of client time. The bot still queues at most three presses per
 client tick. Scripted bots and V3/V4 retain their single-press actions. V2 receives the
@@ -381,3 +384,21 @@ Use the [A223/B223 server-only and round commands](RESIDENT-LEAGUE-REVIEW.md#lau
 The same controls select mode, kit, directional latency, rolling CPS and round
 duration. The [first terrain trial](RESIDENT-LEAGUE-REVIEW.md#first-live-terrain-trial)
 uses a separate disposable world with passive recording.
+
+
+### OneClient combat HUDs
+
+On the verified loopback connection, F7 toggles keystrokes, Shift+F7 toggles expanded
+inputs, Alt/Option+F7 toggles combat statistics, and Control+F7 opens the layout editor.
+Drag a panel to move it and drag its marked lower-right corner to resize it. Escape saves
+both panels' layout and visibility. Some Mac keyboards require Fn to send F7.
+
+Sprint Key is the sampled vanilla binding after input processing. Sprinting is the local
+entity flag. RMB shows presses and hold state. Blocking reads actual local sword use.
+Combat statistics show server results for the bot. They reset at round start and keep the
+end summary until the next round starts or the client disconnects. The editor and other
+ordinary screens release bot input while open. During an active managed round, OneClient
+dismisses its vanilla Escape pause menu. Use Lunar's `/round stop` to stop the round.
+
+See [the PolySprint-off follow-up](COMBAT-INTEGRITY-POLYSPRINT-OFF.md) for the overnight
+checkpoint launcher and exact retest procedure.

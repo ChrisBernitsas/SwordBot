@@ -1,5 +1,6 @@
 package com.example;
 
+import com.google.gson.JsonObject;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelDuplexHandler;
 import io.netty.channel.ChannelHandlerContext;
@@ -15,7 +16,7 @@ import net.minecraft.network.play.client.C0APacketAnimation;
 /** Local read-only comparison of policy intent, movement input and emitted packets. */
 final class CombatHud {
     private static final long PRESS_FLASH_NS = 100_000_000L;
-    private int mode; // off, keys, keys with diagnostics
+    private final LocalHudLayout layout;
     private final Minecraft mc;
     private Channel channel;
     private Traffic traffic;
@@ -24,12 +25,25 @@ final class CombatHud {
     private int leftCps, rightCps;
     private boolean sprinting, blocking, sampled, leftFlash, rightFlash;
 
-    boolean enabled() { return mode != 0; }
+    boolean enabled() { return layout.keys.mode != 0; }
+
+    boolean toggleStats() {
+        layout.stats.mode = layout.stats.mode == 0 ? 1 : 0;
+        layout.save();
+        return layout.stats.mode != 0;
+    }
+
+    void edit() {
+        dimensions();
+        mc.displayGuiScreen(layout.editor(this::drawKeys, () -> drawStats(null)));
+    }
 
     String toggle(boolean diagnostics) {
-        mode = diagnostics ? (mode == 2 ? 1 : 2) : (mode == 0 ? 1 : 0);
-        if (mode == 0) detach();
-        return mode == 0 ? "off" : mode == 1 ? "on" : "diagnostics";
+        int current = layout.keys.mode;
+        layout.keys.mode = diagnostics ? (current == 2 ? 1 : 2) : (current == 0 ? 1 : 0);
+        if (!enabled()) detach();
+        layout.save();
+        return !enabled() ? "off" : layout.keys.mode == 1 ? "on" : "diagnostics";
     }
 
     void press(int bindingCode) {
@@ -43,6 +57,7 @@ final class CombatHud {
 
     CombatHud(Minecraft mc) {
         this.mc = mc;
+        layout = new LocalHudLayout(mc);
     }
 
     void request(int[] action) {
@@ -86,7 +101,7 @@ final class CombatHud {
         rightCps = traffic.rightPress.count(now);
         leftFlash = traffic.leftPress.recent(now, PRESS_FLASH_NS);
         rightFlash = traffic.rightPress.recent(now, PRESS_FLASH_NS);
-        if (mode == 2) {
+        if (layout.keys.mode == 2) {
             stateRow = String.format(java.util.Locale.ROOT, "Applied F/strafe %.2f/%.2f  sneak %s",
                     me.movementInput.moveForward, me.movementInput.moveStrafe,
                     me.movementInput.sneak ? "yes" : "no");
@@ -96,9 +111,20 @@ final class CombatHud {
         sampled = true;
     }
 
-    void draw() {
-        if (!enabled() || !sampled || mc.currentScreen != null || mc.gameSettings.hideGUI) return;
-        int x = 5, y = 5, step = 29;
+    void draw(RoundClient rounds) {
+        if (rounds == null || !rounds.onLoopback() || mc.currentScreen != null || mc.gameSettings.hideGUI) return;
+        dimensions();
+        if (enabled() && sampled) layout.draw(layout.keys, this::drawKeys);
+        if (layout.stats.mode != 0) layout.draw(layout.stats, () -> drawStats(rounds.combatStats()));
+    }
+
+    private void dimensions() {
+        layout.keys.logicalWidth = layout.keys.mode == 2 ? 290 : 149;
+        layout.keys.logicalHeight = layout.keys.mode == 2 ? 178 : 124;
+    }
+
+    private void drawKeys() {
+        int x = 0, y = 0, step = 29;
         tile(x + step, y, 27, "W", held[0]);
         tile(x, y + 18, 27, "A", held[1]);
         tile(x + step, y + 18, 27, "S", held[2]);
@@ -110,7 +136,7 @@ final class CombatHud {
         tile(x, y + 108, 85, "RMB  " + rightCps + " CPS", held[8] || rightFlash);
         tile(x + 87, y + 72, 62, "Sprinting", sprinting);
         tile(x + 87, y + 108, 62, "Blocking", blocking);
-        if (mode == 2 && stateRow != null) {
+        if (layout.keys.mode == 2 && stateRow != null) {
             mc.fontRendererObj.drawStringWithShadow(requestedRow, x, y + 130, 0xFFFFFF);
             String applied = "Bindings: " + keys(held[0], held[1], held[2], held[3], held[4], held[5], held[6])
                     + "  LMB " + bit(held[7], "held") + "  RMB " + bit(held[8], "held");
@@ -118,6 +144,43 @@ final class CombatHud {
             mc.fontRendererObj.drawStringWithShadow(stateRow, x, y + 154, 0xB8F5D1);
             mc.fontRendererObj.drawStringWithShadow(wireRow, x, y + 166, 0xD3E7FF);
         }
+    }
+
+    private void drawStats(JsonObject data) {
+        Gui.drawRect(0, 0, layout.stats.logicalWidth, layout.stats.logicalHeight, 0xCC15191D);
+        stat(0, "Combat statistics (server)", 0xFFFFFF);
+        if (data == null) {
+            stat(1, "Waiting for a managed round", 0xC6CDD5);
+            return;
+        }
+        int incoming = number(data, "incoming_hits"), blocked = number(data, "blocked_hits");
+        int overrides = number(data, "incoming_overrides"), blockedOverrides = number(data, "blocked_overrides");
+        int resets = number(data, "sprint_resets_into_accepted_hits"), eligible = number(data, "eligible_sprint_followups");
+        stat(1, "Incoming " + incoming + "  Blocked " + blocked + " (" + percent(blocked, incoming) + ")", 0xFFFFFF);
+        String saved = String.format(java.util.Locale.ROOT, "Block saved %.2f HP", data.get("effective_hp_prevented").getAsDouble());
+        int unscored = number(data, "unscored_blocks");
+        stat(2, saved + (unscored == 0 ? "" : "  (" + unscored + " unknown)"), 0xB8F5D1);
+        stat(3, "Normal " + (incoming - overrides) + "  Overrides " + overrides, 0xFFFFFF);
+        stat(4, "Overrides blocked " + blockedOverrides + "  Open " + (overrides - blockedOverrides), 0xFFFFFF);
+        stat(5, "Outgoing " + number(data, "damage_accepted") + "  Crit " + number(data, "critical_signatures")
+                + "  Sprint " + number(data, "sprint_hits"), 0xFFFFFF);
+        stat(6, "Resets " + resets + "/" + eligible + " (" + percent(resets, eligible) + ")  Starts "
+                + number(data, "reported_sprint_restarts_after_clear"), 0xFFFFFF);
+        stat(7, "W-tap / S-tap / sneak unconfirmed", 0xC6CDD5);
+        stat(8, "Block / sprint key unconfirmed", 0xC6CDD5);
+        stat(9, "Other / ambiguous " + number(data, "reset_cause_ambiguous"), 0xC6CDD5);
+    }
+
+    private void stat(int row, String text, int color) {
+        mc.fontRendererObj.drawStringWithShadow(text, 5, 5 + 12 * row, color);
+    }
+
+    private static int number(JsonObject data, String key) {
+        return data.has(key) ? data.get(key).getAsInt() : 0;
+    }
+
+    private static String percent(int count, int total) {
+        return total == 0 ? "-" : Math.round(100.0 * count / total) + "%";
     }
 
     private void tile(int x, int y, int width, String label, boolean on) {

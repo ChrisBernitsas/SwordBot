@@ -21,7 +21,7 @@ final class RoundClient {
     private NetworkManager network;
     private Channel socket;
     private Markers markers;
-    private JsonObject last;
+    private JsonObject last, combatStats;
     private boolean managed;
     private boolean bot;
     private boolean fighting;
@@ -42,6 +42,7 @@ final class RoundClient {
     String opponent() { return opponent; }
     int roundId() { return roundId; }
     int botCps() { return botCps; }
+    JsonObject combatStats() { return combatStats; }
     int targetId() { return targetId; }
 
     void tick(Minecraft mc, Recorder recorder) {
@@ -52,7 +53,7 @@ final class RoundClient {
             socket = null;
             markers = null;
             managed = bot = fighting = false;
-            last = null;
+            last = combatStats = null;
             retryTicks = 0;
         }
         if (network == null) return;
@@ -90,6 +91,13 @@ final class RoundClient {
 
     private void consume(JsonObject event, Recorder recorder) {
         String kind = event.get("event").getAsString();
+        if ("round_stats".equals(kind)) {
+            if (fighting && bot && last != null && event.get("round_id").getAsInt() == roundId
+                    && event.get("session_id").equals(last.get("session_id"))) {
+                combatStats = event.getAsJsonObject("combat");
+            }
+            return;
+        }
         if ("round_stop".equals(kind)) {
             if (managed && recorder.recording()) {
                 recorder.roundInputMarker(kind, event);
@@ -109,6 +117,10 @@ final class RoundClient {
         roundId = event.get("round_id").getAsInt();
         targetId = event.has("human_entity") ? event.get("human_entity").getAsInt() : -1;
         fighting = "round_start".equals(kind);
+        if (fighting) combatStats = null;
+        else if (bot && "round_end".equals(kind) && event.has("combat")) {
+            combatStats = event.getAsJsonObject("combat").getAsJsonObject("bot");
+        }
         managed = true;
         last = event;
         if (!recorder.recording()) {
@@ -130,7 +142,7 @@ final class RoundClient {
                 if (CHANNEL.equals(packet.getChannelName())) {
                     PacketBuffer payload = packet.getBufferData();
                     int size = payload.readableBytes();
-                    if (size > 0 && size <= 2048) {
+                    if (size > 0 && size <= 8192) {
                         queue.add(payload.toString(payload.readerIndex(), size, StandardCharsets.UTF_8));
                     }
                 }

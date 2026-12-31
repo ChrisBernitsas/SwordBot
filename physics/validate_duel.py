@@ -48,7 +48,8 @@ def iter_trace(path, schema, reason, *, allow_incomplete=False):
                 raise ValueError(f"{path}: elapsed clock regressed at row {seq + 1}")
             last_elapsed = elapsed
             yield row
-    if row is None or (not allow_incomplete and (row["type"] != "end" or row.get("reason") != reason)):
+    end_reasons = reason if isinstance(reason, tuple) else (reason,)
+    if row is None or (not allow_incomplete and (row["type"] != "end" or row.get("reason") not in end_reasons)):
         raise ValueError(f"{path}: expected a clean schema {schema} trace ending with {reason}")
 
 

@@ -21,15 +21,16 @@ final class DuelRounds extends i {
     private static final double X = -443.5, Y = 4, Z = -618.5;
     private final RoundLatency latency = new RoundLatency();
     private JsonObject appliedLatency;
-    private RoundKit humanKit = RoundKit.BEDWARS, botKit = RoundKit.BEDWARS;
+    private RoundKit humanKit = RoundKit.parse("diamond-wood"), botKit = RoundKit.parse("diamond-wood");
     private boolean telemetryEnabled = true;
-    private int botCps = 30;
+    private int botCps = 20;
     private RoundTelemetry telemetry;
     private static boolean configured;
     private static DuelRounds active;
 
     private final MinecraftServer server;
     private final String humanName, botName;
+    private boolean humanOpGranted;
     private final String sessionId = UUID.randomUUID().toString();
     private enum Phase { OFF, COUNTDOWN, FIGHTING, BETWEEN }
     private Phase phase = Phase.OFF;
@@ -66,6 +67,7 @@ final class DuelRounds extends i {
         }
         if (active != null) {
             try {
+                active.grantLocalOperator();
                 active.advance();
             } catch (RuntimeException | LinkageError error) {
                 LOG.error("SwordBot round tick failed", error);
@@ -147,7 +149,7 @@ final class DuelRounds extends i {
                         throw new IllegalArgumentException("Choose a starting distance from 1.5 to 24 blocks.");
                     }
                     if (!selected.matches("fixed|easy|medium|hard|max|p4|(v[34]|v2[ab]|[ab]223|overnight-[ab])-(greedy|sampled)")) throw new IllegalArgumentException(USAGE);
-                    int seconds = args.length > 3 ? Integer.parseInt(args[3]) : limitSeconds;
+                    int seconds = args.length > 3 ? Integer.parseInt(args[3]) : 0;
                     if (seconds < 0 || seconds > 1800) throw new IllegalArgumentException("Choose 0 to 1800 seconds.");
                     prepare(requested, selected, seconds);
                     return;
@@ -215,6 +217,23 @@ final class DuelRounds extends i {
                 bot.get(0).getAsDouble() + bot.get(1).getAsDouble());
     }
 
+    private void grantLocalOperator() {
+        if (humanOpGranted || !server.af() || !"iB4NANA_".equalsIgnoreCase(humanName)) return;
+        lf human = human();
+        if (!loopback(human)) return;
+        server.P().a(server, "op " + human.e_());
+        humanOpGranted = true;
+    }
+
+    private void publishCombat(lf bot) {
+        JsonObject update = new JsonObject();
+        update.addProperty("event", "round_stats");
+        update.addProperty("session_id", sessionId);
+        update.addProperty("round_id", id);
+        update.add("combat", telemetry.botSummary());
+        send(bot, update, true);
+    }
+
     private void advance() {
         if (phase == Phase.OFF) return;
         lf human = human(), bot = bot();
@@ -249,6 +268,7 @@ final class DuelRounds extends i {
                 return;
             case FIGHTING:
                 if (human.bn() > 0 && bot.bn() > 0) {
+                    if ((tick - startTick) % 10 == 0) publishCombat(bot);
                     if (limitSeconds > 0 && tick - startTick >= limitSeconds * 20)
                         finish("administrative_limit", "truncated", human, bot);
                     return;

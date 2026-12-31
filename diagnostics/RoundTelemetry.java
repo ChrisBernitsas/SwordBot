@@ -8,7 +8,7 @@ final class RoundTelemetry {
     private final RoundKit[] kits;
     private final Side[] stats = {new Side(), new Side()};
     private Side attacking, defending;
-    private boolean withinAttack, blocking, sprinting, critical, override;
+    private boolean withinAttack, blocking, sprinting, critical, override, mitigationUnknown;
     private float amount, healthBefore;
     private int armor;
 
@@ -21,7 +21,7 @@ final class RoundTelemetry {
         return id == players[0] ? stats[0] : id == players[1] ? stats[1] : null;
     }
 
-    void attack(boolean begin, lf attacker, int target, int tick) {
+    void attack(boolean begin, lf attacker, int target) {
         if (begin) {
             attacking = side(attacker.F());
             defending = side(target);
@@ -31,26 +31,19 @@ final class RoundTelemetry {
         } else {
             if (withinAttack && sprinting && !attacker.aw()) {
                 attacking.sprintClears++;
-                if (attacking.linkedRestart >= 0 && tick - attacking.linkedRestart <= 20) {
-                    attacking.successfulResets++;
-                }
-                attacking.lastClear = tick;
-                attacking.linkedRestart = -1;
-                attacking.awaitingRestart = true;
+                attacking.followupPending = true;
+                attacking.restartSeen = false;
             }
             withinAttack = false;
         }
     }
 
-    void sprintAction(int player, boolean active, int tick) {
+    void sprintAction(int player, boolean active) {
         Side side = side(player);
         if (side == null) return;
-        if (!active) {
-            side.linkedRestart = -1;
-        } else if (side.awaitingRestart) {
-            side.sprintRestarts++;
-            if (tick - side.lastClear <= 4) side.linkedRestart = tick;
-            side.awaitingRestart = false;
+        if (side.followupPending) {
+            if (active && !side.restartSeen) side.sprintRestarts++;
+            side.restartSeen = active;
         }
     }
 
@@ -59,12 +52,13 @@ final class RoundTelemetry {
         blocking = target.bW();
         armor = target.br();
         healthBefore = target.bn();
+        mitigationUnknown = kits[defending == stats[0] ? 0 : 1].protection > 0
+                || target.bN() > 0 || target.a(pe.m);
         override = target.Z * 2 > target.aD;
         amount = override ? raw - prior : raw;
-        RoundKit sourceKit = kits[attacking == stats[0] ? 0 : 1];
-        zx held = source.bA();
-        float base = (held != null && zw.b(held.b()) == sourceKit.weaponId) ? raw - 1.25f * sourceKit.sharpness : raw;
-        critical = !source.C && source.O > 0 && (base == 1.5f || base == 7.5f || base == 9 || base == 10.5f || base == 12);
+        // Same eligibility as mapped EntityPlayer.attackTargetEntityWithCurrentItem.
+        critical = source.O > 0 && !source.C && !source.k_() && !source.V()
+                && !source.a(pe.q) && source.m == null && source.a(vy.e).e() > 0;
     }
 
     void damageEnd(lf target, lf source, boolean accepted) {
@@ -76,11 +70,26 @@ final class RoundTelemetry {
         sprinting = source.aw();
         attacking.hits++;
         if (override) attacking.overrides++;
+        defending.incomingHits++;
+        if (override) {
+            defending.incomingOverrides++;
+            if (blocking) defending.blockedOverrides++;
+        }
+        if (sprinting) attacking.sprintHits++;
+        if (attacking.followupPending) {
+            attacking.eligibleFollowups++;
+            if (sprinting && attacking.restartSeen) attacking.successfulResets++;
+            attacking.followupPending = false;
+            attacking.restartSeen = false;
+        }
         if (critical) attacking.criticals++;
         if (blocking) {
             defending.blockedHits++;
             // The random Protection roll is not in a round summary.
-            if (kits[defending == stats[0] ? 0 : 1].protection > 0) return;
+            if (mitigationUnknown) {
+                defending.unscoredBlocks++;
+                return;
+            }
             defending.prevented += (amount - (1f + amount) / 2) * (25 - armor) / 25;
             // Compare the observed HP loss with the same accepted damage without sword block.
             float unblocked = Math.min(healthBefore, amount * (25 - armor) / 25);
@@ -106,6 +115,8 @@ final class RoundTelemetry {
         return result;
     }
 
+    JsonObject botSummary() { return stats[1].json(); }
+
     String botChat() {
         Side bot = stats[1];
         if (bot.successfulResets == 0 && bot.mitigatingBlocks == 0) return null;
@@ -121,9 +132,10 @@ final class RoundTelemetry {
 
     private static final class Side {
         int packets, hits, rejected, overrides, criticals, blockedHits, sprintClears, sprintRestarts, velocities;
-        int successfulResets, mitigatingBlocks, lastClear, linkedRestart = -1;
+        int successfulResets, mitigatingBlocks, sprintHits, eligibleFollowups;
+        int incomingHits, incomingOverrides, blockedOverrides, unscoredBlocks;
         double prevented, healthSaved, horizontal, vertical;
-        boolean awaitingRestart;
+        boolean followupPending, restartSeen;
 
         JsonObject json() {
             JsonObject data = new JsonObject();
@@ -133,6 +145,14 @@ final class RoundTelemetry {
             data.addProperty("damage_overrides", overrides);
             data.addProperty("critical_signatures", criticals);
             data.addProperty("blocked_hits", blockedHits);
+            data.addProperty("incoming_hits", incomingHits);
+            data.addProperty("incoming_overrides", incomingOverrides);
+            data.addProperty("blocked_overrides", blockedOverrides);
+            data.addProperty("unscored_blocks", unscoredBlocks);
+            data.addProperty("sprint_hits", sprintHits);
+            data.addProperty("eligible_sprint_followups", eligibleFollowups);
+            // C0B reports entity state. It carries no input or cause.
+            data.addProperty("reset_cause_ambiguous", successfulResets);
             data.addProperty("model_hp_prevented", prevented);
             data.addProperty("mitigating_blocks", mitigatingBlocks);
             data.addProperty("effective_hp_prevented", healthSaved);
