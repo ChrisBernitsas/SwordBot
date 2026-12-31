@@ -257,6 +257,10 @@ public class Recorder {
 
     void start() {
         if (mc.thePlayer == null || mc.theWorld == null || mc.getNetHandler() == null) return;
+        if (mc.getCurrentServerData() != null && CompMcScope.server(mc.getCurrentServerData().serverIP)) {
+            say("Recording is disabled on CompMC.net pending separate permission.");
+            return;
+        }
         try {
             channel = findChannel(mc.getNetHandler().getNetworkManager());
             File dir = new File(mc.mcDataDir, "combat-recordings");

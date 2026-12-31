@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import ExitStack
-from dataclasses import replace
+from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
@@ -22,13 +22,15 @@ from learning.nextgen_rollout import play_cohort
 from learning.sustained_overnight import AuditGame
 from learning.sustained_resume import digest, read_resume
 from learning.sustained_v2 import Lineage, atomic_save
+from physics.combat_rules import EXPERIMENTAL_HYPIXEL, VANILLA
 from physics.native_event_wave import validate_library
 
 PANEL = ("B-73907","peer","Max","Fixed","Counterstep","ReentryCycle","HumanReentryLive")
 EVAL_SEED = 1987142400
+PROFILES = {"vanilla": VANILLA, "hypixel-experimental": EXPERIMENTAL_HYPIXEL}
 
 
-def evaluate(learners, references_, out, iteration, pairs, stopping, eval_seed, anchors):
+def evaluate(learners, references_, out, summary, iteration, pairs, stopping, eval_seed, anchors, profile):
     jobs = tuple(evaluation_jobs((*PANEL, *anchors),eval_seed,pairs))
     for i, learner in enumerate(learners):
         for cap in (6,12,30):
@@ -36,7 +38,7 @@ def evaluate(learners, references_, out, iteration, pairs, stopping, eval_seed, 
                 for rival in (*PANEL, *anchors):
                     if stopping():
                         return
-                    games = [AuditGame(j,learner.actor,references_,sampled=sampled,
+                    games = [AuditGame(j,learner.actor,references_,sampled=sampled, combat_rules=PROFILES[profile],
                                        other=learners[1-i].actor if rival=="peer" else anchors.get(rival))
                              for j in jobs if j.rival==rival]
                     for g in games:
@@ -45,9 +47,10 @@ def evaluate(learners, references_, out, iteration, pairs, stopping, eval_seed, 
                     rows = [b.row for b in play_cohort(games)]
                     wins = sum(r["win"] for r in rows)
                     timeouts = sum(r["timeouts"] for r in rows)
-                    print(json.dumps(dict(lineage="AB"[i], iteration=iteration, cap=cap,
-                                          sampled=sampled, rival=rival, wins=wins, timeouts=timeouts,
-                                          losses=len(rows)-wins-timeouts, rows=rows)),file=out)
+                    cell = dict(profile=profile, lineage="AB"[i], iteration=iteration, cap=cap,
+                                sampled=sampled, rival=rival, wins=wins, timeouts=timeouts, losses=len(rows)-wins-timeouts)
+                    print(json.dumps(dict(cell, rows=rows)), file=out)
+                    print(json.dumps(cell), file=summary)
 
 
 def resident_source(run, original):
@@ -58,20 +61,27 @@ def resident_source(run, original):
     with (run / "progress.jsonl").open() as log:
         rows = [json.loads(line) for line in log]
     final = rows[-1]
-    if final["kind"] != "finished" or not final["matched"]:
-        raise ValueError("resident source has no clean completed budget")
+    if final["kind"] != "finished":
+        raise ValueError("resident source has no clean final checkpoint marker")
     iteration = final["iteration"]
     path = run / "archive" / f"round-{iteration:05}.pt"
     state = torch.load(path, map_location="cpu", weights_only=True)
     if state["iteration"] != iteration or len(state["lineages"]) != 2:
         raise ValueError("resident checkpoint does not match the completed round")
     for label, learner in zip("AB", state["lineages"], strict=True):
-        update = next(r for r in reversed(rows) if r["kind"] == "update" and r["lineage"] == label)
-        if update["iteration"] != iteration or learner["ticks"] != update["ticks"]:
+        update = next((r for r in reversed(rows) if r["kind"] == "update" and r["lineage"] == label), None)
+        if update is not None:
+            expected = update["ticks"]
+            if update["iteration"] != iteration:
+                raise ValueError(f"resident lineage {label} round disagrees with progress")
+        else:
+            expected = config["initial_ticks"][label]
+        if learner["ticks"] != expected:
             raise ValueError(f"resident lineage {label} counters disagree with progress")
-    archive = {}
-    for snapshot in sorted((run / "archive").glob("league-*.pt")):
-        archive[f"previous-{snapshot.stem}"] = snapshot.resolve()
+    archive = {k: Path(v) for k, v in state.get("published", {}).items()}
+    if not archive:
+        archive = {f"previous-{snapshot.stem}": snapshot.resolve()
+                   for snapshot in sorted((run / "archive").glob("league-*.pt"))}
     return state["lineages"], archive, path
 
 
@@ -82,6 +92,7 @@ def main():
     p.add_argument("output",type=Path)
     p.add_argument("--library",required=True,type=Path)
     p.add_argument("--resident-source", type=Path, help="finished resident run to initialize actor, critic and optimizers")
+    p.add_argument("--profile", choices=PROFILES, default="vanilla")
     p.add_argument("--decisions", type=int, help="exact additional decisions per lineage, including a short final fragment")
     p.add_argument("--width",type=int,default=1536)
     p.add_argument("--length",type=int,default=32)
@@ -117,14 +128,22 @@ def main():
     if a.decisions is not None and (a.decisions < a.width or a.decisions % a.width):
         p.error("decision budget must be a positive multiple of arena width")
     target = a.decisions if a.decisions is not None else a.width*a.length*a.iterations
+    profiles = ("vanilla",) if a.profile == "vanilla" else (a.profile, "vanilla")
+    cut_hash = digest(cut) if a.resident_source else None
+    source_iteration = int(cut.stem.split("-")[-1]) if a.resident_source else 0
+    # New arena banks are independent of the source because live slots are not serialized.
+    arena_seed = a.seed ^ int(cut_hash[:12], 16) if cut_hash and a.profile != "vanilla" else a.seed
     manifest = dict(vars(a),source=str(a.source.resolve()),output=str(a.output.resolve()),
                     library=str(a.library.resolve()),library_sha256=digest(a.library),
                     decisions_per_lineage=target,
                     resident_source=str(a.resident_source.resolve()) if a.resident_source else None,
-                    resident_cut_sha256=digest(cut) if a.resident_source else None,
+                    resident_cut_sha256=cut_hash,
                     initial_ticks={k:s["ticks"] for k,(s,_) in zip("AB",weights,strict=True)},
                     inherited_resident_archive={k:str(v) for k,v in prior_archive.items()},
                     reference={k:digest(a.source/v) for k,v in ANCHORS.items()},
+                    combat_profiles={name:asdict(PROFILES[name]) for name in profiles},
+                    source_iteration=source_iteration, arena_seed=arena_seed,
+                    evaluation_cells_per_profile=12*(len(PANEL)+(2 if a.resident_source else 0)),
                     independent_eval_seed=a.eval_seed,mix=[55,20,5,10,10],caps=[50,30,20])
     print(json.dumps(manifest,indent=2),flush=True)
     if not a.execute:
@@ -140,10 +159,11 @@ def main():
         learner.restore(state)
         learners.append(learner)
         if a.resident_source:
-            anchors[f"{label}223"] = actor
-            frozen_path = (a.output/"archive"/f"reference-{label}223.pt").resolve()
+            name = f"{label}223" if int(state["ticks"] / 1e6 + .5) == 223 else f"{label}-source"
+            anchors[name] = actor
+            frozen_path = (a.output/"archive"/f"reference-{name}.pt").resolve()
             atomic_save(actor.state_dict(),frozen_path)
-            prior_archive[f"{label}223"] = frozen_path
+            prior_archive[name] = frozen_path
     frozen = {k:load_snapshot(v) for k,v in references().items()}
     started = monotonic()
     stop = False
@@ -158,21 +178,27 @@ def main():
     def stopping():
         return stop or (a.output/"STOP").exists() or monotonic()-started >= a.seconds
 
-    def save(iteration):
+    def save(iteration, published):
         path = a.output/"archive"/f"round-{iteration:05}.pt"
-        if not path.exists():
-            atomic_save(dict(iteration=iteration,lineages=[s.state() for s in learners]),path)
+        atomic_save(dict(iteration=iteration, lineages=[s.state() for s in learners],
+                         published={k:str(v) for k,v in published.items()}), path)
         return path
+
+    def evaluation(iteration):
+        for profile in profiles:
+            evaluate(learners,frozen,evaluations,summaries,iteration,a.eval_pairs,stopping,a.eval_seed,anchors,profile)
 
     with ExitStack() as stack:
         log = stack.enter_context((a.output/"progress.jsonl").open("x",buffering=1))
         evaluations = stack.enter_context((a.output/"evaluation.jsonl").open("x",buffering=1))
+        summaries = stack.enter_context((a.output/"evaluation-summary.jsonl").open("x",buffering=1))
         pools = [stack.enter_context(ShardedCollector(a.source,a.library,learner.actor,a.width,a.length,a.workers,
-                  lineage=i,seed=a.seed+i,mixed=True,peer=learners[1-i].actor,initial_archives=prior_archive)) for i,learner in enumerate(learners)]
+                  lineage=i,seed=arena_seed+i,mixed=True,peer=learners[1-i].actor,initial_archives=prior_archive,
+                  combat_rules=PROFILES[a.profile])) for i,learner in enumerate(learners)]
         published = dict(prior_archive)
         iteration = decisions = 0
-        save(iteration)
-        evaluate(learners,frozen,evaluations,iteration,a.eval_pairs,stopping,a.eval_seed,anchors)
+        save(iteration, published)
+        evaluation(iteration)
         while decisions < target and not stopping():
             length = min(a.length, (target-decisions)//a.width)
             # Both rollouts sample from the same generation of the two policies.
@@ -195,18 +221,22 @@ def main():
             print(json.dumps(dict(kind="round",iteration=iteration,seconds=monotonic()-started,
                                   ticks_per_second=sum(b.ticks for b in batches)/span)),file=log)
             if iteration % a.checkpoint_every == 0:
-                save(iteration)
                 for i,s in enumerate(learners):
                     label = f'league-{"AB"[i]}-{iteration:05}'
-                    path = (a.output/"archive"/f"{label}.pt").resolve()
+                    if label in published:
+                        label = f"{a.output.name}/{label}"
+                    path = (a.output/"archive"/f"{label.rsplit('/', 1)[-1]}.pt").resolve()
                     atomic_save(s.actor.state_dict(),path)
                     published[label] = path
+                save(iteration, published)
             if iteration % a.eval_every == 0 and not stopping():
-                evaluate(learners,frozen,evaluations,iteration,a.eval_pairs,stopping,a.eval_seed,anchors)
-        save(iteration)
+                evaluation(iteration)
+        save(iteration, published)
         if iteration % a.eval_every and not stopping():
-            evaluate(learners,frozen,evaluations,iteration,a.eval_pairs,stopping,a.eval_seed,anchors)
+            evaluation(iteration)
         print(json.dumps(dict(kind="finished",iteration=iteration,decisions_per_lineage=decisions,matched=decisions==target,
+                              reason=("budget" if decisions == target else
+                                      "stop" if stop or (a.output/"STOP").exists() else "time"),
                               seconds=monotonic()-started)),file=log)
 
 

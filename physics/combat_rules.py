@@ -30,3 +30,6 @@ class CombatRules:
 
 VANILLA = CombatRules()
 REPORTED_HYPOTHESIS = CombatRules(horizontal_divisor=1., sprint_vertical=.07, immunity_ticks=9)
+
+# The overnight experiment changes the proposed immunity window to ten ticks.
+EXPERIMENTAL_HYPIXEL = CombatRules(horizontal_divisor=1., sprint_vertical=.07, immunity_ticks=10)

@@ -7,7 +7,7 @@ import shutil
 import unittest
 
 from physics.client_feedback import RemoteSwing
-from physics.combat_rules import REPORTED_HYPOTHESIS, VANILLA
+from physics.combat_rules import EXPERIMENTAL_HYPIXEL, REPORTED_HYPOTHESIS, VANILLA
 from physics.damage import HitKind, PlayerDamageState, Weapon
 from physics.duel import AttackIntent, Duel, DuelAction, DuelConfig, PlayerSetup, TargetingYaw, VelocityUpdate
 from physics.equipment import BEDWARS_ARMOR
@@ -154,7 +154,7 @@ class CombatParityTest(unittest.TestCase):
         counts = {k: 0 for k in range(3)}
         for seed, players, frames, deadlines, delays in scenarios():
             with self.subTest(seed=seed):
-                rules = REPORTED_HYPOTHESIS if seed % 2 else VANILLA
+                rules = (VANILLA, REPORTED_HYPOTHESIS, EXPERIMENTAL_HYPIXEL)[seed % 3]
                 if seed % 5 == 1:
                     rules = replace(REPORTED_HYPOTHESIS, horizontal=.31, vertical=.28, vertical_limit=.37,
                                     vertical_divisor=3.1, sprint_horizontal=.42)

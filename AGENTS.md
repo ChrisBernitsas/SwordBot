@@ -245,3 +245,10 @@ verify own-player S1C/S20 on the pinned localhost runtime, add delayed applicati
 to both simulators (native ABI 9), and record the fresh intervention panel, manual
 terrain and native-client controls, and A223/B223 continuation commands. Vanilla
 remains the reference; the reported knockback profile is experimental.
+
+The [experimental combat league runbook](EXPERIMENTAL-COMBAT-LEAGUE.md) prepares
+a timed two-lineage A223/B223 continuation with dual-physics evaluation. The
+added ten-tick profile is experimental and vanilla remains the reference. The
+separate CompMC private-duel artifact is scoped to the user-confirmed KDK0
+gameplay permission. CompMC recording requires separate permission. Standard
+localhost builds and the sealed promotion holdout stay separate.

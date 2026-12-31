@@ -19,7 +19,7 @@ import net.minecraft.network.play.server.S14PacketEntity;
 import net.minecraft.network.play.server.S18PacketEntityTeleport;
 import net.minecraft.network.play.server.S19PacketEntityHeadLook;
 
-/** Observe only the managed bot's client. Packet feedback follows the ordinary handler on its task queue. */
+/** Observe only the bot's client. Packet feedback follows the ordinary handler on its task queue. */
 final class V2LiveInput extends ChannelInboundHandlerAdapter {
     private static final String HANDLER = "swordbot_v2_feedback";
     private final Minecraft mc;
@@ -44,7 +44,7 @@ final class V2LiveInput extends ChannelInboundHandlerAdapter {
         ownId = mc.thePlayer.getEntityId();
         targetId = target.getEntityId();
         health = mc.thePlayer.getHealth();
-        if (!Recorder.isManagedRoundSocket(channel)) throw new IllegalArgumentException("V2 requires a verified loopback socket");
+        if (channel == null || !channel.isActive()) throw new IllegalArgumentException("V2 requires an active scoped socket");
         channel.pipeline().addBefore("packet_handler", HANDLER, this);
     }
 

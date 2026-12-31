@@ -31,6 +31,12 @@ public class SwordBot {
     private final PracticeHacker practice = new PracticeHacker(System.nanoTime());
     private final KeyBinding toggleKey = new KeyBinding("Toggle sword bot", Keyboard.KEY_B, "SwordBot");
     private final KeyBinding levelKey = new KeyBinding("Bot difficulty", Keyboard.KEY_N, "SwordBot");
+    private final CompMcDuel privateDuel = SwordBot.class.getResource(CompMcDuel.RESOURCE) == null
+            ? null : new CompMcDuel(mc, this::say);
+    private final KeyBinding duelToggle = new KeyBinding("Arm/disarm private duel", Keyboard.KEY_F8, "SwordBot");
+    private final KeyBinding duelCps = new KeyBinding("Cycle private duel CPS", Keyboard.KEY_F6, "SwordBot");
+    private final KeyBinding duelModel = new KeyBinding("Cycle private duel policy", Keyboard.KEY_F9, "SwordBot");
+    private final KeyBinding duelMode = new KeyBinding("Toggle private duel inference", Keyboard.KEY_F10, "SwordBot");
     private boolean enabled = false;
     private boolean oldPause = true;
     private boolean roundManaged;
@@ -49,12 +55,27 @@ public class SwordBot {
     public void init(FMLInitializationEvent event) {
         ClientRegistry.registerKeyBinding(toggleKey);
         ClientRegistry.registerKeyBinding(levelKey);
+        if (privateDuel != null) {
+            ClientRegistry.registerKeyBinding(duelToggle);
+            ClientRegistry.registerKeyBinding(duelCps);
+            ClientRegistry.registerKeyBinding(duelModel);
+            ClientRegistry.registerKeyBinding(duelMode);
+        }
         MinecraftForge.EVENT_BUS.register(this);
     }
 
     @SubscribeEvent
     public void onKey(InputEvent.KeyInputEvent event) {
         boolean toggle = toggleKey.isPressed(), level = levelKey.isPressed();
+        if (privateDuel != null) {
+            if (duelToggle.isPressed()) {
+                if (privateDuel.active()) disarmPrivate("manual");
+                else privateDuel.arm();
+            }
+            if (duelCps.isPressed()) privateDuel.configure(0);
+            if (duelModel.isPressed()) privateDuel.configure(1);
+            if (duelMode.isPressed()) privateDuel.configure(2);
+        }
         if (roundManaged || (Recorder.instance() != null && Recorder.instance().rounds.managesBot())) return;
         if (toggle) {
             if (enabled) {
@@ -87,6 +108,17 @@ public class SwordBot {
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.START) return;
+        if (privateDuel != null && privateDuel.active()) {
+            try {
+                String reason = privateDuel.endReason();
+                if (reason != null) disarmPrivate(reason);
+                else privateDuel.tick(this);
+            } catch (RuntimeException error) {
+                disarmPrivate("client error");
+                error.printStackTrace();
+            }
+            return;
+        }
         Recorder recorder = Recorder.instance();
         RoundClient rounds = recorder == null ? null : recorder.rounds;
         boolean managed = rounds != null && rounds.managesBot();
@@ -240,19 +272,30 @@ public class SwordBot {
             v2Input = new V2LiveInput(mc, rounds.verifiedSocket(), target);
             if (!v2Input.hasCounters()) say("Some V2 cooldown counters are unavailable in this client mapping.");
         }
+        playV2(own, target, recorder, v2, v2Input, sampled, null);
+    }
+
+    void playV2(EntityPlayerSP own, EntityPlayer target, Recorder recorder, V2Policy model,
+                V2LiveInput input, boolean sampling, CompMcDuel duel) {
         long now = System.nanoTime();
-        float[] features = v2Input.observe(v2, now, own, target);
+        float[] features = input.observe(model, now, own, target);
         double[] draws = null;
-        if (sampled) {
+        if (sampling) {
             draws = new double[V2Policy.HEADS];
             for (int i = 0; i < draws.length; i++) draws[i] = policyRandom.nextDouble();
         }
-        int[] a = v2.choose(v2.logits(features), draws);
+        int[] a = model.choose(model.logits(features), draws);
+        if (duel != null) {
+            if (!duel.canAttack()) a[6] = 0;
+            if (!duel.canUse()) a[8] = 0;
+        }
         float pitch = own.rotationPitch;
-        own.setAngles(v2.yaw[a[0]], -v2.pitch[a[1]]);
-        v2.remember(a, pitch, own.rotationPitch);
-        recorder.policyDecision(policyName, v2Reset, new double[0], features, draws, a, now);
-        v2Reset = false;
+        own.setAngles(model.yaw[a[0]], -model.pitch[a[1]]);
+        model.remember(a, pitch, own.rotationPitch);
+        if (recorder != null) {
+            recorder.policyDecision(policyName, v2Reset, new double[0], features, draws, a, now);
+            v2Reset = false;
+        }
         GameSettings keys = mc.gameSettings;
         hold(keys.keyBindForward, a[2] == 1);
         hold(keys.keyBindBack, a[2] == 2);
@@ -264,6 +307,12 @@ public class SwordBot {
         hold(keys.keyBindUseItem, a[8] == 1 || a[8] == 2);
         for (int i = 0; i < a[6]; i++) KeyBinding.onTick(keys.keyBindAttack.getKeyCode());
         if (a[8] >= 2) KeyBinding.onTick(keys.keyBindUseItem.getKeyCode());
+    }
+
+    private void disarmPrivate(String reason) {
+        releaseAll();
+        privateDuel.close();
+        say("Private duel disarmed: " + reason);
     }
 
     private void resetPolicy() {

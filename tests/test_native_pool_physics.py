@@ -40,13 +40,16 @@ class NativePoolTest(unittest.TestCase):
         from learning.sustained_v2 import new_actor
 
         torch.manual_seed(991)
+        from physics.combat_rules import EXPERIMENTAL_HYPIXEL, VANILLA
+
         # Bidirectional variable delays from the ordinary crossed scenario bank.
         job_fn = self.jobs(4)
 
         def game(i, episode):
             job = replace(job_fn(i, episode), rtt=((7, 96), (56, 143)))
             caps = ((6, 12, 30)[(i + episode) % 3], (4, 10, 20)[(i + 2*episode) % 3])
-            return Game(job, actor, {}, other=actor, training=True, measure=False), caps
+            rules = EXPERIMENTAL_HYPIXEL if (i + episode) % 2 else VANILLA
+            return Game(job, actor, {}, other=actor, training=True, measure=False, combat_rules=rules), caps
 
         actor = new_actor(CombatSpec(3, 30, history=10))
 

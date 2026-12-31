@@ -18,7 +18,8 @@ OUT = ROOT / "out"
 LAB_NAME = "recorder-lab.jar"
 BOT_NAME = "bot-and-recorder.jar"
 RECORDER_NAME = "recorder-only.jar"
-ARTIFACT_KINDS = {LAB_NAME: "lab", BOT_NAME: "bot", RECORDER_NAME: "recorder"}
+COMP_MC_NAME = "swordbot-compmc-private.jar"
+ARTIFACT_KINDS = {LAB_NAME: "lab", BOT_NAME: "bot", RECORDER_NAME: "recorder", COMP_MC_NAME: "private-duel"}
 ONE_APP = Path("/Applications/OneClient.app")
 LUNAR_APP = Path("/Applications/Lunar Client.app")
 ONE_CLUSTER = "1.8.9 Fabric"
@@ -53,6 +54,8 @@ def jar_kind(path):
                                       ("Recorder", b"combatrecorder", "recorder")):
                 resource = f"com/example/{cls}.class"
                 if resource in jar.namelist() and marker in jar.read(resource):
+                    if kind == "bot" and "assets/swordbot/compmc-private-duel" in jar.namelist():
+                        return "private-duel"
                     return kind
     except BadZipFile:
         pass
@@ -106,19 +109,25 @@ def oneclient_cli():
     return executable
 
 
-def detect_profiles(cli, home):
+def detect_oneclient(cli, home):
     cluster = Path(call(str(cli), "cluster", ONE_CLUSTER, "path", "cluster")).resolve(strict=True)
     instance = json.loads((cluster / ".instance.json").read_text())
     if instance.get("mc_version") != "1.8.9" or instance.get("mc_loader") not in ("Fabric", "Ornithe"):
         raise RuntimeError("OneClient's selected profile is not the 1.8.9 Fabric/Ornithe test profile")
     one_root = (home / "Library/Application Support/Polyfrost/OneClient/clusters").resolve(strict=True)
-    lunar_root = (home / ".lunarclient/profiles/1.8").resolve(strict=True)
-    mods = {"oneclient": (cluster / "mods").resolve(strict=True),
-            "lunar": (lunar_root / "mods/forge-1.8.9").resolve(strict=True)}
-    if (not cluster.is_relative_to(one_root) or mods["oneclient"].parent != cluster
-            or not mods["lunar"].is_relative_to(lunar_root) or not all(p.is_dir() for p in mods.values())):
-        raise RuntimeError("The detected mod directories are outside the expected 1.8.9 profiles")
+    mods = (cluster / "mods").resolve(strict=True)
+    if not cluster.is_relative_to(one_root) or mods.parent != cluster or not mods.is_dir():
+        raise RuntimeError("OneClient mods directory is outside the expected 1.8.9 profile")
     return mods
+
+
+def detect_profiles(cli, home):
+    oneclient = detect_oneclient(cli, home)
+    lunar_root = (home / ".lunarclient/profiles/1.8").resolve(strict=True)
+    lunar = (lunar_root / "mods/forge-1.8.9").resolve(strict=True)
+    if not lunar.is_relative_to(lunar_root) or not lunar.is_dir():
+        raise RuntimeError("Lunar mods directory is outside the expected 1.8.9 profile")
+    return {"oneclient": oneclient, "lunar": lunar}
 
 
 def latest_build():
@@ -126,7 +135,8 @@ def latest_build():
     stamp = OUT / "recorder-lab-build.json"
 
     def inputs():
-        sources = ("build.sh", "src/Recorder.java", "src/RecordingEvents.java", "diagnostics/LocalLab.java",
+        sources = ("build.sh", "src/Recorder.java", "src/RecordingEvents.java", "src/RoundClient.java", "src/CompMcScope.java",
+                   "diagnostics/LocalLab.java",
                    "template/build.gradle.kts", "template/gradle.properties", "template/settings.gradle.kts")
         return {name: digest(ROOT / name) for name in sources if (ROOT / name).is_file()}
 

@@ -14,6 +14,7 @@ from learning.native_pool_league import ActiveArchive, PoolLeague, load_actor
 from learning.native_ppo_benchmark import peak_mib
 from learning.nextgen_pilot import references
 from learning.sustained_resume import read_resume
+from physics.combat_rules import VANILLA
 from physics.native_event_wave import LEGACY_WIDTH
 
 TIME_TENSORS = frozenset(("features","critic_inputs","choices","log_probs","rewards","terminal"))
@@ -31,7 +32,7 @@ def storage(actor, width, length, workers):
             for name,(shape,dtype) in zip(TENSORS,forms,strict=True)}
 
 
-def worker(link, source, library, width, shard, shards, learner_state, buffers, native_history, threads, direct, lineage, seed, mixed, peer_state, batch_multinomial, initial_archives):
+def worker(link, source, library, width, shard, shards, learner_state, buffers, native_history, threads, direct, lineage, seed, mixed, peer_state, batch_multinomial, initial_archives, combat_rules):
     try:
         torch.set_num_threads(threads)
         run = read_resume(source)
@@ -42,7 +43,7 @@ def worker(link, source, library, width, shard, shards, learner_state, buffers, 
         archive = ActiveArchive({**run.archive, **initial_archives}, actor.spec, 40819)
         archive.rotate()
         profile = defaultdict(float)
-        schedule = PoolLeague(actor,frozen,archive,width=width,seed=seed,peer=peer,shard=shard,shards=shards,mixed=mixed)
+        schedule = PoolLeague(actor,frozen,archive,width=width,seed=seed,peer=peer,shard=shard,shards=shards,mixed=mixed,combat_rules=combat_rules)
         with FragmentCollector(library,actor,width,schedule,profile=profile,native_history=native_history,
                                batch_multinomial=batch_multinomial) as collector:
             link.send(("ready",profile["initialization_s"]))
@@ -88,7 +89,7 @@ class ShardedCollector:
     """
 
     def __init__(self, source, library, actor, width, length, workers, *, native_history=True, worker_threads=1, direct=True,
-                 lineage=0, seed=409141, mixed=False, peer=None, batch_multinomial=True, initial_archives=None):
+                 lineage=0, seed=409141, mixed=False, peer=None, batch_multinomial=True, initial_archives=None, combat_rules=VANILLA):
         if workers < 2 or width < workers or width % workers:
             raise ValueError("parallel width must divide evenly across at least two workers")
         self.actor, self.length = actor, length
@@ -104,7 +105,7 @@ class ShardedCollector:
                 local = {name:rows[i] for name,rows in self.buffers.items()}
                 process = context.Process(target=worker,args=(child,source,library,width//workers,i,
                                           workers,self.state,local,native_history,worker_threads,direct,
-                                          lineage,seed,mixed,self.peer_state,batch_multinomial,initial_archives or {}))
+                                          lineage,seed,mixed,self.peer_state,batch_multinomial,initial_archives or {},combat_rules))
                 process.start()
                 child.close()
                 self.processes.append((process,parent))

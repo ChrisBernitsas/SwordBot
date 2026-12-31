@@ -9,6 +9,7 @@ import torch
 from learning.native_pool import ArenaAssignment
 from learning.nextgen_rollout import Game
 from learning.sustained_v2 import hydrate, scenario_job, training_job
+from physics.combat_rules import VANILLA
 
 
 def cap_range(arm, fraction):
@@ -91,14 +92,14 @@ def weighted_cap(rng):
 
 
 class PoolLeague:
-    def __init__(self, actor, frozen, archive, *, width, seed, stage=3, peer=None, arm="fixed", world_for=None, shard=0, shards=1, mixed=False):
+    def __init__(self, actor, frozen, archive, *, width, seed, stage=3, peer=None, arm="fixed", world_for=None, shard=0, shards=1, mixed=False, combat_rules=VANILLA):
         self.actor, self.frozen, self.archive = actor, frozen, archive
         self.width, self.seed, self.stage, self.peer, self.arm = width, seed, stage, peer, arm
         if not 0 <= shard < shards:
             raise ValueError("invalid arena shard index")
         self.world_for, self.shard, self.shards = world_for, shard, shards
         self.fraction = 0.
-        self.mixed = mixed
+        self.mixed, self.combat_rules = mixed, combat_rules
 
     def __call__(self, slot, number):
         seat_slot = slot * self.shards + self.shard
@@ -131,7 +132,7 @@ class PoolLeague:
         if self.world_for is not None:
             terrain, spawns = self.world_for(job)
             settings = dict(terrain=terrain, terrain_spawns=spawns)
-        game = Game(job,self.actor,self.frozen,other=rival,training=True,measure=False,**settings)
+        game = Game(job,self.actor,self.frozen,other=rival,training=True,measure=False,combat_rules=self.combat_rules,**settings)
         if settings and game.rival is not None and game.historical is None:
             from learning.terrain_arena import guard_edges
 
