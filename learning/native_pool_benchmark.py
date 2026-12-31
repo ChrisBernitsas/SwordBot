@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+import os
 import json
 from pathlib import Path
 from time import perf_counter, process_time
@@ -11,7 +12,7 @@ import torch
 from learning.bedwars_rollout import load_snapshot
 from learning.league_sequence_ppo import update, update_fragment
 from learning.native_pool import FragmentCollector, infer
-from learning.native_pool_league import ActiveArchive, PoolLeague, load_actor
+from learning.native_pool_league import ActiveArchive, PoolLeague
 from learning.native_ppo_benchmark import peak_mib
 from learning.nextgen_pilot import references, state_bytes
 from learning.sustained_resume import read_resume
@@ -20,8 +21,12 @@ from learning.sustained_v2 import Lineage, collect_native
 
 def run(args):
     resume = read_resume(args.source)
-    initial, peer = resume.states[:2]
-    _, checkpoint = load_actor(args.source / f'v2-{initial["seed"]}-{initial["ticks"]:09d}.pt', None)
+    cut = torch.load(args.resident_bundle,weights_only=True,map_location="cpu") if args.resident_bundle else None
+    initial, peer = cut["lineages"] if cut else resume.states[:2]
+    archives = {k:Path(v) for k,v in cut["published"].items()} if cut else {}
+    from learning.native_pool_league import hydrate_weights
+
+    checkpoint = hydrate_weights(initial,None)
     spec = checkpoint.spec
     if args.backend == "inference":
         compare_inference(checkpoint, args.width, args.repeats)
@@ -29,15 +34,23 @@ def run(args):
     frozen = {label: load_snapshot(data) for label, data in references().items()}
     learner = Lineage(initial["seed"], spec, initial["critic"], 1, 1, 1)
     learner.restore(initial)
-    _, opponent = load_actor(args.source / f'v2-{peer["seed"]}-{peer["ticks"]:09d}.pt', spec)
+    opponent = hydrate_weights(peer,spec)
+    configure = None
+    if args.curriculum_stage is not None:
+        from learning.bedwars_terrain_curriculum import TerrainCurriculum
+        from learning.terrain_actor import attach_terrain
+
+        attach_terrain(learner,args.terrain_radius)
+        configure = TerrainCurriculum(args.curriculum_stage)
     if args.backend == "parity":
         check_shards(args,resume,learner,opponent,frozen)
         return
     profile = defaultdict(float)
-    opponents = ActiveArchive(resume.archive, spec, 40819)
+    opponents = ActiveArchive({**resume.archive, **archives}, spec, 40819)
     selected = opponents.rotate()
     schedule = PoolLeague(learner.actor, frozen, opponents, width=args.width, seed=409141, peer=opponent,
-                          world_for=bridge_world if args.world == "bridge" else None, mixed=args.league_mix)
+                          world_for=bridge_world if args.world == "bridge" else None, mixed=args.league_mix,
+                          configure=configure)
     pool = (FragmentCollector(args.library, learner.actor, args.width, schedule, profile=profile, fast_sample=not args.torch_sampling, native_history=not args.python_history,
                               batch_multinomial=not args.scalar_multinomial)
             if args.backend == "pool" else None)
@@ -49,7 +62,8 @@ def run(args):
         sharded = ShardedCollector(args.source,args.library,learner.actor,args.width,args.length,args.workers,
                                    native_history=not args.python_history, worker_threads=args.worker_threads,
                                    direct=not args.copy_output, batch_multinomial=not args.scalar_multinomial,
-                                   mixed=args.league_mix)
+                                   mixed=args.league_mix, peer=opponent if args.resident_bundle else None,
+                                   configure=configure, initial_archives=archives)
         profile["initialization_s"] = perf_counter()-started
     first_setup = profile.get("initialization_s", 0.)
     profile.clear()
@@ -61,7 +75,8 @@ def run(args):
                 selected = opponents.rotate()
             begin = perf_counter()
             if pool or sharded:
-                data = (pool.collect(args.length) if pool else sharded.collect(rotate=bool(step and step%2==0)))
+                data = (pool.collect(args.length) if pool else sharded.collect(
+                    rotate=bool(step and step%2==0), peer=opponent if args.resident_bundle else None))
                 if sharded:
                     profile.update(sharded.profile)
                 ticks, completed = data.ticks, data.completed
@@ -88,7 +103,7 @@ def run(args):
             ppo = perf_counter() - begin
             profile["learner_cpu_s"] = process_time() - cpu
             print(json.dumps(dict(backend=args.backend, repeat=step, width=args.width, threads=args.threads,
-                                  world=args.world, workers=args.workers if sharded else 1,
+                                  world=args.world, curriculum_stage=args.curriculum_stage, workers=args.workers if sharded else 1,
                                   ticks=ticks, completed=len(completed), collection_s=collection, ppo_s=ppo,
                                   ticks_per_s=ticks/(collection+ppo), profile=profile, rss_mib=peak_mib(),
                                   cache_loads=opponents.loads, active_archives=len(selected),
@@ -204,11 +219,24 @@ def main():
     p.add_argument("--scalar-multinomial", action="store_true")
     p.add_argument("--league-mix", action="store_true")
     p.add_argument("--world", choices=("flat","bridge"), default="flat")
+    p.add_argument("--artifact-root",type=Path,help="directory containing shared local frozen references")
+    p.add_argument("--resident-bundle",type=Path,help="use the actor, critic and optimizer state from a resident cut")
+    p.add_argument("--curriculum-stage",type=int,choices=range(4))
+    p.add_argument("--terrain-radius",type=int,default=1)
     args = p.parse_args()
     if min(args.width, args.length, args.fights, args.repeats, args.threads, args.worker_threads) < 1:
         p.error("expected positive benchmark bounds")
     if args.world != "flat" and args.backend != "pool":
         p.error("terrain benchmarking requires the single-process resident pool")
+    if args.curriculum_stage is not None and (args.backend not in ("pool","shards") or args.world != "flat"):
+        p.error("curriculum stage requires the resident pool or shards and its own layout selection")
+    if args.resident_bundle and args.backend == "parity":
+        p.error("the legacy parity mode uses the source bundle")
+    if args.artifact_root:
+        args.source,args.library = args.source.resolve(),args.library.resolve()
+        if args.resident_bundle:
+            args.resident_bundle = args.resident_bundle.resolve()
+        os.chdir(args.artifact_root)
     torch.set_num_threads(args.threads)
     run(args)
 

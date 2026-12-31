@@ -8,7 +8,7 @@ import torch
 
 from learning.native_pool import ArenaAssignment
 from learning.nextgen_rollout import Game
-from learning.sustained_v2 import hydrate, scenario_job, training_job
+from learning.sustained_v2 import scenario_job, training_job
 from physics.combat_rules import VANILLA
 
 
@@ -61,7 +61,14 @@ class ActiveArchive:
         else:
             # A cached actor carries no per-duel state. Legacy/recurrent snapshots
             # use the fixed reference path with their own isolated decision state.
-            self.cache[label] = hydrate(self.files[label].read_bytes(), self.spec).requires_grad_(False)
+            path = self.files[label]
+            with path.open("rb") as source:
+                saved = torch.load(source, map_location="cpu", weights_only=True)
+            if "terrain" in saved:
+                self.cache[label] = hydrate_weights(saved,self.spec).requires_grad_(False)
+            else:
+                with torch.random.fork_rng(devices=[]):
+                    self.cache[label] = hydrate_actor_state(saved, self.spec).requires_grad_(False)
             self.loads += 1
             if len(self.cache) > self.capacity:
                 self.cache.popitem(last=False)
@@ -135,9 +142,10 @@ class PoolLeague:
         if self.configure is not None:
             job, options = self.configure(job)
             settings.update(options)
+        guard_scripts = settings.pop("guard_scripts",True)
         game = Game(job,self.actor,self.frozen,other=rival,training=True,measure=False,combat_rules=self.combat_rules,**settings)
         terrain = settings.get("terrain")
-        if terrain is not None and game.rival is not None and game.historical is None:
+        if guard_scripts and terrain is not None and game.rival is not None and game.historical is None:
             from learning.terrain_arena import guard_edges
 
             game.rival = guard_edges(terrain,game.rival)
@@ -152,12 +160,23 @@ def load_actor(path, prototype):
 
 def hydrate_weights(state, prototype):
     from learning.combat_space import CombatSpec
-    from learning.nextgen_rollout import Actor
 
     spec = CombatSpec.from_manifest(state["schema"])
     if prototype is not None and spec != prototype:
         raise ValueError("checkpoint and learner combat schemas differ")
     with torch.random.fork_rng(devices=[]):
-        actor = Actor("D", None, spec=spec, allow_multi_tap=True)
-    actor.load_state_dict(state["actor"])
+        return hydrate_actor_state(state["actor"], spec, state.get("terrain"))
+
+
+def hydrate_actor_state(weights, spec, terrain=None):
+    from learning.nextgen_rollout import Actor
+
+    actor = Actor("D", None, spec=spec, allow_multi_tap=True)
+    if terrain is not None:
+        from learning.terrain_actor import TerrainActor
+
+        actor = TerrainActor(actor, terrain["radius"])
+        if actor.terrain_manifest() != terrain:
+            raise ValueError("unsupported terrain checkpoint observation schema")
+    actor.load_state_dict(weights)
     return actor.eval()

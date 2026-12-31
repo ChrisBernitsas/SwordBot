@@ -4,15 +4,26 @@ import com.google.gson.JsonObject;
 final class RoundKit {
     static final RoundKit FULL_DIAMOND = new RoundKit("diamond", "diamond", 20, 276,
             false, "diamond_boots", "diamond_leggings", "diamond_chestplate", "diamond_helmet");
+    static final RoundKit P4_DIAMOND = new RoundKit("p4-diamond", "diamond", 20, 276,
+            false, 1, 4, "diamond_boots", "diamond_leggings", "diamond_chestplate", "diamond_helmet");
+    static final RoundKit SHARP_IRON = new RoundKit("diamond-iron-sharp", "iron", 13, 267,
+            true, 1, 0, "diamond_boots", "diamond_leggings", "leather_chestplate", "leather_helmet");
     static final RoundKit BEDWARS = bedwars("bedwars", "iron", "iron", "wood");
 
     final String name, sword;
-    final int armorPoints, weaponId;
+    final int armorPoints, weaponId, sharpness, protection;
     final String[] armor;
     final boolean permanentLeather;
 
     private RoundKit(String name, String sword, int armorPoints, int weaponId, boolean permanentLeather, String... armor) {
+        this(name,sword,armorPoints,weaponId,permanentLeather,0,0,armor);
+    }
+
+    private RoundKit(String name, String sword, int armorPoints, int weaponId, boolean permanentLeather,
+                     int sharpness, int protection, String... armor) {
         this.name = name;
+        this.sharpness = sharpness;
+        this.protection = protection;
         this.sword = sword;
         this.armorPoints = armorPoints;
         this.weaponId = weaponId;
@@ -23,6 +34,8 @@ final class RoundKit {
     static RoundKit parse(String name) {
         if ("bedwars".equals(name)) return BEDWARS;
         if ("diamond".equals(name)) return FULL_DIAMOND;
+        if ("p4-diamond".equals(name)) return P4_DIAMOND;
+        if ("diamond-iron-sharp".equals(name)) return SHARP_IRON;
         String material = "(leather|chain|iron|diamond)";
         if (!name.matches(material + "(-" + material + ")?-(wood|stone|iron|diamond)")) {
             throw new IllegalArgumentException("Choose armor-sword (e.g. iron-wood), legs-boots-sword, bedwars or diamond.");
@@ -43,8 +56,15 @@ final class RoundKit {
         return ("chain".equals(material) ? "chainmail" : material) + "_" + slot;
     }
 
+    zx swordStack() {
+        zx stack = new zx(zw.d("minecraft:" + sword + "_sword"));
+        if (sharpness > 0) stack.a(aci.b("minecraft:sharpness"), sharpness);
+        return stack;
+    }
+
     zx armorStack(int slot) {
         zx stack = new zx(zw.d("minecraft:" + armor[slot]));
+        if (protection > 0) stack.a(aci.b("minecraft:protection"), protection);
         if (permanentLeather && slot >= 2) {
             dn tag = new dn();
             tag.a("Unbreakable", true);
@@ -60,6 +80,8 @@ final class RoundKit {
         kit.addProperty("armor_points", armorPoints);
         kit.addProperty("weapon_id", weaponId);
         kit.addProperty("permanent_leather", permanentLeather);
+        kit.addProperty("sharpness", sharpness);
+        kit.addProperty("protection_per_piece", protection);
         kit.addProperty("helmet_aqua_affinity", permanentLeather ? 1 : 0);
         return kit;
     }

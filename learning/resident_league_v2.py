@@ -19,6 +19,8 @@ from learning.native_pool_league import hydrate_weights, load_actor
 from learning.native_shards import ShardedCollector
 from learning.nextgen_pilot import evaluation_jobs, references
 from learning.nextgen_rollout import play_cohort
+from learning.bedwars_terrain_curriculum import TerrainCurriculum
+from learning.terrain_actor import attach_terrain, terrain_manifest
 from learning.sustained_overnight import AuditGame
 from learning.sustained_resume import digest, read_resume
 from learning.sustained_v2 import Lineage, atomic_save
@@ -91,6 +93,7 @@ def main():
     p.add_argument("source",type=Path)
     p.add_argument("output",type=Path)
     p.add_argument("--library",required=True,type=Path)
+    p.add_argument("--artifact-root",type=Path,help="directory containing shared local frozen references")
     p.add_argument("--resident-source", type=Path, help="finished resident run to initialize actor, critic and optimizers")
     p.add_argument("--profile", choices=PROFILES, default="vanilla")
     p.add_argument("--decisions", type=int, help="exact additional decisions per lineage, including a short final fragment")
@@ -105,11 +108,25 @@ def main():
     p.add_argument("--eval-pairs",type=int,default=4)
     p.add_argument("--eval-seed",type=int,default=EVAL_SEED)
     p.add_argument("--seed",type=int,default=7718441)
+    p.add_argument("--terrain-stage",type=int,choices=range(4))
+    p.add_argument("--terrain-radius",type=int,default=2)
+    p.add_argument("--terrain-limit",type=int,default=1800)
+    p.add_argument("--enchanted-kits",action="store_true")
     p.add_argument("--execute",action="store_true")
     a = p.parse_args()
     if min(a.width,a.length,a.threads,a.iterations,a.seconds,a.checkpoint_every,a.eval_every,a.eval_pairs) < 1 or (
             a.workers < 2 or a.width % a.workers):
         p.error("positive bounds and a width divisible by at least two workers are required")
+    if a.enchanted_kits and a.terrain_stage is None:
+        p.error("enchanted kits require an explicit terrain curriculum stage")
+    configure = (None if a.terrain_stage is None else
+                 TerrainCurriculum(a.terrain_stage,a.terrain_limit,a.enchanted_kits))
+    if a.artifact_root:
+        a.source,a.output,a.library = a.source.resolve(),a.output.resolve(),a.library.resolve()
+        if a.resident_source:
+            a.resident_source = a.resident_source.resolve()
+        a.artifact_root = str(a.artifact_root.resolve())
+        os.chdir(a.artifact_root)
     if a.output.exists():
         p.error("use a new output directory")
     torch.set_num_threads(a.threads)
@@ -125,6 +142,9 @@ def main():
         if [s["seed"] for s in states] != [s["seed"] for s in resume.states]:
             p.error("resident and sustained lineage seeds differ")
         weights = [(s, hydrate_weights(s, None)) for s in states]
+    for state,_ in weights:
+        if "terrain" in state and (configure is None or state["terrain"]["radius"] != a.terrain_radius):
+            p.error("terrain continuations require an explicit stage and the checkpoint's observation radius")
     if a.decisions is not None and (a.decisions < a.width or a.decisions % a.width):
         p.error("decision budget must be a positive multiple of arena width")
     target = a.decisions if a.decisions is not None else a.width*a.length*a.iterations
@@ -156,13 +176,21 @@ def main():
     anchors = {}
     for label,(state,actor) in zip("AB",weights,strict=True):
         learner = Lineage(state["seed"],actor.spec,state["critic"],1,1,1)
+        if "terrain" in state:
+            attach_terrain(learner,a.terrain_radius)
         learner.restore(state)
+        if configure is not None and "terrain" not in state:
+            # The new residual has an independent initialization per lineage.
+            with torch.random.fork_rng(devices=[]):
+                torch.manual_seed(state["seed"])
+                attach_terrain(learner,a.terrain_radius)
         learners.append(learner)
         if a.resident_source:
             name = f"{label}223" if int(state["ticks"] / 1e6 + .5) == 223 else f"{label}-source"
             anchors[name] = actor
             frozen_path = (a.output/"archive"/f"reference-{name}.pt").resolve()
-            atomic_save(actor.state_dict(),frozen_path)
+            atomic_save(terrain_manifest(dict(actor=actor.state_dict(),schema=state["schema"]),actor)
+                        if "terrain" in state else actor.state_dict(),frozen_path)
             prior_archive[name] = frozen_path
     frozen = {k:load_snapshot(v) for k,v in references().items()}
     started = monotonic()
@@ -180,7 +208,7 @@ def main():
 
     def save(iteration, published):
         path = a.output/"archive"/f"round-{iteration:05}.pt"
-        atomic_save(dict(iteration=iteration, lineages=[s.state() for s in learners],
+        atomic_save(dict(iteration=iteration, lineages=[terrain_manifest(s.state(),s.actor) for s in learners],
                          published={k:str(v) for k,v in published.items()}), path)
         return path
 
@@ -194,7 +222,7 @@ def main():
         summaries = stack.enter_context((a.output/"evaluation-summary.jsonl").open("x",buffering=1))
         pools = [stack.enter_context(ShardedCollector(a.source,a.library,learner.actor,a.width,a.length,a.workers,
                   lineage=i,seed=arena_seed+i,mixed=True,peer=learners[1-i].actor,initial_archives=prior_archive,
-                  combat_rules=PROFILES[a.profile])) for i,learner in enumerate(learners)]
+                  combat_rules=PROFILES[a.profile],configure=configure)) for i,learner in enumerate(learners)]
         published = dict(prior_archive)
         iteration = decisions = 0
         save(iteration, published)
@@ -226,7 +254,8 @@ def main():
                     if label in published:
                         label = f"{a.output.name}/{label}"
                     path = (a.output/"archive"/f"{label.rsplit('/', 1)[-1]}.pt").resolve()
-                    atomic_save(s.actor.state_dict(),path)
+                    atomic_save(terrain_manifest(dict(actor=s.actor.state_dict(),schema=s.actor.spec.manifest()),s.actor)
+                                if configure is not None else s.actor.state_dict(),path)
                     published[label] = path
                 save(iteration, published)
             if iteration % a.eval_every == 0 and not stopping():

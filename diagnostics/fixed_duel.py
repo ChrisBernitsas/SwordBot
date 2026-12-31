@@ -20,12 +20,16 @@ def main():
     parser.add_argument("--trained", action="store_true", help="bundle the local v3 and v4 checkpoints on OneClient")
     parser.add_argument("--sustained", nargs=2, type=Path, metavar=("V2A", "V2B"),
                         help="bundle two local sustained V2 checkpoints")
+    parser.add_argument("--overnight", nargs=4, type=Path, metavar=("A223","B223","A","B"),
+                        help="bundle A223, B223 and the selected two overnight checkpoints")
     args = parser.parse_args()
+    overnight = None if args.overnight is None else dict(zip(
+        ("a223","b223","overnight-a","overnight-b"),args.overnight,strict=True))
     start_server = args.launch or args.server_only
     if args.rounds and (not start_server or any(not re.fullmatch(r"[A-Za-z0-9_]{1,16}", name) for name in args.rounds)
                         or args.rounds[0].casefold() == args.rounds[1].casefold()):
         parser.error("--rounds requires --launch or --server-only and two distinct Minecraft account names")
-    if (args.server_only or ((args.trained or args.sustained) and start_server)) and not args.rounds:
+    if (args.server_only or ((args.trained or args.sustained or overnight) and start_server)) and not args.rounds:
         parser.error("managed server or learned policy launch requires --rounds")
     try:
         if start_server:
@@ -34,7 +38,7 @@ def main():
                 raise RuntimeError("Configure the existing server for 127.0.0.1:25565 before launching")
             if socket_owners():
                 raise RuntimeError("Port 25565 is occupied. Stop the previous server before starting this duel.")
-        deploy(args.launch, fixed_duel=True, trained=args.trained, sustained=args.sustained)
+        deploy(args.launch, fixed_duel=True, trained=args.trained, sustained=args.sustained, overnight=overnight)
         if start_server:
             launcher = OUT / "fixed-duel-server.command"
             flags = ["--fixed-rounds", *args.rounds] if args.rounds else ["--duel-trace"]

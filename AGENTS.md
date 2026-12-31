@@ -264,3 +264,10 @@ Sharpness/Protection kits. The next curriculum preserves flat rehearsal, adds
 longer bounded fights and introduces platforms, bridges and ledges through
 administrative truncation and client-visible terrain observations. Validate the
 new localhost controls and sharded terrain continuation before sustained training.
+
+The [completed experimental overnight review](HYPIXEL-OVERNIGHT-REVIEW.md)
+selects A-q2 and B-final for localhost comparisons with A223/B223. The phase
+includes actual pinned-vanilla fall and enchantment controls, sharded terrain
+rollout and optimizer-restore parity, and bounded end-to-end benchmarks.
+Use the staged launch in dry-run mode until the live terrain controls and the
+next training run are separately approved.

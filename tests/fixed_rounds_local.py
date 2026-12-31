@@ -90,6 +90,9 @@ class Player:
         except (OSError, EOFError):
             return
 
+    def position(self, x, y, z, ground):
+        self.send(0x04, struct.pack(">ddd?",x,y,z,ground))
+
     def command(self, message):
         self.send(1, text("/round " + message))
 
@@ -195,7 +198,8 @@ def duel(server, port, trace, log, players, proxy_ports, agent):
     assert b"ench" not in chest_tags
     if not proxy:
         assert start["kits"]["bot"] == {"name": "bedwars", "armor_points": 11, "weapon_id": 268,
-                                         "permanent_leather": True, "helmet_aqua_affinity": 1}
+                                         "permanent_leather": True, "helmet_aqua_affinity": 1,
+                                         "sharpness": 0, "protection_per_piece": 0}
         assert human.equipment[bot_entity, 1][0] == 309  # Iron boots.
         assert human.equipment[bot_entity, 2][0] == 308  # Iron leggings.
 
@@ -246,13 +250,15 @@ def duel(server, port, trace, log, players, proxy_ports, agent):
     human.command("cps 10")
     human.command("cps 31")  # Invalid input must leave the saved cap alone.
     human.command("telemetry off")
-    human.command("kit bot diamond")
-    human.command("start 4 v3-greedy")
+    human.command("kit bot p4-diamond")
+    human.command("start 4 overnight-a-greedy")
     ready = human.wait_for("round_ready")
-    assert (ready["round_id"], ready["distance"], ready["opponent"]) == (4, 4, "v3-greedy")
+    assert (ready["round_id"], ready["distance"], ready["opponent"]) == (4, 4, "overnight-a-greedy")
     assert ready["bot_cps"] == 10 and not ready["chat_telemetry"]
     assert ready["kits"]["bot"]["armor_points"] == 20 and ready["kits"]["bot"]["weapon_id"] == 276
     assert ready["kits"]["bot"]["helmet_aqua_affinity"] == 0
+    assert ready["kits"]["bot"]["protection_per_piece"] == 4
+    assert ready["kits"]["bot"]["sharpness"] == 1
     console("stop")
     assert server.wait(timeout=20) == 0
     assert "Couldn't process command" not in log.read_text()
@@ -276,7 +282,7 @@ def duel(server, port, trace, log, players, proxy_ports, agent):
     print("Fixed rounds verified on vanilla 1.8.9: authorization, countdown, reset, kit, spacing, markers, win/loss and automatic respawn.")
 
 
-def main():
+def main(scenario=duel, preserve=None):
     java_home = subprocess.check_output(("/usr/libexec/java_home", "-v", "1.8"), text=True).strip()
     proxy = "--proxy" in sys.argv[1:]
     with ExitStack() as reserved:
@@ -314,7 +320,7 @@ def main():
                         f"r.PORTS = {{'human': {human_port}, 'bot': {bot_port}}}; r.CONTROL = {control}; r.main()"), cwd=ROOT,
                         stdout=subprocess.PIPE, text=True)
                     assert f":{human_port}:" in relay.stdout.readline() and f":{bot_port}:" in relay.stdout.readline()
-                duel(server, port, trace, log, players, (human_port, bot_port) if proxy else None, agent)
+                scenario(server, port, trace, log, players, (human_port, bot_port) if proxy else None, agent)
             except Exception:
                 print(log.read_text()[-6000:])
                 raise
@@ -327,6 +333,11 @@ def main():
                 if server.poll() is None:
                     server.terminate()
                     server.wait(timeout=15)
+                if preserve is not None:
+                    preserve.mkdir()
+                    if trace.exists():
+                        shutil.copyfile(trace,preserve/"server.jsonl")
+                    shutil.copyfile(log,preserve/"console.log")
 
 
 if __name__ == "__main__":

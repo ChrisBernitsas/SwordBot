@@ -16,6 +16,7 @@ from learning.nextgen_pilot import references
 from learning.sustained_resume import read_resume
 from physics.combat_rules import VANILLA
 from physics.native_event_wave import LEGACY_WIDTH
+from physics.terrain_observation import voxel_width
 
 TIME_TENSORS = frozenset(("features","critic_inputs","choices","log_probs","rewards","terminal"))
 TENSORS = tuple(f.name for f in fields(Fragment) if f.name not in ("ticks","completed","truncations"))
@@ -23,6 +24,8 @@ TENSORS = tuple(f.name for f in fields(Fragment) if f.name not in ("ticks","comp
 
 def storage(actor, width, length, workers):
     size = LEGACY_WIDTH + actor.spec.features + actor.spec.sizes[6]
+    if hasattr(actor, "terrain_radius"):
+        size += voxel_width(actor.terrain_radius)
     batch = (width//workers, length)
     forms = ((batch+(size,), torch.float32), (batch+(3,), torch.float32),
              (batch+(len(actor.spec.sizes),),torch.int64), (batch,torch.float32),
@@ -32,18 +35,24 @@ def storage(actor, width, length, workers):
             for name,(shape,dtype) in zip(TENSORS,forms,strict=True)}
 
 
-def worker(link, source, library, width, shard, shards, learner_state, buffers, native_history, threads, direct, lineage, seed, mixed, peer_state, batch_multinomial, initial_archives, combat_rules):
+def worker(link, source, library, width, shard, shards, learner_state, buffers, native_history, threads, direct, lineage, seed, mixed, peer_state, batch_multinomial, initial_archives, combat_rules, configure, learner_radius, peer_radius):
     try:
         torch.set_num_threads(threads)
         run = read_resume(source)
         own, other = run.states[lineage],run.states[1-lineage]
         _, actor = load_actor(source/f'v2-{own["seed"]}-{own["ticks"]:09d}.pt', None)
         _, peer = load_actor(source/f'v2-{other["seed"]}-{other["ticks"]:09d}.pt', actor.spec)
+        if learner_radius is not None or peer_radius is not None:
+            from learning.terrain_actor import TerrainActor
+            if learner_radius is not None:
+                actor = TerrainActor(actor, learner_radius)
+            if peer_radius is not None:
+                peer = TerrainActor(peer, peer_radius)
         frozen = {k:load_snapshot(v) for k,v in references().items()}
         archive = ActiveArchive({**run.archive, **initial_archives}, actor.spec, 40819)
         archive.rotate()
         profile = defaultdict(float)
-        schedule = PoolLeague(actor,frozen,archive,width=width,seed=seed,peer=peer,shard=shard,shards=shards,mixed=mixed,combat_rules=combat_rules)
+        schedule = PoolLeague(actor,frozen,archive,width=width,seed=seed,peer=peer,shard=shard,shards=shards,mixed=mixed,combat_rules=combat_rules,configure=configure)
         with FragmentCollector(library,actor,width,schedule,profile=profile,native_history=native_history,
                                batch_multinomial=batch_multinomial) as collector:
             link.send(("ready",profile["initialization_s"]))
@@ -89,7 +98,7 @@ class ShardedCollector:
     """
 
     def __init__(self, source, library, actor, width, length, workers, *, native_history=True, worker_threads=1, direct=True,
-                 lineage=0, seed=409141, mixed=False, peer=None, batch_multinomial=True, initial_archives=None, combat_rules=VANILLA):
+                 lineage=0, seed=409141, mixed=False, peer=None, batch_multinomial=True, initial_archives=None, combat_rules=VANILLA, configure=None):
         if workers < 2 or width < workers or width % workers:
             raise ValueError("parallel width must divide evenly across at least two workers")
         self.actor, self.length = actor, length
@@ -105,7 +114,8 @@ class ShardedCollector:
                 local = {name:rows[i] for name,rows in self.buffers.items()}
                 process = context.Process(target=worker,args=(child,source,library,width//workers,i,
                                           workers,self.state,local,native_history,worker_threads,direct,
-                                          lineage,seed,mixed,self.peer_state,batch_multinomial,initial_archives or {},combat_rules))
+                                          lineage,seed,mixed,self.peer_state,batch_multinomial,initial_archives or {},combat_rules,
+                                          configure,getattr(actor,"terrain_radius",None),getattr(peer,"terrain_radius",None)))
                 process.start()
                 child.close()
                 self.processes.append((process,parent))

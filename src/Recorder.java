@@ -233,7 +233,7 @@ public class Recorder {
     void policyDecision(String version, boolean reset, double[] input, float[] features,
                         double[] draws, int[] choices, long decisionNs) {
         if (events == null) return;
-        if (roundInput != null && roundInput.bot && ("v2a".equals(version) || "v2b".equals(version))) {
+        if (roundInput != null && roundInput.bot && RoundClient.isV2(version)) {
             roundInput.presses += choices[6];
             roundInput.lastPress = tick;
         }

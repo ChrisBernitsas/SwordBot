@@ -5,13 +5,17 @@ import com.google.gson.JsonObject;
 /** Counts server-observed combat events. Physical inputs remain in the local recorder. */
 final class RoundTelemetry {
     private final int[] players;
+    private final RoundKit[] kits;
     private final Side[] stats = {new Side(), new Side()};
     private Side attacking, defending;
     private boolean withinAttack, blocking, sprinting, critical, override;
     private float amount, healthBefore;
     private int armor;
 
-    RoundTelemetry(int human, int bot) { players = new int[] {human, bot}; }
+    RoundTelemetry(int human, int bot, RoundKit humanKit, RoundKit botKit) {
+        players = new int[] {human, bot};
+        kits = new RoundKit[] {humanKit, botKit};
+    }
 
     private Side side(int id) {
         return id == players[0] ? stats[0] : id == players[1] ? stats[1] : null;
@@ -57,8 +61,10 @@ final class RoundTelemetry {
         healthBefore = target.bn();
         override = target.Z * 2 > target.aD;
         amount = override ? raw - prior : raw;
-        // The unenchanted preset swords and fist have disjoint base and critical raw values.
-        critical = !source.C && source.O > 0 && (raw == 1.5f || raw == 7.5f || raw == 9 || raw == 10.5f || raw == 12);
+        RoundKit sourceKit = kits[attacking == stats[0] ? 0 : 1];
+        zx held = source.bA();
+        float base = (held != null && zw.b(held.b()) == sourceKit.weaponId) ? raw - 1.25f * sourceKit.sharpness : raw;
+        critical = !source.C && source.O > 0 && (base == 1.5f || base == 7.5f || base == 9 || base == 10.5f || base == 12);
     }
 
     void damageEnd(lf target, lf source, boolean accepted) {
@@ -73,6 +79,8 @@ final class RoundTelemetry {
         if (critical) attacking.criticals++;
         if (blocking) {
             defending.blockedHits++;
+            // The random Protection roll is not in a round summary.
+            if (kits[defending == stats[0] ? 0 : 1].protection > 0) return;
             defending.prevented += (amount - (1f + amount) / 2) * (25 - armor) / 25;
             // Compare the observed HP loss with the same accepted damage without sword block.
             float unblocked = Math.min(healthBefore, amount * (25 - armor) / 25);

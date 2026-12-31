@@ -108,7 +108,7 @@ final class DuelRounds extends i {
                 case "kit":
                     betweenRounds();
                     if (args.length != 3 || !("human".equals(args[1]) || "bot".equals(args[1]))) {
-                        throw new IllegalArgumentException("/round kit <human|bot> <armor-sword|legs-boots-sword|bedwars|diamond>");
+                        throw new IllegalArgumentException("/round kit <human|bot> <armor-sword|legs-boots-sword|bedwars|diamond|p4-diamond|diamond-iron-sharp>");
                     }
                     RoundKit kit = RoundKit.parse(args[2]);
                     if ("human".equals(args[1])) humanKit = kit;
@@ -146,7 +146,7 @@ final class DuelRounds extends i {
                     if (!Double.isFinite(requested) || requested < 1.5 || requested > 24) {
                         throw new IllegalArgumentException("Choose a starting distance from 1.5 to 24 blocks.");
                     }
-                    if (!selected.matches("fixed|easy|medium|hard|max|p4|(v[34]|v2[ab])-(greedy|sampled)")) throw new IllegalArgumentException(USAGE);
+                    if (!selected.matches("fixed|easy|medium|hard|max|p4|(v[34]|v2[ab]|[ab]223|overnight-[ab])-(greedy|sampled)")) throw new IllegalArgumentException(USAGE);
                     int seconds = args.length > 3 ? Integer.parseInt(args[3]) : limitSeconds;
                     if (seconds < 0 || seconds > 1800) throw new IllegalArgumentException("Choose 0 to 1800 seconds.");
                     prepare(requested, selected, seconds);
@@ -239,7 +239,7 @@ final class DuelRounds extends i {
                 phase = Phase.FIGHTING;
                 startTick = tick;
                 startNs = System.nanoTime();
-                telemetry = new RoundTelemetry(human.F(), bot.F());
+                telemetry = new RoundTelemetry(human.F(), bot.F(), humanKit, botKit);
                 server.g(true);
                 JsonObject start = details();
                 start.add("human_feet", feet(human));
@@ -407,7 +407,7 @@ final class DuelRounds extends i {
         player.d(false); // Sprinting.
         player.v = player.w = player.x = 0;
         player.O = 0;
-        player.bi.a(0, new zx(zw.d("minecraft:" + kit.sword + "_sword")));
+        player.bi.a(0, kit.swordStack());
         for (int slot = 0; slot < kit.armor.length; slot++) {
             player.bi.b[slot] = kit.armorStack(slot);
         }

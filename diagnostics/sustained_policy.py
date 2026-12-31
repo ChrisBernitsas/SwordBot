@@ -34,8 +34,15 @@ def export(checkpoint):
 
 
 def bundle(jar, checkpoints):
+    bundle_named(jar, dict(zip(NAMES,checkpoints,strict=True)))
+
+
+def bundle_named(jar, checkpoints):
+    allowed = {*NAMES,"a223","b223","overnight-a","overnight-b"}
+    if not checkpoints or not checkpoints.keys() <= allowed:
+        raise ValueError("unknown managed round model labels")
     entries = {f"assets/swordbot/policies/{label}.bin": export(path)
-               for label, path in zip(NAMES, checkpoints, strict=True)}
+               for label, path in checkpoints.items()}
     with ZipFile(jar, "a") as target:
         if set(entries).intersection(target.namelist()):
             raise ValueError("Rebuild the local bot JAR before bundling checkpoints")

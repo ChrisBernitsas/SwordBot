@@ -227,8 +227,9 @@ public class SwordBot {
             practice.reset();
             return;
         }
-        if (name.matches("v2[ab]-(greedy|sampled)")) {
-            policyName = name.substring(0, 3);
+        int modeAt = name.lastIndexOf('-');
+        if (modeAt > 0 && RoundClient.isV2(name.substring(0, modeAt))) {
+            policyName = name.substring(0, modeAt);
             sampled = name.endsWith("-sampled");
             try {
                 v2 = V2Policy.load(SwordBot.class.getResourceAsStream(

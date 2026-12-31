@@ -31,3 +31,18 @@ class TerrainActor(Actor):
         heads = super().given(base,choices)
         delta = self.residual(terrain).split(self.heads,-1)
         return tuple(h+d for h,d in zip(heads,delta,strict=True))
+
+
+
+def attach_terrain(learner, radius):
+    """Add a zero-output residual while keeping every existing Adam parameter."""
+    actor = TerrainActor(learner.actor,radius)
+    actor.policy = learner.actor.policy
+    learner.actor = actor
+    learner.opt.add_param_group({"params":list(actor.residual.parameters())})
+
+
+def terrain_manifest(state, actor):
+    if isinstance(actor,TerrainActor):
+        return dict(state,terrain=actor.terrain_manifest())
+    return state

@@ -73,3 +73,10 @@ Single-process terrain fragments, local voxels and bootstrap cuts already have r
 The active run log showed a median of 65.7k server ticks/s over 1,000 recent collection-plus-PPO updates. The previous peer-heavy resident benchmark reached 66.4k server ticks/s across both-player simulation, with 0.326 s for collection and 0.419 s for PPO at 1,536 × 32 learner decisions. At the user's 8.65-hour snapshot, 769M new decisions per lineage imply about 49.4k combined learner decisions/s including evaluation overhead. A cumulative server tick counter includes initialization from prior runs. Do not divide that total by the new run's time to estimate new throughput.
 
 Plan provisionally for 40–55k combined server ticks/s or roughly 30–42k combined learner decisions/s during the early mixed terrain stage. At that rate 120M additional decisions per lineage would take about 1.6–2.2 hours before external evaluation. These are planning estimates. Re-measure with matched widths, archive density, cap and opponent mix once the overnight process exits. Record both units and peak parent/worker RSS. Capture cold setup, reset latency, native geometry and encoding, Python dispatch, historical inference, worker barrier, tensor assembly and PPO forward/backward/Adam separately. The likely priorities are tensor/loss preparation and PPO compute, then archived-policy groups and scripted dispatch. Measure local voxel encoding and wall queries before specializing them. Earlier CPU sampling/inference beat MPS end to end even when MPS forward alone was faster.
+
+## Completion follow-up
+
+The [overnight review](HYPIXEL-OVERNIGHT-REVIEW.md) records the completed checkpoint
+panels, selected localhost models, pinned-vanilla fall and enchantment results,
+live terrain trial instructions, sharded preflight and measured throughput.
+It supersedes the planning-only sharded gate and throughput projection above.

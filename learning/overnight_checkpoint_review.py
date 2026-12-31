@@ -108,6 +108,7 @@ class ReviewGame(overnight.AuditGame):
         self.combo_side = None
         self.combo_length = 0
         self.last_hit_tick = -100
+        self.last_blocked_incoming = -100
 
     def measure_frame(self, frame):
         old = self.pos
@@ -119,6 +120,12 @@ class ReviewGame(overnight.AuditGame):
             if not hit.damage.accepted:
                 continue
             own = hit.intent.attacker == self.player
+            self.stats.update(trade_returns=own and self.combo_side is False and self.ticks-self.last_hit_tick <= 10,
+                              blocked_then_hit=own and self.ticks-self.last_blocked_incoming <= 10)
+            if not own and hit.damage.target.blocking:
+                self.last_blocked_incoming = self.ticks
+            elif own:
+                self.last_blocked_incoming = -100
             if self.ticks-self.last_hit_tick > 20 or own != self.combo_side:
                 if own and self.combo_side is False and self.combo_length >= 2 and self.ticks-self.last_hit_tick <= 20:
                     self.stats["incoming_combo_interruptions"] += 1
@@ -152,12 +159,12 @@ def scenario_cell(i):
 
 
 def fight(task):
-    label, rival, mode, cap, profile, start, stop = task
+    label, rival, mode, cap, profile, start, stop, *bank = task
     actor = overnight.actor_for(label, cap)
     other = overnight.actor_for(rival, cap) if rival in overnight.PATHS else None
     games = []
     for i in range(start,stop):
-        seed = SEED+i
+        seed = (bank[0] if bank else SEED)+i
         band, armor, rtt = scenario_cell(i)
         for seat in (0,1):
             custom = rival in ("TunedSpacer","HumanReentryTimed") or rival.startswith("bot:")
@@ -235,16 +242,29 @@ def main():
     p.add_argument("--pairs", type=int, default=48)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--caps", type=int, nargs="+", choices=CAPS, default=[6,12,30])
+    p.add_argument("--screen", action="store_true",
+                   help="all checkpoints on matched core matchups, endpoints on the extended panel")
+    p.add_argument("--confirm", nargs="+", metavar="LABEL",
+                   help="confirm named candidates on a fresh, larger conditions panel")
+    p.add_argument("--deep-direct", action="store_true",
+                   help="run only named candidates versus both 223M references and each other")
     p.add_argument("--execute", action="store_true")
     a = p.parse_args()
     if min(a.pairs,a.workers)<1 or (a.independent and a.suite is None):
         p.error("positive evaluation bounds and a suite directory for independent profiles are required")
+    if a.deep_direct and not a.confirm:
+        p.error("--deep-direct requires --confirm")
+    if a.confirm and not a.deep_direct and a.suite is None:
+        p.error("the confirmation panel requires --suite for the independent adaptive opponent")
     try:
         end, selected = cuts(a.run)
     except ValueError as exc:
         p.error(str(exc))
+    if a.confirm and any(label not in selected for label in a.confirm):
+        p.error("confirmation labels must be exported cuts")
     plan = dict(completion=end, cut_iterations=selected, profiles=tuple(PROFILES), pairs=a.pairs,
-                caps=a.caps, modes=MODES, fresh_seed=SEED, independent=a.independent)
+                caps=a.caps, modes=MODES, fresh_seed=SEED+(200_000 if a.deep_direct else 100_000 if a.confirm else 0),
+                independent=a.independent, screen=a.screen, confirm=a.confirm, deep_direct=a.deep_direct)
     print(json.dumps(plan,indent=2))
     if not a.execute:
         return
@@ -255,8 +275,29 @@ def main():
     panels = [(l,r) for l in models for r in (*SCRIPTS, *(f"bot:{n}" for n in a.independent), "A223","B223","B-73907","FrozenV3","FrozenV4","FrozenApproach")
               if l != r]
     panels += [(l,r) for l,r in product((*endpoints,"A223","B223"), endpoints) if l != r]
-    tasks = [(l,r,m,c,p,start,min(start+8,a.pairs)) for (l,r),m,c,p,start
-             in product(panels,MODES,a.caps,PROFILES,range(0,a.pairs,8))]
+    if a.confirm:
+        candidates = tuple(a.confirm)
+        actors = (*candidates,"A223","B223")
+        cells = [(l,r,m,c,p) for l,r,m,c,p in product(
+            actors, ("A223","B223","HumanReentryTimed","ReentryCycleEarly","bot:adaptive-strong"),
+            MODES,a.caps,PROFILES) if l!=r and (m=="sampled" or c in (6,12,30))]
+        # Include both perspectives for each confirmed direct matchup.
+        cells += [(l,r,m,12,p) for l,r,m,p in product(candidates,candidates,MODES,PROFILES) if l!=r]
+        if a.deep_direct:
+            cells = [(l,r,"sampled",c,p) for l,r,c,p in product(actors,actors,a.caps,PROFILES) if l!=r]
+    elif a.screen:
+        core = ("A223","B223","HumanReentryTimed","Max","bot:adaptive-strong")
+        anchors = (*endpoints,"A223","B223")
+        cells = [(l,r,m,c,p) for (l,r),m,c,p in product(panels,MODES,a.caps,PROFILES)
+                 if ((r in core and (m == "sampled" or c in (6,12,30)))
+                     or (l in anchors and c in (6,12,30)))]
+    else:
+        cells = [(l,r,m,c,p) for (l,r),m,c,p in product(panels,MODES,a.caps,PROFILES)]
+    tasks = [(l,r,m,c,p,start,min(start+8,n),plan["fresh_seed"])
+             for l,r,m,c,p in cells
+             for n in (max(a.pairs,24) if a.confirm and c == 12 and r in models else a.pairs,)
+             for start in range(0,n,8)]
+    plan["duels"] = sum(2*(task[6]-task[5]) for task in tasks)
     root = a.run.resolve().parent.parent
     suite = "" if a.suite is None else str(a.suite.resolve())
     (a.output/"plan.json").write_text(json.dumps(plan,indent=2)+"\n")
@@ -266,11 +307,13 @@ def main():
             for result in pool.map(fight,tasks,chunksize=1):
                 for row in result:
                     print(json.dumps(row),file=out)
-        chase_bank = tuple(product(range(SEED+10_000,SEED+10_000+min(a.pairs,16)), (0,1),
+        chase_pairs = 0 if a.deep_direct else min(a.pairs,16)
+        chase_bank = tuple(product(range(plan["fresh_seed"]+10_000,plan["fresh_seed"]+10_000+chase_pairs), (0,1),
                                    (*previous.STYLES,"sprint")))
         with (a.output/"pursuit.jsonl").open("x",buffering=1) as out:
             pursuit_tasks = [(l,m,c,*job) for l,m,c in (
-                ("direct","scripted",30), *product(models,MODES,a.caps)) for job in chase_bank]
+                ("direct","scripted",30), *product((*a.confirm,"A223","B223") if a.confirm else models,MODES,
+                                            (6,30) if (a.screen or a.confirm) else a.caps)) for job in chase_bank]
             for row in pool.map(previous.chase,pursuit_tasks,chunksize=8):
                 print(json.dumps(row),file=out)
     with (a.output/"conditions.jsonl").open("x") as out, (a.output/"duels.jsonl").open() as source:

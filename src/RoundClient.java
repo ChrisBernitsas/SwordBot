@@ -31,6 +31,10 @@ final class RoundClient {
     private int targetId = -1;
     private int retryTicks;
 
+    static boolean isV2(String name) {
+        return name != null && name.matches("v2[ab]|[ab]223|overnight-[ab]");
+    }
+
     boolean managesBot() { return managed && bot; }
     boolean onLoopback() { return socket != null && Recorder.isManagedRoundSocket(socket); }
     Channel verifiedSocket() { return onLoopback() ? socket : null; }

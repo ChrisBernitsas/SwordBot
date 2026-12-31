@@ -37,7 +37,7 @@ def irregular():
                    Platform(-4,1,2,5), Platform(1,5,3,8), Platform(-1,8,7,15)),
         blocks=(BlockVolume((-4,4,2),(-2,5,5)), BlockVolume((2,4,9),(3,6,12))),
     )
-    return world, ((-2.5,4.,-6.5),(2.5,4.,10.5))
+    return world, ((-2.5,4.,-6.5),(3.5,4.,10.5))
 
 
 @dataclass(frozen=True)
@@ -70,7 +70,9 @@ class TerrainCurriculum:
             world, spawns = terrain_stage(job, name)
         options = tuple(KIT) if self.enchants else ("leather-wood","iron-wood")
         rng = Random(job.seed ^ 0xEB50D2)
-        names = tuple(rng.choice(options) for _ in job.hp)
+        names = tuple(rng.choices(options,(35,35,20,10),k=len(job.hp)) if self.enchants
+                      else (rng.choice(options) for _ in job.hp))
         loadouts = tuple(replace(KIT[name], health=hp) for name,hp in zip(names,job.hp,strict=True))
         return replace(job, tick_limit=self.max_ticks, armor=names), dict(
-            terrain=world, terrain_spawns=spawns, loadouts=loadouts, administrative_limit=True)
+            terrain=world, terrain_spawns=spawns, loadouts=loadouts, administrative_limit=True,
+            guard_scripts=name!="bounded" and Random(job.seed ^ 0x771AB).random()<.5)
