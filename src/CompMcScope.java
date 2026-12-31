@@ -7,6 +7,11 @@ import java.util.function.Function;
 final class CompMcScope {
     static final String TARGET = "KDK0";
     static final String HOST = "compmc.net";
+    static final int ARM_RANGE = 100;
+
+    static boolean withinArmRange(double distanceSquared) {
+        return distanceSquared >= 0 && distanceSquared <= ARM_RANGE * ARM_RANGE;
+    }
 
     static boolean server(String address) {
         if (address == null) return false;

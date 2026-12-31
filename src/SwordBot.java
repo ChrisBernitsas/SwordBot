@@ -108,6 +108,7 @@ public class SwordBot {
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.START) return;
+        if (privateDuel != null) privateDuel.observeConnection();
         if (privateDuel != null && privateDuel.active()) {
             try {
                 String reason = privateDuel.endReason();

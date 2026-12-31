@@ -7,6 +7,9 @@ import java.util.Properties;
 import java.util.function.Consumer;
 
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelDuplexHandler;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelPromise;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.client.multiplayer.WorldClient;
@@ -14,6 +17,8 @@ import net.minecraft.client.network.NetworkPlayerInfo;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemSword;
 import net.minecraft.network.NetworkManager;
+import net.minecraft.network.play.client.C01PacketChatMessage;
+import net.minecraft.network.play.server.S02PacketChat;
 import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.world.WorldSettings.GameType;
 
@@ -28,6 +33,13 @@ final class CompMcDuel {
     private static final int[] CAPS = {4, 6, 8, 10, 12, 15, 20, 30};
     private final Minecraft mc;
     private final Consumer<String> say;
+    private final CompMcMatch match = new CompMcMatch();
+    private NetworkManager observedConnection;
+    private Channel observedSocket;
+    private ChatObserver chatObserver;
+    private EntityPlayerSP observedPlayer;
+    private double observedX, observedY, observedZ;
+    private long armedGeneration;
     private int model = MODELS.length - 1, cap = CAPS.length - 1;
     private boolean sampled = true;
     private String name = CompMcScope.TARGET;
@@ -52,6 +64,68 @@ final class CompMcDuel {
         return mc.getCurrentServerData() != null && CompMcScope.server(mc.getCurrentServerData().serverIP);
     }
 
+    void observeConnection() {
+        NetworkManager current = onServer() && mc.getNetHandler() != null
+                ? mc.getNetHandler().getNetworkManager() : null;
+        if (current != observedConnection || observedSocket != null && !observedSocket.isActive()) {
+            if (observedSocket != null && observedSocket.pipeline().context(chatObserver) != null)
+                observedSocket.pipeline().remove(chatObserver);
+            observedConnection = current;
+            observedSocket = null;
+            chatObserver = null;
+            match.clear();
+        }
+        match.worldChanged(mc.theWorld);
+        EntityPlayerSP player = mc.thePlayer;
+        if (player != null && match.active(mc.theWorld)) {
+            if (player == observedPlayer && player.getDistanceSq(observedX, observedY, observedZ) > 64
+                    && !match.recentDeath(System.nanoTime())) match.clear();
+            observedPlayer = player;
+            observedX = player.posX; observedY = player.posY; observedZ = player.posZ;
+        } else {
+            observedPlayer = null;
+        }
+        if (current == null || observedSocket != null) return;
+        try {
+            Channel candidate = Recorder.findChannel(current);
+            if (!candidate.isActive() || candidate.pipeline().get("packet_handler") == null) return;
+            ChatObserver observer = new ChatObserver();
+            candidate.pipeline().addBefore("packet_handler", "swordbot_compmc_match", observer);
+            observedSocket = candidate;
+            chatObserver = observer;
+        } catch (IllegalAccessException ignored) {
+            // Fail closed. F8 explains that verification is unavailable.
+        }
+    }
+
+    private final class ChatObserver extends ChannelDuplexHandler {
+        @Override public void channelRead(ChannelHandlerContext ctx, Object message) throws Exception {
+            super.channelRead(ctx, message);
+            if (message instanceof S02PacketChat) {
+                S02PacketChat chat = (S02PacketChat) message;
+                if (chat.getType() == 2 || chat.getChatComponent() == null) return;
+                String text = chat.getChatComponent().getUnformattedText();
+                long now = System.nanoTime();
+                mc.addScheduledTask(() -> {
+                    if (chatObserver == this && onServer()) {
+                        EntityPlayerSP player = mc.thePlayer;
+                        match.receive(text, now, mc.theWorld, player == null ? null : player.getName());
+                    }
+                });
+            }
+        }
+
+        @Override public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) throws Exception {
+            if (message instanceof C01PacketChatMessage) {
+                String text = ((C01PacketChatMessage) message).getMessage();
+                mc.addScheduledTask(() -> {
+                    if (chatObserver == this) match.sentChat(text);
+                });
+            }
+            super.write(ctx, message, promise);
+        }
+    }
+
     void configure(int key) {
         if (!onServer()) return;
         if (active()) {
@@ -74,6 +148,9 @@ final class CompMcDuel {
             if (mc.theWorld == null || mc.thePlayer == null || mc.playerController == null)
                 throw new IllegalStateException("The local player or world is still loading.");
             if (mc.getNetHandler() == null) throw new IllegalStateException("The game connection is still loading.");
+            if (observedSocket == null) throw new IllegalStateException("Private duel verification is unavailable on this connection.");
+            if (!match.active(mc.theWorld))
+                throw new IllegalStateException("Wait for a confirmed private Top Fight start against " + CompMcScope.TARGET + ".");
             String focus = focusProblem();
             if (focus != null) throw new IllegalStateException(focus);
             if (lastDisarm != 0 && System.nanoTime() - lastDisarm < RollingClicks.SECOND)
@@ -89,6 +166,8 @@ final class CompMcDuel {
             own = mc.thePlayer;
             world = mc.theWorld;
             target = CompMcScope.findOpponent(world.playerEntities, own, EntityPlayer::getName);
+            if (!CompMcScope.withinArmRange(own.getDistanceSqToEntity(target)))
+                throw new IllegalStateException(name + " must be within " + CompMcScope.ARM_RANGE + " blocks to arm.");
             String problem = participantProblem();
             if (problem != null) throw new IllegalStateException(problem);
             connection = mc.getNetHandler().getNetworkManager();
@@ -100,6 +179,7 @@ final class CompMcDuel {
             if (!feedback.hasCounters())
                 throw new IllegalStateException("Unavailable V2 client counters: " + feedback.missingCounters() + ".");
             rememberPosition();
+            armedGeneration = match.generation();
             policy = selected;
             say.accept("Private duel armed | " + settings() + " | F8 disarms");
         } catch (Exception error) {
@@ -143,6 +223,8 @@ final class CompMcDuel {
     String endReason() {
         if (!onServer() || mc.getNetHandler() == null || connection != mc.getNetHandler().getNetworkManager()
                 || !socket.isActive() || mc.theWorld != world || mc.thePlayer != own) return "connection or world changed";
+        if (!match.active(world)) return "the private Top Fight is no longer confirmed";
+        if (armedGeneration != match.generation()) return "a duel participant died";
         if (mc.playerController == null) return "player controller changed";
         try {
             if (CompMcScope.findOpponent(world.playerEntities, own, EntityPlayer::getName) != target)
