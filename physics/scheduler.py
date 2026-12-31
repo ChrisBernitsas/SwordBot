@@ -10,7 +10,7 @@ from typing import Callable, Optional, Tuple, Union
 from physics._math import Vec3, float32
 from physics.damage import Weapon
 from physics.client_feedback import ArmAnimation, ClientFeedback, Feedback, RemoteSwing
-from physics.knockback import decode_velocity_packet
+from physics.knockback import encode_velocity_packet, decode_velocity_packet
 from physics.duel import (
     AttackIntent, ClientState, Duel, DuelAction, MovementReport, Observation, OpponentView,
     TickResult, VelocityUpdate, validate_action,
@@ -364,17 +364,24 @@ class DuelScheduler:
                 feet = state.feet if payload.feet is None else payload.feet
                 yaw, pitch = (state.yaw, state.pitch) if payload.look is None else payload.look
                 report = MovementReport(player, feet, payload.on_ground, yaw, pitch, None)
+                fresh_fall = False
                 if not state.damage.dead:
-                    self.duel._accept_movement(report, scheduled=True)
+                    fresh_fall = self.duel._accept_movement(report, scheduled=True)
                     if self._arm_server is not None:
                         self._arm_server[player].tick()
                 ordered.append(report)
                 # A queued report can reach onUpdateEntity after lethal damage.
                 # The final health send does not require another live travel step.
-                health = self.duel.server[player].damage.health
+                after_movement = self.duel.server[player].damage
+                # S06 in onUpdateEntity precedes handleFalling.
+                health = 0. if player in self.duel._voided else state.damage.health
                 if health != self._sent_health[player]:
                     self._send(Packet(player, False, HealthUpdate(health)), now)
                     self._sent_health[player] = health
+                if fresh_fall:
+                    self._send(Packet(player, False, HurtUpdate(after_movement.hurt_time)), now)
+                    if self._mapped_client:
+                        self._send(Packet(1-player, False, RemoteHurt(after_movement.hurt_time)), now)
             elif not state.damage.dead:
                 if isinstance(payload, ArmSwing) and self._arm_server is not None:
                     if self._arm_server[player].swing():
@@ -416,6 +423,10 @@ class DuelScheduler:
                 if view != self._sent_views[player]:
                     self._send(Packet(player, False, view), now)
                     self._sent_views[player] = view
+            if player in self.duel._fall_velocity_pending:
+                wire = encode_velocity_packet(self.duel.server[player].velocity)
+                self._send(Packet(player, False, VelocityUpdate(player, wire)), now)
+                self.duel._fall_velocity_pending.remove(player)
         return result
 
     def _send_own_sprint(self, player, sprinting, metadata_dirty, speed_dirty, now):

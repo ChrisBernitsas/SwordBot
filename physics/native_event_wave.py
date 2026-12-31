@@ -10,7 +10,7 @@ from random import Random
 import subprocess
 
 from physics.combat_rules import CombatRules, VANILLA
-from physics.damage import Weapon
+from physics.damage import ProtectionRandom, Weapon
 from physics.duel import TargetingYaw
 from physics.equipment import ArmorMaterial
 from physics.movement import ClientMovement, FlatGround, MovementInput
@@ -22,7 +22,7 @@ Spatial = c.c_double * 16
 Time = c.c_int64
 Int = c.c_int32
 _SIZE = 2
-_WAVE_ABI = 9
+_WAVE_ABI = 10
 LEGACY_WIDTH = 99
 _WEAPONS = tuple(Weapon)
 _MATERIALS = (None, *ArmorMaterial)
@@ -146,13 +146,13 @@ class Command(c.Structure):
 
 class Damage(c.Structure):
     _fields_ = [("health", c.c_double), ("maximum", c.c_double), ("last", c.c_double), ("resistance", Int),
-                ("max_resistance", Int), ("hurt", Int), ("armor", Int), ("blocking", Int)]
+                ("max_resistance", Int), ("hurt", Int), ("armor", Int), ("blocking", Int), ("protection_epf", Int)]
 
     @classmethod
     def from_setup(cls, setup):
         d = setup.damage
         return cls(d.health, d.max_health, d.last_damage, d.hurt_resistant_time, d.max_hurt_resistant_time,
-                   d.hurt_time, d.armor_points if setup.armor is None else setup.armor.points, d.blocking)
+                   d.hurt_time, d.armor_points if setup.armor is None else setup.armor.points, d.blocking, d.protection_epf)
 
     def values(self):
         return tuple(getattr(self, key) for key, _ in self._fields_)
@@ -174,7 +174,7 @@ class PolicySpec(c.Structure):
 
 
 class CombatSeed(c.Structure):
-    _fields_ = [("damage", Damage * 2), ("weapon", Int * 2), ("armor", (Int * 4) * 2), ("random", RandomState), ("latency_ms", (c.c_double * 2) * 2), ("jitter", (Time * 2) * 2)]
+    _fields_ = [("damage", Damage * 2), ("weapon", Int * 2), ("armor", (Int * 4) * 2), ("sharpness", Int * 2), ("random", RandomState), ("protection_random", c.c_uint64), ("latency_ms", (c.c_double * 2) * 2), ("jitter", (Time * 2) * 2)]
 
     @classmethod
     def from_setups(cls, setups, seed, latency_ms, jitter):
@@ -186,7 +186,8 @@ class CombatSeed(c.Structure):
                              [_MATERIALS.index(piece) for piece in setup.armor.slots])) for setup in setups)
         return cls((Damage * 2)(*(Damage.from_setup(setup) for setup in setups)),
                    (Int * 2)(*(_WEAPONS.index(setup.weapon) for setup in setups)), ((Int * 4) * 2)(*slots),
-                   RandomState.from_random(Random(seed)),
+                   (Int * 2)(*(setup.sharpness for setup in setups)), RandomState.from_random(Random(seed)),
+                   ProtectionRandom(seed).state,
                    ((c.c_double * 2) * 2)(*((c.c_double * 2)(*(-1 if x is None else x for x in pair))
                                            for pair in latency_ms)), ((Time * 2) * 2)(*((Time * 2)(*pair) for pair in jitter)))
 

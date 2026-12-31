@@ -22,7 +22,7 @@ WEAPONS = tuple(Weapon)
 def training_setups(scheduler):
     duel = scheduler.duel
     return tuple(PlayerSetup(a.movement, b.damage, b.weapon, b.yaw, b.pitch,
-                             b.fall_distance, b.velocity, b.armor)
+                             b.fall_distance, b.velocity, b.armor, b.sharpness)
                  for a, b in zip(duel.clients, duel.server, strict=True))
 
 

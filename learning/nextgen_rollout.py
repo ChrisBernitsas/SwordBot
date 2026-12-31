@@ -140,7 +140,7 @@ class Bout:
 
 
 class Game:
-    def __init__(self, job, learner, frozen, *, other=None, sampled=True, training=False, measure=True, swap_roles=False, terrain=None, terrain_spawns=None, administrative_limit=False, combat_rules=VANILLA):
+    def __init__(self, job, learner, frozen, *, other=None, sampled=True, training=False, measure=True, swap_roles=False, terrain=None, terrain_spawns=None, administrative_limit=False, combat_rules=VANILLA, loadouts=None):
         if job.stratum == "one-hit":
             half = (1.18, 1.45)
             settings = dict(loadouts=(LoadoutOptions(), LoadoutOptions((Armor(),), (2.4, 4.))),
@@ -152,6 +152,8 @@ class Game:
         else:
             half = tuple(x / 2 for x in DISTANCE_BANDS[job.band])
             settings = dict(loadouts=job.loadouts(), role_rtt_ranges=job.rtt)
+        if loadouts is not None:
+            settings["loadouts"] = loadouts
         self.scheduler, seeds, rtt = scenario(job.seed, bool(job.side) ^ swap_roles, 0, TargetingYaw.BODY,
             half_separation=half, yaw_offset=job.yaw, max_ticks=job.tick_limit or 300,
             client_feedback=True, terrain=terrain, terrain_spawns=terrain_spawns,

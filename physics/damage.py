@@ -2,7 +2,8 @@
 
 from dataclasses import dataclass, replace
 from enum import Enum
-from typing import Optional
+from math import ceil
+from typing import Callable, Optional
 
 from physics._math import float32
 from physics.combat_rules import CombatRules, VANILLA
@@ -30,6 +31,7 @@ class MeleeAttacker:
     blind: bool = False
     riding: bool = False
     attack_attribute: Optional[float] = None
+    sharpness: int = 0
 
 
 @dataclass(frozen=True)
@@ -44,6 +46,11 @@ class PlayerDamageState:
     last_damage: float = 0.0
     armor_points: int = 0
     blocking: bool = False
+    protection_epf: int = 0
+
+    def __post_init__(self):
+        if type(self.protection_epf) is not int or self.protection_epf < 0:
+            raise ValueError("expected nonnegative raw Protection EPF")
 
     @property
     def dead(self) -> bool:
@@ -133,12 +140,39 @@ def mitigate_melee_damage(damage: float, *, blocking: bool, armor_points: int) -
     return float32(float32(damage * (25 - armor_points)) / 25.0)
 
 
+class ProtectionRandom:
+    """The Java bounded-int distribution on a separate per-arena stream."""
+
+    def __init__(self, seed: int):
+        self.state = (seed ^ 0x5DEECE66D ^ 0xE9F1B5) & ((1 << 48) - 1)
+
+    def below(self, bound: int) -> int:
+        while True:
+            self.state = (self.state * 0x5DEECE66D + 11) & ((1 << 48) - 1)
+            draw = self.state >> 17
+            if bound & (bound - 1) == 0:
+                return (bound * draw) >> 31
+            if draw < (1 << 31) - ((1 << 31) % bound):
+                return draw % bound
+
+
+def mitigate_protection(damage: float, raw_epf: int, draw: Optional[Callable[[int], int]]) -> float:
+    if not raw_epf or not damage:
+        return damage
+    if draw is None:
+        raise ValueError("enchanted armor requires an explicit Protection RNG")
+    epf = min(25, raw_epf)
+    rolled = min(20, (epf + 1) // 2 + draw(epf // 2 + 1))
+    return float32(float32(damage * (25 - rolled)) / 25.)
+
+
 def resolve_melee_attempt(
     attacker: MeleeAttacker,
     target: PlayerDamageState,
     *,
     valid_target: bool = True,
     rules: CombatRules = VANILLA,
+    protection_draw: Optional[Callable[[int], int]] = None,
 ) -> MeleeResult:
     """Resolve a single attempt, without advancing either timer.
 
@@ -153,6 +187,8 @@ def resolve_melee_attempt(
     critical = critical_eligible(attacker)
     base = attack_damage(attacker.weapon) if attacker.attack_attribute is None else float32(attacker.attack_attribute)
     incoming = float32(base * 1.5) if critical else base
+    # EntityPlayer adds the enchantment modifier after multiplying the base for a crit.
+    incoming = float32(incoming + float32(attacker.sharpness * 1.25))
     kind = classify_hit(target, incoming, rules=rules)
     if kind is HitKind.REJECTED:
         return MeleeResult(target, kind, incoming, critical_eligible=critical)
@@ -161,11 +197,38 @@ def resolve_melee_attempt(
     if kind is HitKind.ADDITIONAL:
         damage = float32(incoming - float32(target.last_damage))
     applied = mitigate_melee_damage(damage, blocking=target.blocking, armor_points=target.armor_points)
+    applied = mitigate_protection(applied, target.protection_epf, protection_draw)
     health = max(0.0, min(float32(target.max_health), float32(float32(target.health) - applied)))
     updated = replace(target, health=health, last_damage=incoming)
     if kind is HitKind.FRESH:
         updated = replace(updated, hurt_resistant_time=target.max_hurt_resistant_time, hurt_time=10)
     return MeleeResult(updated, kind, incoming, applied, critical, attacker.sprinting)
+
+
+@dataclass(frozen=True)
+class FallResult:
+    target: PlayerDamageState
+    kind: HitKind
+    incoming_damage: float
+    applied_damage: float = 0.
+
+    @property
+    def accepted(self) -> bool:
+        return self.kind is not HitKind.REJECTED
+
+def resolve_fall_landing(target: PlayerDamageState, fall_distance: float, *,
+                         protection_draw: Optional[Callable[[int], int]] = None) -> FallResult:
+    """Ordinary solid block landing in Survival, with general Protection only."""
+    incoming = max(0, ceil(float32(float32(fall_distance) - 3.0)))
+    kind = classify_hit(target, incoming)
+    if kind is HitKind.REJECTED:
+        return FallResult(target, kind, incoming)
+    applied = float32(incoming - float32(target.last_damage)) if kind is HitKind.ADDITIONAL else float(incoming)
+    applied = mitigate_protection(applied, target.protection_epf, protection_draw)
+    updated = replace(target, health=max(0., float32(float32(target.health) - applied)), last_damage=float(incoming))
+    if kind is HitKind.FRESH:
+        updated = replace(updated, hurt_resistant_time=target.max_hurt_resistant_time, hurt_time=10)
+    return FallResult(updated, kind, incoming, applied)
 
 
 def tick_hurt_resistance(target: PlayerDamageState) -> PlayerDamageState:

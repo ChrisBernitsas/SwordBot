@@ -257,3 +257,10 @@ The [four-checkpoint CompMC review](COMPMC-FOUR-CHECKPOINT-REVIEW.md) bundles th
 original V2A/V2B and A223/B223 actors, verifies Java inference at all supported CPS
 caps, and compares the two localhost capture cohorts by condition. CompMC
 activation remains scoped to confirmed private Top Fight duels against KDK0.
+
+The [post-overnight terrain plan](BEDWARS-TERRAIN-NEXT.md) prepares a fresh
+dual-profile checkpoint evaluation, mapped solid-block fall damage and opt-in
+Sharpness/Protection kits. The next curriculum preserves flat rehearsal, adds
+longer bounded fights and introduces platforms, bridges and ledges through
+administrative truncation and client-visible terrain observations. Validate the
+new localhost controls and sharded terrain continuation before sustained training.

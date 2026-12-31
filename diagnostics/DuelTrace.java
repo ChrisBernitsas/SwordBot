@@ -116,7 +116,14 @@ public final class DuelTrace {
     }
 
     public static void damageBegin(lf target, ow source, float amount) {
-        if (!active() || !(source.j() instanceof lf)) return;
+        if (!active()) return;
+        if (source == ow.i) {
+            JsonObject event = new JsonObject();
+            event.addProperty("incoming", amount);
+            capture("fall_damage_begin", target.F(), event);
+            return;
+        }
+        if (!(source.j() instanceof lf)) return;
         JsonObject event = new JsonObject();
         event.addProperty("attacker", source.j().F());
         event.addProperty("incoming", amount);
@@ -132,7 +139,14 @@ public final class DuelTrace {
     }
 
     public static void damageEnd(boolean accepted, lf target, ow source) {
-        if (!active() || !(source.j() instanceof lf)) return;
+        if (!active()) return;
+        if (source == ow.i) {
+            JsonObject event = new JsonObject();
+            event.addProperty("accepted", accepted);
+            capture("fall_damage_end", target.F(), event);
+            return;
+        }
+        if (!(source.j() instanceof lf)) return;
         JsonObject event = new JsonObject();
         event.addProperty("attacker", source.j().F());
         event.addProperty("accepted", accepted);

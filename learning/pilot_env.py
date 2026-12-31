@@ -25,6 +25,8 @@ class LoadoutOptions:
     health: tuple[float, float] = (20., 20.)
     weapon: Weapon = Weapon.DIAMOND_SWORD
     weapon_choices: tuple[Weapon, ...] = ()
+    sharpness: int = 0
+    protection_epf: int = 0
 
     def __post_init__(self):
         low, high = self.health
@@ -147,8 +149,9 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
     grounded = tuple(terrain is None or terrain.move(pos, (0., -.01, 0.)).clipped_y for pos in feet)
     setups = tuple(
         PlayerSetup(ClientMovement(feet[i], velocity[i], grounded[i]),
-                    PlayerDamageState(health=health), weapon,
-                    yaw + i * 180 + geometry.uniform(-yaw_offset, yaw_offset) + yaw_bias[i], armor=armor)
+                    PlayerDamageState(health=health, protection_epf=loadouts[i].protection_epf), weapon,
+                    yaw + i * 180 + geometry.uniform(-yaw_offset, yaw_offset) + yaw_bias[i], armor=armor,
+                    sharpness=loadouts[i].sharpness)
         for i, (armor, health, weapon) in enumerate(equipment)
     )
     links = []

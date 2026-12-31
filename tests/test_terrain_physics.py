@@ -6,7 +6,8 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from physics._math import float32
-from physics.damage import Weapon
+from physics.damage import (HitKind, MeleeAttacker, PlayerDamageState, Weapon,
+                            resolve_fall_landing, resolve_melee_attempt)
 from physics.duel import AttackIntent, Duel, DuelAction, DuelConfig, EndReason, PlayerSetup, TargetingYaw
 from physics.geometry import player_bounds
 from physics.movement import ClientMovement, MovementInput, step_movement
@@ -96,6 +97,28 @@ class TerrainReferenceTest(unittest.TestCase):
         self.assertEqual(tie.step().outcome.reason, EndReason.VOID)  # Natural resolution wins a simultaneous cap.
         self.assertIsNone(tie.outcome.winner)
 
+    def test_fall_threshold_overrides_and_enchantments(self):
+        full = PlayerDamageState(armor_points=20, blocking=True)
+        self.assertEqual(resolve_fall_landing(full, 3.).kind, HitKind.REJECTED)
+        self.assertEqual(resolve_fall_landing(full, 3.000001).target.health, 19.)
+        self.assertEqual(resolve_fall_landing(full, 4.).target.health, 19.)
+        self.assertEqual(resolve_fall_landing(full, 4.01).target.health, 18.)
+        resisted = replace(full, hurt_resistant_time=11, last_damage=2., hurt_time=4)
+        self.assertEqual(resolve_fall_landing(resisted, 5.).target, resisted)
+        override = resolve_fall_landing(resisted, 5.5)
+        self.assertEqual((override.kind, override.applied_damage, override.target.hurt_time),
+                         (HitKind.ADDITIONAL, 1., 4))
+        self.assertEqual(resolve_fall_landing(replace(resisted, hurt_resistant_time=10), 5.).target.hurt_time, 10)
+        self.assertTrue(resolve_fall_landing(replace(full, health=1.), 4.).target.dead)
+        protected = replace(full, protection_epf=20)
+        self.assertEqual(resolve_fall_landing(protected, 8., protection_draw=lambda _: 0).applied_damage, 3.)
+        self.assertEqual(resolve_fall_landing(protected, 8., protection_draw=lambda n: n-1).applied_damage, 1.)
+        critical = resolve_melee_attempt(MeleeAttacker(Weapon.DIAMOND_SWORD, on_ground=False,
+                                                       fall_distance=.2, sharpness=1), protected,
+                                         protection_draw=lambda _: 0)
+        self.assertEqual(critical.incoming_damage, 13.25)
+        self.assertAlmostEqual(critical.applied_damage, .855, places=6)
+
     def test_tile_observations_distinguish_unknown_and_hole(self):
         arena = bridge_arena()
         patch = floor_patch(arena, (.25, 4., 3.75), 1, loaded=lambda x, z: x >= 0)
@@ -115,7 +138,7 @@ class NativeTerrainTest(unittest.TestCase):
         cls.addClassCleanup(directory.cleanup)
         cls.library = build(Path(directory.name) / "terrain.so")
 
-    def compare(self, arena, players, frames, ticks, *, first=0, seed=0, deadline=Deadline.TRUNCATE):
+    def compare(self, arena, players, frames, ticks, *, first=0, seed=0, deadline=Deadline.TRUNCATE, expected_health=None):
         deadlines = tuple(50 * MS * i for i in range(1, ticks+1))
         native_frames = tuple(tuple((t, tuple(map(Command.combat, actions))) for t, actions in lane) for lane in frames)
         fixture = Fixture.fight(players, native_frames, deadlines, world=arena, seed=seed, end=deadline,
@@ -136,6 +159,8 @@ class NativeTerrainTest(unittest.TestCase):
                          -3 if expected.truncated else -4)
         self.assertEqual(count, ref.duel._tick)
         self.assertEqual([d.health for d in damage], [p.damage.health for p in ref.duel.server])
+        if expected_health is not None:
+            self.assertEqual(tuple(d.health for d in damage), expected_health)
         for actual, python in zip(state.server, ref.duel.server, strict=True):
             self.assertEqual((actual.grounded, actual.sprinting, actual.sneaking),
                              (python.on_ground, python.sprinting, python.sneaking))
@@ -204,6 +229,23 @@ class NativeTerrainTest(unittest.TestCase):
         self.assertFalse(terrain.admits_spawn((.5,4.,.5)))
         self.assertTrue(terrain.admits_spawn((2.5,5.,.5)))
         self.assertEqual(terrain.move((2.5,5.5,.5),(0.,-.75,0.)).position[1],5.)
+
+    def test_native_fall_damage_and_protected_follow_up(self):
+        arena = Terrain(4, (Platform(-5, -5, 5, 5),))
+        player = replace(spawn(.5, 11., .5, ground=False, weapon=Weapon.DIAMOND_SWORD),
+                         damage=PlayerDamageState(protection_epf=20), sharpness=1)
+        rival = replace(spawn(.5, 4., 2.9, yaw=180., weapon=Weapon.WOOD_SWORD),
+                        damage=PlayerDamageState(armor_points=20, protection_epf=20))
+        waiting = DuelAction(yaw=180., pitch=0.)
+        frames = tuple(tuple((i*50*MS+(p+1)*MS, (waiting if p else DuelAction(
+            yaw=0., pitch=6., attack_presses=int(i >= 16)),))
+                             for i in range(27)) for p in (0, 1))
+        end, hits = self.compare(arena, (player, rival), frames, 26)
+        self.assertEqual(end.reason, EndReason.TRUNCATED)
+        self.assertTrue(any(hit[3] == 2 and hit[6] in (9.25, 13.25) for hit in hits))
+        self.compare(arena, (replace(player, damage=PlayerDamageState(armor_points=20)), rival),
+                     tuple(tuple((t, (waiting,)) for t, _ in lane) for lane in frames), 26,
+                     expected_health=(16.,20.))
 
     def test_native_same_tick_double_void_precedes_cap(self):
         arena = bridge_arena(void_y=-1.)

@@ -57,3 +57,10 @@ Use `--packet-trajectories` with the same layout to test passive S12 motion inde
 ## Verification
 
 Focused tests cover missing support, Y-before-X contact, side collision and recovery from below, cardinal and diagonal edge guards, upward knockback with both stances, real end reasons and native open windows, observation masks, and bootstrapped partial credit. The native comparison includes 32 seeded terrain combat duels with mixed equipment and input schedules, opposing clock order, asymmetric latency and catch-up. It compares packet order, hit results, motion and terminal state against Python. Existing flat-ground suites run alongside these checks. No native throughput benchmark or training run is part of Stage 1.
+
+## Next-stage landing and kit controls
+
+[The next terrain stage](BEDWARS-TERRAIN-NEXT.md#mapped-mechanics-and-validation)
+adds ordinary solid-block landing damage and opt-in enchanted kits in both
+simulators. Its localhost drop controls supplement the bridge validation above.
+Existing flat-ground checkpoints retain their observation and action contracts.

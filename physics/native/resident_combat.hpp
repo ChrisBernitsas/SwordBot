@@ -19,7 +19,7 @@ struct CombatRules {
 
 struct Damage {
     double health, maximum, last;
-    int resistance, max_resistance, hurt, armor, blocking;
+    int resistance, max_resistance, hurt, armor, blocking, protection_epf;
 };
 enum HitKind { Rejected, Additional, Fresh };
 struct Hit {
@@ -32,11 +32,30 @@ inline float weapon_damage(int weapon) {
     return values[weapon];
 }
 
-inline Hit damage(Damage& target, bool admitted, double attribute, bool sprint, bool ground, double fall, const CombatRules& rules = {}) {
+struct ProtectionRandom {
+    std::uint64_t state;
+    int below(int bound) {
+        while (true) {
+            state = (state * 0x5DEECE66DULL + 11) & ((1ULL << 48) - 1);
+            const std::uint64_t draw = state >> 17;
+            if ((bound & (bound - 1)) == 0) return (draw * bound) >> 31;
+            if (draw < (1ULL << 31) - ((1ULL << 31) % bound)) return draw % bound;
+        }
+    }
+};
+
+inline float mitigate_protection(float damage, int raw, ProtectionRandom& random) {
+    if (!raw || !damage) return damage;
+    const int epf = std::min(25, raw);
+    const int rolled = std::min(20, (epf + 1) / 2 + random.below(epf / 2 + 1));
+    return damage * (25 - rolled) / 25.f;
+}
+
+inline Hit damage(Damage& target, bool admitted, double attribute, bool sprint, bool ground, double fall, const CombatRules& rules = {}, int sharpness = 0, ProtectionRandom* protection = nullptr) {
     if (!admitted) return {};
     const bool critical = !ground && static_cast<float>(fall) > 0;
     const float base = static_cast<float>(attribute);
-    const float incoming = critical ? base * 1.5f : base;
+    const float incoming = (critical ? base * 1.5f : base) + sharpness * 1.25f;
     Hit hit{incoming, 0, Rejected, critical, 0};
     if (target.health <= 0 || incoming <= 0) return hit;
     const bool resistant = rules.immunity_ticks
@@ -49,6 +68,7 @@ inline Hit damage(Damage& target, bool admitted, double attribute, bool sprint, 
     float applied = resistant ? incoming - last : incoming;
     if (target.blocking && applied > 0) applied = (1.f + applied) * .5f;
     applied = applied * (25 - target.armor) / 25.f;
+    if (protection) applied = mitigate_protection(applied, target.protection_epf, *protection);
     hit.applied = applied;
     target.health = std::clamp(static_cast<float>(target.health) - applied, 0.f, static_cast<float>(target.maximum));
     target.last = incoming;
@@ -57,6 +77,22 @@ inline Hit damage(Damage& target, bool admitted, double attribute, bool sprint, 
         target.hurt = 10;
     }
     return hit;
+}
+
+inline HitKind fall_landing(Damage& target, double distance, ProtectionRandom& protection) {
+    const float incoming = std::ceil(static_cast<float>(distance) - 3.f);
+    if (target.health <= 0 || incoming <= 0) return Rejected;
+    const bool resistant = target.resistance * 2LL > target.max_resistance;
+    const float last = static_cast<float>(target.last);
+    if (resistant && incoming <= last) return Rejected;
+    const float applied = mitigate_protection(resistant ? incoming - last : incoming,
+                                               target.protection_epf, protection);
+    target.health = std::max(0.f, static_cast<float>(target.health) - applied);
+    target.last = incoming;
+    if (resistant) return Additional;
+    target.hurt = 10;
+    target.resistance = target.max_resistance;
+    return Fresh;
 }
 
 template<class Overlap>

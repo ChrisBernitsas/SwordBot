@@ -192,7 +192,7 @@ class CombatParityTest(unittest.TestCase):
                 for p, b in enumerate(duel.server):
                     d = b.damage
                     self.assertEqual(damage[p].values(), (d.health, d.max_health, d.last_damage,
-                        d.hurt_resistant_time, d.max_hurt_resistant_time, d.hurt_time, d.armor_points, d.blocking))
+                        d.hurt_resistant_time, d.max_hurt_resistant_time, d.hurt_time, d.armor_points, d.blocking, d.protection_epf))
                 # State movement is checked through all generated C03s above; compare the endpoint too.
                 actual = actual_state[1]
                 for p, target in enumerate(duel.server):

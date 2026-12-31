@@ -10,8 +10,8 @@ from physics._math import Vec3, float32
 from physics.attack import AttackTick, ServerPlayer, admits_player_attack, step_attack_input
 from physics.collision import CollisionBody, resolve_player_push
 from physics.damage import (
-    MeleeAttacker, MeleeResult, PlayerDamageState, Weapon, attack_damage, resolve_melee_attempt,
-    tick_hurt_animation, tick_hurt_resistance,
+    HitKind, MeleeAttacker, MeleeResult, PlayerDamageState, ProtectionRandom, Weapon,
+    attack_damage, resolve_fall_landing, resolve_melee_attempt, tick_hurt_animation, tick_hurt_resistance,
 )
 from physics.equipment import Armor
 from physics.geometry import player_bounds
@@ -68,6 +68,13 @@ class PlayerSetup:
     fall_distance: float = 0.0
     server_velocity: Optional[Vec3] = None
     armor: Optional[Armor] = None
+    sharpness: int = 0
+
+    def __post_init__(self):
+        if type(self.sharpness) is not int or not 0 <= self.sharpness <= 5 or (
+            self.sharpness and self.weapon is Weapon.EMPTY_HAND
+        ):
+            raise ValueError("sharpness requires a starting sword and level 0–5")
 
 
 @dataclass(frozen=True)
@@ -106,6 +113,8 @@ class ServerState:
     visible_weapon: Optional[Weapon] = None
     armor: Optional[Armor] = None
     sneaking: bool = False
+    enchanted_weapon: Weapon = Weapon.EMPTY_HAND
+    sharpness: int = 0
 
 
 @dataclass(frozen=True)
@@ -236,7 +245,9 @@ class Duel:
         self._config = config
         self._world = config.terrain if config.terrain is not None else FlatGround(config.floor_height, config.slipperiness)
         self._voided: set[int] = set()
+        self._fall_velocity_pending: set[int] = set()
         self._rng = random.Random(seed)
+        self._protection_rng = ProtectionRandom(seed)
         self._tick = 0
         self._outcome: Optional[Outcome] = None
         self._clients = [
@@ -251,7 +262,8 @@ class Duel:
                         p.movement.on_ground, p.yaw, p.pitch, p.movement.sprinting,
                         p.fall_distance, p.weapon, p.damage, attack_damage(p.weapon), head_yaw=p.yaw,
                         active_use_weapon=p.weapon if p.damage.blocking else None, visible_weapon=p.weapon,
-                        armor=p.armor, sneaking=p.movement.sneaking)
+                        armor=p.armor, sneaking=p.movement.sneaking,
+                        enchanted_weapon=p.weapon, sharpness=p.sharpness)
             for p in setups
         ]
 
@@ -326,6 +338,9 @@ class Duel:
                 ordered.append(report)
                 self._accept_movement(report)
 
+        for player in sorted(self._fall_velocity_pending):
+            self._apply_client_velocity(VelocityUpdate(player, encode_velocity_packet(self._server[player].velocity)))
+        self._fall_velocity_pending.clear()
         return self._finish_tick(ordered)
 
     def _finish_tick(self, ordered) -> TickResult:
@@ -414,19 +429,24 @@ class Duel:
         )
         hit = resolve_melee_attempt(
             MeleeAttacker(weapon=source.weapon, sprinting=source.sprinting, fall_distance=source.fall_distance,
-                          on_ground=source.on_ground, attack_attribute=source.attack_attribute),
+                          on_ground=source.on_ground, attack_attribute=source.attack_attribute,
+                          sharpness=source.sharpness if source.weapon is source.enchanted_weapon else 0),
             target.damage, valid_target=admitted, rules=self._config.combat_rules,
+            protection_draw=self._protection_rng.below,
         )
         self._server[intent.target] = replace(target, damage=hit.target, airborne_dirty=target.airborne_dirty or hit.applies_knockback)
         velocity = None
-        if hit.applies_knockback:
+        if hit.applies_knockback or (hit.accepted and intent.target in self._fall_velocity_pending):
             if hit.base_knockback:
                 motion = melee_knockback(source.feet, target.feet, target.velocity, attacker_yaw=source.yaw,
                                          sprinting=hit.sprint_bonus, overlap_direction=self._overlap_direction,
                                          rules=self._config.combat_rules)
-            else:
+            elif hit.sprint_bonus:
                 motion = add_sprint_knockback(target.velocity, source.yaw, rules=self._config.combat_rules)
-            if hit.sends_velocity:
+            else:
+                motion = target.velocity
+            if hit.sends_velocity or intent.target in self._fall_velocity_pending:
+                self._fall_velocity_pending.discard(intent.target)
                 velocity = VelocityUpdate(intent.target, encode_velocity_packet(motion))
             else:
                 self._server[intent.target] = replace(self._server[intent.target], velocity=motion)
@@ -480,19 +500,33 @@ class Duel:
         return MovementReport(player, movement.position, movement.on_ground, state.yaw, state.pitch,
                               sprint_change, sneak_change)
 
-    def _accept_movement(self, report: MovementReport, *, scheduled: bool = False) -> None:
+    def _accept_movement(self, report: MovementReport, *, scheduled: bool = False) -> bool:
         player = report.player
         state = self._server[player]
         neighbor = self._server[1 - player]
         self._server[player], self._server[1 - player] = apply_server_movement(
             state, neighbor, report, self._world,
         )
+        fresh_hurt = False
+        if report.on_ground and state.fall_distance > 3.:
+            current = self._server[player]
+            result = resolve_fall_landing(current.damage, state.fall_distance,
+                                          protection_draw=self._protection_rng.below)
+            self._server[player] = replace(current, damage=result.target)
+            fresh_hurt = result.kind is HitKind.FRESH
+            if fresh_hurt:
+                self._fall_velocity_pending.add(player)
+            if result.accepted and not scheduled:
+                self._apply_client_health(player, result.target.health)
+                if fresh_hurt:
+                    self._apply_client_hurt(player, result.target.hurt_time)
         if self._config.terrain is not None and report.feet[1] < self._config.terrain.void_y:
             current = self._server[player]
             self._server[player] = replace(current, damage=replace(current.damage, health=0.))
             self._voided.add(player)
             if not scheduled:
                 self._apply_client_health(player, 0.)
+        return fresh_hurt
 
 
 def validate_action(action: DuelAction) -> None:
@@ -537,7 +571,7 @@ def apply_server_movement(
                      zip((moved.clipped_x, moved.clipped_y, moved.clipped_z), velocity, strict=True))
     fall_distance = 0.0 if report.on_ground else state.fall_distance
     if not report.on_ground and delta[1] < 0.0:
-        fall_distance = float32(fall_distance + float32(-delta[1]))
+        fall_distance = float32(fall_distance - delta[1])
     damage = tick_hurt_animation(state.damage)
     active_use = state.active_use_weapon
     if active_use is not None and active_use is not state.weapon:

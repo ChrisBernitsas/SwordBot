@@ -45,8 +45,9 @@ struct Command {
 };
 struct CombatSeed {
     swordbot::Damage damage[2];
-    int weapon[2], armor[2][4]; // -1 denotes unknown armor
+    int weapon[2], armor[2][4], sharpness[2]; // -1 denotes unknown armor
     swordbot::OverlapRandom random;
+    std::uint64_t protection_random;
     double latency_ms[2][2];
     Time jitter[2][2];
 };
@@ -57,6 +58,8 @@ struct CombatSide {
     swordbot::Damage damage;
     int selected, visible, active, own_weapon, sent_weapon, remote_weapon;
     double attribute, health, sent_health;
+    int enchanted_weapon, sharpness;
+    bool fall_velocity_pending = false;
     int own_hurt, remote_hurt, miss = 0, right_delay = 0;
     bool blocking, remote_blocking, pending_block, replaced = false;
     bool sent_sprint, sent_sneak;
@@ -69,6 +72,7 @@ struct CombatSide {
 struct Combat {
     CombatSide side[2];
     swordbot::OverlapRandom random;
+    swordbot::ProtectionRandom protection;
     int outcome = -2; // -4 draw, -3 truncated, -2 running, -1 legacy timeout, 0/1 winner
     int end_reason = 0; // running, melee death, void death, timeout, truncation
     bool voided = false;
@@ -262,7 +266,7 @@ bool handle_move(Server& state, Server& neighbor, const Packet& report, const sw
                                      state.sneaking && state.grounded);
     for (int i = 0; i < 3; ++i) if (moved.clipped[i]) velocity[i] = 0.;
     if (report.grounded) state.fall = 0;
-    else if (dy < 0) state.fall = static_cast<float>(state.fall + static_cast<float>(-dy));
+    else if (dy < 0) state.fall = static_cast<float>(state.fall - dy);
     state.feet = feet;
     state.velocity = velocity;
     state.yaw = yaw;
@@ -394,6 +398,7 @@ public:
             a.combat = combat;
             *a.combat = Combat{};
             a.combat->random = seed.random;
+            a.combat->protection.state = seed.protection_random;
             if (link) {
                 a.link_rng = link;
                 for (int p : {0, 1}) std::copy_n(seed.jitter[p], 2, a.jitter[p]);
@@ -406,6 +411,8 @@ public:
                 c.remote_weapon = seed.weapon[1-p];
                 c.active = d.blocking ? weapon : -1;
                 c.attribute = swordbot::weapon_damage(weapon);
+                c.enchanted_weapon = weapon;
+                c.sharpness = seed.sharpness[p];
                 c.health = c.sent_health = d.health;
                 c.own_hurt = d.hurt;
                 c.remote_hurt = seed.damage[1-p].hurt;
@@ -624,15 +631,20 @@ public:
                 reach_squared = 9.;
         }
         const bool admitted = source_combat.damage.health > 0 && dx*dx + dy*dy + dz*dz < reach_squared;
+        const int sharpness = source_combat.selected == source_combat.enchanted_weapon ? source_combat.sharpness : 0;
         const auto hit = swordbot::damage(target_combat.damage, admitted, source_combat.attribute,
-                                          source.sprinting, source.grounded, source.fall, a.plan.combat_rules);
+                                          source.sprinting, source.grounded, source.fall, a.plan.combat_rules, sharpness, &a.combat->protection);
+        const bool send_velocity = hit.kind == swordbot::Fresh ||
+            (hit.kind != swordbot::Rejected && target_combat.fall_velocity_pending);
         Vec wire{};
-        if (hit.kind == swordbot::Fresh || hit.sprint) {
-            a.tracking[target].dirty = true;
+        if (send_velocity || hit.sprint) {
+            a.tracking[target].dirty |= hit.kind == swordbot::Fresh || hit.sprint;
             const auto velocity = swordbot::knockback(source.feet, victim.feet, victim.velocity, source.yaw, hit,
                                                       [&] { return a.combat->random.direction(); }, a.plan.combat_rules);
-            if (hit.kind == swordbot::Fresh) wire = swordbot::encode_velocity(velocity);
-            else victim.velocity = velocity;
+            if (send_velocity) {
+                wire = swordbot::encode_velocity(velocity);
+                target_combat.fall_velocity_pending = false;
+            } else victim.velocity = velocity;
         }
         if (hit.sprint) {
             source.velocity[0] *= .6;
@@ -645,8 +657,8 @@ public:
         if (hit.kind == swordbot::Fresh) {
             inbound(a, now, {.type=OwnHurt, .player=target, .flag=target_combat.damage.hurt}, delays, log);
             inbound(a, now, {.type=RemoteHurt, .player=player, .flag=target_combat.damage.hurt}, delays, log);
-            inbound(a, now, {.feet=wire, .type=Velocity, .player=target}, delays, log);
         }
+        if (send_velocity) inbound(a, now, {.feet=wire, .type=Velocity, .player=target}, delays, log);
     }
 
     void server(Arena& a, Time now, const Time* delays, bool log) {
@@ -662,6 +674,9 @@ public:
             if (packet.type == Attack) {
                 attack(a, entry, now, delays, log);
             } else if (packet.type == Move) {
+                const double fall_distance = state.fall;
+                bool fresh_fall = false;
+                double health_report = c ? c->damage.health : 0.;
                 if (alive && a.plan.tracker) {
                     auto& lane = a.tracking[player];
                     lane.server_head = state.yaw;
@@ -681,14 +696,22 @@ public:
                     }
                     c->visible = c->selected;
                     c->attribute = swordbot::weapon_damage(c->selected);
+                    if (packet.grounded && fall_distance > 3. &&
+                        swordbot::fall_landing(c->damage, fall_distance, a.combat->protection) == swordbot::Fresh) {
+                        fresh_fall = c->fall_velocity_pending = true;
+                    }
                     if (a.terrain.enabled && state.feet[1] < a.plan.void_y) {
-                        c->damage.health = 0.;
+                        c->damage.health = health_report = 0.;
                         a.combat->voided = true;
                     }
                 }
-                if (c && c->damage.health != c->sent_health) {
-                    c->sent_health = c->damage.health;
+                if (c && health_report != c->sent_health) {
+                    c->sent_health = health_report;
                     inbound(a, now, {.feet={c->sent_health, 0, 0}, .type=Health, .player=player}, delays, log);
+                }
+                if (c && fresh_fall) {
+                    inbound(a, now, {.type=OwnHurt, .player=player, .flag=c->damage.hurt}, delays, log);
+                    inbound(a, now, {.type=RemoteHurt, .player=other, .flag=c->damage.hurt}, delays, log);
                 }
             } else if (alive) {
                 if (packet.type == SprintFlag) state.sprinting = packet.flag;
@@ -720,9 +743,13 @@ public:
                 combat.end_reason = a.plan.deadline_kind == 2 ? 4 : 3;
             }
         }
-        if (a.plan.tracker) {
-            track_server(a, a.plan.first_player, now, delays, log);
-            track_server(a, 1 - a.plan.first_player, now, delays, log);
+        for (const int player : {a.plan.first_player, 1 - a.plan.first_player}) {
+            if (a.plan.tracker) track_server(a, player, now, delays, log);
+            if (a.combat && a.combat->side[player].fall_velocity_pending) {
+                const auto wire = swordbot::encode_velocity(a.state.server[player].velocity);
+                inbound(a, now, {.feet=wire, .type=Velocity, .player=player}, delays, log);
+                a.combat->side[player].fall_velocity_pending = false;
+            }
         }
         record(a, now, {-1, -1, {}}, ServerTick, log);
         deliver(a, now, log);
@@ -1160,7 +1187,7 @@ public:
 }
 
 extern "C" {
-int swordbot_wave_abi() { return 9; }
+int swordbot_wave_abi() { return 10; }
 
 // Isolated recorded-boundary probes. These call the same kernels as the
 // free-running wave and never feed observations into it.
