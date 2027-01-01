@@ -28,8 +28,11 @@ from physics.combat_rules import VANILLA
 def model_for(state, radius):
     base = hydrate_weights(state,None)
     learner = Lineage(state["seed"],base.spec,state["critic"],1,1,1)
+    if "terrain" in state:
+        attach_terrain(learner,radius)
     learner.restore(state)
-    attach_terrain(learner,radius)
+    if "terrain" not in state:
+        attach_terrain(learner,radius)
     return learner
 
 

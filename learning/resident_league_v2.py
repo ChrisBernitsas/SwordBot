@@ -230,6 +230,8 @@ def main():
         learners.append(learner)
         if a.resident_source:
             name = f"{label}223" if int(state["ticks"] / 1e6 + .5) == 223 else f"{label}-source"
+            if name in prior_archive:
+                name = f"{a.resident_source.name}-{name}-{source_iterations['AB'.index(label)]:05d}"
             anchors[name] = actor
             frozen_path = (a.output/"archive"/f"reference-{name}.pt").resolve()
             atomic_save(terrain_manifest(dict(actor=actor.state_dict(),schema=state["schema"]),actor)

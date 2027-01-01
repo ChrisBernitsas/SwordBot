@@ -307,3 +307,10 @@ additional decisions per lineage after the live bridge follow-up. Bounded-court
 performance improved, while flat retention and sampled action efficiency were
 mixed. Assess fixed retention and platform recovery before any Stage 1 run or
 checkpoint promotion. The final promotion holdout remains sealed.
+
+The [wide-platform Stage 1 pilot](COMBAT-STAGE1-PILOT.md) completed 12,042,240
+additional decisions per lineage from the admitted Stage 0 update-576
+bundle. Keep A-q2 and B-final frozen. The endpoints pass the sampled
+wide-platform recovery targets, but A fails fresh original-reference
+low-CPS retention. Hold narrow bridges and the major overnight run for
+the next fixed retention and contested-edge review.
