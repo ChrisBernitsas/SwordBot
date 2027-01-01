@@ -314,3 +314,8 @@ bundle. Keep A-q2 and B-final frozen. The endpoints pass the sampled
 wide-platform recovery targets, but A fails fresh original-reference
 low-CPS retention. Hold narrow bridges and the major overnight run for
 the next fixed retention and contested-edge review.
+
+The [staged terrain overnight plan](COMBAT-TERRAIN-OVERNIGHT.md) selects
+A Stage 1 endpoint 245 and frozen B-final from a fresh sampled checkpoint
+comparison. Wide-platform repeated recovery still gates bridges. Use the
+documented preview and wait for explicit approval before launching.

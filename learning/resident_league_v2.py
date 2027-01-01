@@ -21,6 +21,7 @@ from learning.nextgen_pilot import evaluation_jobs, references
 from learning.nextgen_rollout import play_cohort
 from learning.bedwars_terrain_curriculum import TerrainCurriculum
 from learning.terrain_actor import attach_terrain, terrain_manifest
+from learning.terrain_overnight import GATE_SEED, GateState, OvernightReviews
 from learning.sustained_overnight import AuditGame
 from learning.sustained_resume import digest, read_resume
 from learning.sustained_v2 import Lineage, atomic_save
@@ -112,12 +113,14 @@ def resident_source(run, original, cuts=None):
 
 
 def main():
+    invoked = monotonic()
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source",type=Path)
     p.add_argument("output",type=Path)
     p.add_argument("--library",required=True,type=Path)
     p.add_argument("--artifact-root",type=Path,help="directory containing shared local frozen references")
     p.add_argument("--resident-source", type=Path, help="finished resident run to initialize actor, critic and optimizers")
+    p.add_argument("--resident-source-b", type=Path, help="optional different completed source for lineage B")
     p.add_argument("--resident-cuts", nargs=2, type=int, metavar=("A", "B"),
                    help="select different complete resident checkpoint iterations per lineage")
     p.add_argument("--synchronize-blocking", action="store_true", help="close implicit local use invalidation through the simulated FIFO")
@@ -141,19 +144,34 @@ def main():
     p.add_argument("--terrain-limit",type=int,default=1800)
     p.add_argument("--p4-script-weight",type=int,default=1)
     p.add_argument("--enchanted-kits",action="store_true")
+    p.add_argument("--stage-gate-references", type=Path,
+                   help="enable staged overnight mode using a completed independent comparison directory")
+    p.add_argument("--first-gate-seconds", type=int, default=900)
+    p.add_argument("--gate-every-seconds", type=int, default=2700)
     p.add_argument("--execute",action="store_true")
     a = p.parse_args()
     if min(a.width,a.length,a.threads,a.iterations,a.seconds,a.checkpoint_every,a.eval_every,a.eval_pairs) < 1 or (
             a.workers < 2 or a.width % a.workers):
         p.error("positive bounds and a width divisible by at least two workers are required")
-    if a.resident_cuts and a.resident_source is None:
+    if (a.resident_cuts or a.resident_source_b) and a.resident_source is None:
         p.error("--resident-cuts requires --resident-source")
+    if a.resident_source_b and a.resident_cuts is None:
+        p.error("select both --resident-cuts with --resident-source-b")
+    if a.stage_gate_references and (
+            a.terrain_stage != 1 or not a.synchronize_blocking or not a.unbreakable_equipment
+            or a.profile != "vanilla" or min(a.first_gate_seconds,a.gate_every_seconds) < 1
+            or a.first_gate_seconds >= a.seconds):
+        p.error("staged mode requires vanilla Stage 1, both integrity rules, and a gate before the time cap")
+    if a.stage_gate_references:
+        a.stage_gate_references = a.stage_gate_references.resolve()
     if a.p4_script_weight < 1 or (a.p4_script_weight != 1 and a.terrain_stage is None):
         p.error("use a positive P4 weight and an explicit terrain curriculum stage for overrides")
     if a.enchanted_kits and a.terrain_stage is None:
         p.error("enchanted kits require an explicit terrain curriculum stage")
     configure = (None if a.terrain_stage is None else
                  TerrainCurriculum(a.terrain_stage,a.terrain_limit,a.enchanted_kits,a.p4_script_weight))
+    if a.resident_source_b:
+        a.resident_source_b = a.resident_source_b.resolve()
     if a.artifact_root:
         a.source,a.output,a.library = a.source.resolve(),a.output.resolve(),a.library.resolve()
         if a.resident_source:
@@ -171,7 +189,20 @@ def main():
         if [state["ticks"] for state in resume.states] != [state["ticks"] for state,_ in weights]:
             p.error("source continuation counters and anchor checkpoints differ")
     else:
-        states, prior_archive, cuts = resident_source(a.resident_source, a.source, a.resident_cuts)
+        primary_cuts = (a.resident_cuts[0],)*2 if a.resident_source_b else a.resident_cuts
+        states, prior_archive, cuts = resident_source(a.resident_source, a.source, primary_cuts)
+        if a.resident_source_b:
+            cut_b = a.resident_cuts[1]
+            other_states, other_archive, other_paths = resident_source(a.resident_source_b, a.source, (cut_b,cut_b))
+            for name,path in other_archive.items():
+                if name in prior_archive and prior_archive[name] != path:
+                    alternate = f"{a.resident_source_b.name}/{name}"
+                    if alternate in prior_archive and prior_archive[alternate] != path:
+                        raise ValueError(f"conflicting historical archive {alternate}")
+                    prior_archive[alternate] = path
+                else:
+                    prior_archive[name] = path
+            states[1], cuts[1] = other_states[1], other_paths[1]
         if [s["seed"] for s in states] != [s["seed"] for s in resume.states]:
             p.error("resident and sustained lineage seeds differ")
         weights = [(s, hydrate_weights(s, None)) for s in states]
@@ -189,6 +220,18 @@ def main():
     source_iterations = [int(cut.stem.split("-")[-1]) for cut in cuts] if a.resident_source else []
     # A process restart builds a new arena bank; in-flight queues are not serialized.
     arena_seed = a.seed ^ int(cut_hashes[0][:12], 16) if cut_hashes and a.profile != "vanilla" else a.seed
+    gate_state = reviews = None
+    gate_refs = {}
+    if a.stage_gate_references:
+        comparison = a.stage_gate_references
+        for filename in ("plan.json","duels.jsonl","edge.jsonl"):
+            if not (comparison/filename).is_file():
+                p.error(f"missing independent review artifact {comparison/filename}")
+        compared_models = json.loads((comparison/"plan.json").read_text())["models"]
+        gate_refs = {k:compared_models[k] for k in ("A-start","B-start","A223","B223")}
+        for path in gate_refs.values():
+            load_actor(Path(path),None)
+        gate_state = GateState(configure.stage,configure.rehearsal)
     manifest = dict(vars(a),source=str(a.source.resolve()),output=str(a.output.resolve()),
                     library=str(a.library.resolve()),library_sha256=digest(a.library),
                     decisions_per_lineage=target,
@@ -203,10 +246,14 @@ def main():
                     source_iteration=0 if not source_iterations else
                         source_iterations[0] if len(set(source_iterations)) == 1 else None,
                     arena_seed=arena_seed,
-                    evaluation_cells_per_profile=12*(len(panel)+(2 if a.resident_source else 0)),
+                    evaluation_cells_per_profile=0 if gate_state else 12*(len(panel)+(2 if a.resident_source else 0)),
                     evaluation_cells_by_court={
                         f"stage-{configure.stage}":8*(len(panel)+(2 if a.resident_source else 0))
                     } if a.terrain_panel and configure else {},
+                    resident_source_b=str(a.resident_source_b) if a.resident_source_b else None,
+                    stage_gate_references=str(a.stage_gate_references) if a.stage_gate_references else None,
+                    gate_seed=GATE_SEED if gate_state else None,
+                    gate_reference_sha256={k:digest(Path(v)) for k,v in gate_refs.items()},
                     independent_eval_seed=a.eval_seed,mix=[55,20,5,10,10],caps=[50,30,20])
     print(json.dumps(manifest,indent=2),flush=True)
     if not a.execute:
@@ -231,15 +278,17 @@ def main():
         if a.resident_source:
             name = f"{label}223" if int(state["ticks"] / 1e6 + .5) == 223 else f"{label}-source"
             if name in prior_archive:
-                name = f"{a.resident_source.name}-{name}-{source_iterations['AB'.index(label)]:05d}"
+                selected_run = (a.resident_source_b or a.resident_source) if label == "B" else a.resident_source
+                name = f"{selected_run.name}-{name}-{source_iterations['AB'.index(label)]:05d}"
             anchors[name] = actor
             frozen_path = (a.output/"archive"/f"reference-{name}.pt").resolve()
             atomic_save(terrain_manifest(dict(actor=actor.state_dict(),schema=state["schema"]),actor)
                         if "terrain" in state else actor.state_dict(),frozen_path)
             prior_archive[name] = frozen_path
     frozen = {k:load_snapshot(v) for k,v in references().items()}
-    started = monotonic()
+    started = invoked if gate_state else monotonic()
     stop = False
+    stagnation = False
 
     def request_stop(*_):
         nonlocal stop
@@ -249,12 +298,14 @@ def main():
     signal.signal(signal.SIGINT,request_stop)
 
     def stopping():
-        return stop or (a.output/"STOP").exists() or monotonic()-started >= a.seconds
+        return stop or stagnation or (a.output/"STOP").exists() or monotonic()-started >= a.seconds
 
     def save(iteration, published):
         path = a.output/"archive"/f"round-{iteration:05}.pt"
         atomic_save(dict(iteration=iteration, lineages=[terrain_manifest(s.state(),s.actor) for s in learners],
-                         published={k:str(v) for k,v in published.items()}), path)
+                         published={k:str(v) for k,v in published.items()},
+                         **(dict(gate_state=asdict(gate_state),elapsed=monotonic()-started,
+                                 decisions_per_lineage=decisions, arena_seed=arena_seed) if gate_state else {})), path)
         return path
 
     def evaluation(iteration):
@@ -265,17 +316,30 @@ def main():
                 evaluate(learners,frozen,evaluations,summaries,iteration,a.eval_pairs,stopping,a.eval_seed+100_000,
                          anchors,profile,profile_rules[profile],panel,configure)
 
+    if gate_state:
+        reviews = OvernightReviews(a.output,{k:gate_refs.pop(k) for k in ("A-start","B-start")},
+                                   gate_refs,a.artifact_root or str(Path.cwd()),
+                                   asdict(profile_rules[a.profile]),a.workers)
+
     with ExitStack() as stack:
         log = stack.enter_context((a.output/"progress.jsonl").open("x",buffering=1))
         evaluations = stack.enter_context((a.output/"evaluation.jsonl").open("x",buffering=1))
         summaries = stack.enter_context((a.output/"evaluation-summary.jsonl").open("x",buffering=1))
-        pools = [stack.enter_context(ShardedCollector(a.source,a.library,learner.actor,a.width,a.length,a.workers,
-                  lineage=i,seed=arena_seed+i,mixed=True,peer=learners[1-i].actor,initial_archives=prior_archive,
-                  combat_rules=profile_rules[a.profile],configure=configure)) for i,learner in enumerate(learners)]
+        pool_context = stack.enter_context(ExitStack())
+
+        def open_pools():
+            return [pool_context.enter_context(ShardedCollector(a.source,a.library,learner.actor,a.width,a.length,
+                      a.workers,lineage=i,seed=arena_seed+i,mixed=True,peer=learners[1-i].actor,
+                      initial_archives=published,combat_rules=profile_rules[a.profile],configure=configure))
+                    for i,learner in enumerate(learners)]
+
         published = dict(prior_archive)
         iteration = decisions = 0
+        pools = open_pools()
         save(iteration, published)
-        evaluation(iteration)
+        next_gate = a.first_gate_seconds
+        if not gate_state:
+            evaluation(iteration)
         while decisions < target and not stopping():
             length = min(a.length, (target-decisions)//a.width)
             # Both rollouts sample from the same generation of the two policies.
@@ -296,7 +360,9 @@ def main():
             for s in learners:
                 s.train_seconds += span/2
             print(json.dumps(dict(kind="round",iteration=iteration,seconds=monotonic()-started,
-                                  ticks_per_second=sum(b.ticks for b in batches)/span)),file=log)
+                                  ticks_per_second=sum(b.ticks for b in batches)/span,
+                                  decisions_per_second=2*a.width*length/span,
+                                  **(dict(stage=gate_state.stage,rehearsal=gate_state.rehearsal) if gate_state else {}))),file=log)
             if iteration % a.checkpoint_every == 0:
                 for i,s in enumerate(learners):
                     label = f'league-{"AB"[i]}-{iteration:05}'
@@ -307,13 +373,34 @@ def main():
                                 if configure is not None else s.actor.state_dict(),path)
                     published[label] = path
                 save(iteration, published)
-            if iteration % a.eval_every == 0 and not stopping():
+            if gate_state and monotonic()-started >= next_gate and not stopping():
+                checkpoint = save(iteration,published)
+                tested_stage = gate_state.stage
+                metrics = reviews.run(tested_stage,iteration,checkpoint,stopping)
+                if metrics is not None:
+                    decision = gate_state.update(metrics)
+                    stagnation = decision == "stagnation"
+                    print(json.dumps(dict(kind="gate",iteration=iteration,stage=tested_stage,
+                                          next_stage=gate_state.stage,rehearsal=gate_state.rehearsal,
+                                          decision=decision,metrics=metrics)),file=log)
+                    next_gate = monotonic()-started + a.gate_every_seconds
+                    if decision in ("advance","more-rehearsal") and not stopping():
+                        configure = replace(configure,stage=gate_state.stage,rehearsal=gate_state.rehearsal)
+                        # A curriculum change starts new queues. Use a fresh
+                        # deterministic segment seed to avoid replaying arenas.
+                        arena_seed = (manifest["arena_seed"] << 32) + iteration
+                    save(iteration,published)
+                    if decision in ("advance","more-rehearsal") and not stopping():
+                        pool_context.close()
+                        pools = open_pools()
+            elif not gate_state and iteration % a.eval_every == 0 and not stopping():
                 evaluation(iteration)
         save(iteration, published)
-        if iteration % a.eval_every and not stopping():
+        if not gate_state and iteration % a.eval_every and not stopping():
             evaluation(iteration)
         print(json.dumps(dict(kind="finished",iteration=iteration,decisions_per_lineage=decisions,matched=decisions==target,
                               reason=("budget" if decisions == target else
+                                      "stagnation" if stagnation else
                                       "stop" if stop or (a.output/"STOP").exists() else "time"),
                               seconds=monotonic()-started)),file=log)
 

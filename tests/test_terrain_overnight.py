@@ -1,0 +1,71 @@
+import unittest
+
+from learning.combat_stage1_review import CAPS, RIVALS
+from learning.native_pool_league import mixed_league_job
+from learning.terrain_overnight import GateState, PATIENCE, course_check, recovery_check, retention_check
+
+
+def metric(passes=True):
+    return dict(passes=passes, retention=dict(passes=passes,low_delta=0),
+                single=dict(passes=True,rate=1), repeated=dict(passes=True,rate=1),
+                courses=dict(platform=dict(passes=True,score=.7)))
+
+
+class TerrainOvernightTest(unittest.TestCase):
+    def test_both_lineages_must_pass_twice_and_failure_breaks_streak(self):
+        gate = GateState(1,10)
+        passed = {"A":metric(),"B":metric()}
+        self.assertEqual(gate.update(passed),"hold")
+        self.assertEqual(gate.update(dict(passed,B=metric(False))),"more-rehearsal")
+        self.assertEqual((gate.stage,gate.rehearsal,gate.streak),(1,15,0))
+        for stage in (2,3):
+            self.assertEqual(gate.update(passed),"hold")
+            self.assertEqual(gate.update(passed),"advance")
+            self.assertEqual(gate.stage,stage)
+        self.assertEqual(gate.update(passed),"hold")
+        self.assertEqual(gate.update(passed),"hold")
+        self.assertEqual(gate.stage,3)
+
+    def test_rehearsal_is_bounded_and_stagnation_stops(self):
+        gate = GateState(1,10)
+        failed = {"A":metric(False),"B":metric(False)}
+        self.assertEqual(gate.update(failed),"more-rehearsal")
+        self.assertEqual(gate.update(failed),"more-rehearsal")
+        for _ in range(PATIENCE-2):
+            self.assertEqual(gate.update(failed),"hold")
+        self.assertEqual(gate.update(failed),"stagnation")
+        self.assertEqual((gate.stage,gate.rehearsal),(1,20))
+        for seed in range(250):
+            normal = mixed_league_job(seed,0,(),rehearsal=10).stratum
+            more = mixed_league_job(seed,0,(),rehearsal=20).stratum
+            # Current self/peer alone donates mass. Archive, specialty and
+            # scripted categories keep their shares but can move to new seeds.
+            self.assertIn(normal,("current","archive","specialist","script","rehearsal"))
+            if normal == "rehearsal":
+                self.assertEqual(more,"rehearsal")
+
+    def test_calibration_and_sample_requirements(self):
+        rows = [dict(label=name,repeat=True,trial=i,side=0,
+                     void=name=="idle",recovered=name=="inward" or i<15)
+                for i in range(25) for name in ("idle","inward","A")]
+        self.assertFalse(recovery_check(rows,"A",False)["passes"])
+        self.assertTrue(recovery_check(rows,"A",True)["passes"])
+        self.assertFalse(recovery_check([r for r in rows if r["trial"]<23],"A",True)["passes"])
+        self.assertFalse(recovery_check([r for r in rows if r["label"]!="inward" or r["trial"]<15],"A",True)["passes"])
+
+    def test_failed_single_low_cap_blocks_advancement(self):
+        original = [dict(cap=cap,rival=rival,outcome="win")
+                    for cap in CAPS for rival in RIVALS for _ in range(24)]
+        candidate = [dict(row,outcome="loss") if i<9 else row for i,row in enumerate(original)]
+        check = retention_check(candidate,original)
+        self.assertGreater(check["low_delta"],-.05)
+        self.assertFalse(check["passes"])
+
+    def test_course_gate_counts_voids_and_scores(self):
+        original = [dict(outcome="win",stats={})]*96
+        good = [dict(outcome="win",stats={})]*92
+        void = dict(outcome="loss",stats={"own_void":1,"own_void_no_recent_melee":1})
+        self.assertTrue(course_check(good+[void]*4,original,"platform")["passes"])
+        self.assertFalse(course_check(good+[void]*5,original,"platform")["passes"])
+        self.assertFalse(course_check(good,original,"bridge")["passes"])
+        self.assertTrue(course_check(good+[void]*4,[],"bridge")["passes"])

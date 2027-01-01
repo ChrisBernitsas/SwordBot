@@ -75,9 +75,9 @@ class ActiveArchive:
         return self.cache[label]
 
 
-def mixed_league_job(seed, seat, active, *, p4_weight=1):
+def mixed_league_job(seed, seat, active, *, p4_weight=1, rehearsal=10):
     rng = Random(seed ^ 0xC21626)
-    group = rng.choices(("current","archive","specialist","script","rehearsal"),(55,20,5,10,10))[0]
+    group = rng.choices(("current","archive","specialist","script","rehearsal"),(65-rehearsal,20,5,10,rehearsal))[0]
     if group == "current":
         rival = rng.choice(("self","peer"))
     elif group == "archive":
@@ -117,7 +117,8 @@ class PoolLeague:
         seat = (seat_slot + number) % 2
         if self.mixed:
             job = mixed_league_job(seed,seat,self.archive.active,
-                                   p4_weight=getattr(self.configure,"p4_script_weight",1))
+                                   p4_weight=getattr(self.configure,"p4_script_weight",1),
+                                   rehearsal=getattr(self.configure,"rehearsal",10))
         else:
             job = training_job(seed,seat,self.stage,"peer" if self.peer is not None else None,self.archive.active)
         if job.rival == "self":
