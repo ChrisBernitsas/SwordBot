@@ -62,9 +62,9 @@ This builds and installs the bot plus recorder in OneClient's **1.8.9 Fabric** p
    tp Bot -443.5 4 -610.5 180 0
    ```
 
-2. Press **J** on Lunar and on OneClient. Check each shows **Recording to …**. In OneClient press **N** until chat shows **Fixed rule (body-yaw clients)**. Starting at Medium that takes three presses.
-3. Press **B** on OneClient, then switch directly to Lunar with **Command+Tab**. Leave OneClient in gameplay. An Escape menu makes the bot release its controls. Fight one round, with no gear changes or healing mid-fight.
-4. Stop each recording with **J** while it is active. If a death or respawn already stopped the file, keep it and avoid accidentally starting another. Stop the OneClient bot with **B**, then type `stop` in the server console when done. Save the two displayed client filenames and the `recordings/duel.*/server.jsonl` path printed at startup. Keep all raw captures locally.
+2. Press **J** on Lunar and on OneClient. Check each shows **Recording to …**. In OneClient open **F12** and cycle **Local difficulty** to **Fixed rule**. Close the menu.
+3. Press **F8** on OneClient, then switch directly to Lunar with **Command+Tab**. Leave OneClient in gameplay. An Escape menu makes the bot release its controls. Fight one round, with no gear changes or healing mid-fight.
+4. Stop each recording with **J** while it is active. If a death or respawn already stopped the file, keep it and avoid accidentally starting another. Stop the OneClient bot with **F8**, then type `stop` in the server console when done. Save the two displayed client filenames and the `recordings/duel.*/server.jsonl` path printed at startup. Keep all raw captures locally.
 
 Later, close both games and use `python3 -B -m diagnostics.click_burst deploy --launch` to restore the lab JARs for automated experiments.
 
@@ -388,10 +388,11 @@ uses a separate disposable world with passive recording.
 
 ### OneClient combat HUDs
 
-On the verified loopback connection, F7 toggles keystrokes, Shift+F7 toggles the
-separate diagnostics panel, and Alt/Option+F7 toggles combat statistics. Control+F7 opens
-the unified HUD editor. In Minecraft Controls under SwordBot, bind **Open SwordBot HUD
-editor** to use a single custom key. Some Mac keyboards require Fn to send F7.
+Open **F12 → HUD layout and visibility** on the verified loopback connection. Use
+**Visibility** for the three independent panels. Rebind **Open SwordBot settings**
+or **Enable or disable SwordBot** under Minecraft Controls → SwordBot. The default toggle
+is **F8** for standalone localhost and authorized private sessions. Managed
+localhost sessions use `/round` on Lunar. The recorder keeps its separate **J** key.
 
 In **Layout**, drag a panel and use its highlighted lower-right corner to resize it.
 **Visibility** toggles each panel and individual keystroke or statistics rows. Escape

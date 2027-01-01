@@ -34,19 +34,13 @@ public class SwordBot {
     private final BotBrain fixedBrain = new BotBrain(System.nanoTime());
     private boolean fixedRule, practiceRound;
     private final PracticeHacker practice = new PracticeHacker(System.nanoTime());
-    private final KeyBinding toggleKey = new KeyBinding("Toggle sword bot", Keyboard.KEY_B, "SwordBot");
+    private final KeyBinding toggleKey = new KeyBinding("Enable or disable SwordBot", Keyboard.KEY_F8, "SwordBot");
     private final CombatHud hud = new CombatHud(mc);
     private final KeyBinding hudEditor = new KeyBinding("Open SwordBot settings", Keyboard.KEY_F12, "SwordBot");
-    private final KeyBinding hudKey = new KeyBinding("Toggle local combat input HUD", Keyboard.KEY_F7, "SwordBot");
-    private final KeyBinding levelKey = new KeyBinding("Bot difficulty", Keyboard.KEY_N, "SwordBot");
     private final SwordBotSettings settings = new SwordBotSettings(
             mc.mcDataDir.toPath().resolve("config/swordbot.properties"));
     private final CompMcDuel privateDuel = SwordBot.class.getResource(CompMcDuel.RESOURCE) == null
             ? null : new CompMcDuel(mc, this::say, settings);
-    private final KeyBinding duelToggle = new KeyBinding("Arm/disarm private duel", Keyboard.KEY_F8, "SwordBot");
-    private final KeyBinding duelCps = new KeyBinding("Cycle private duel CPS", Keyboard.KEY_F6, "SwordBot");
-    private final KeyBinding duelModel = new KeyBinding("Cycle private duel policy", Keyboard.KEY_F9, "SwordBot");
-    private final KeyBinding duelMode = new KeyBinding("Toggle private duel inference", Keyboard.KEY_F10, "SwordBot");
     private boolean enabled = false;
     private boolean oldPause = true;
     private boolean roundManaged;
@@ -64,58 +58,46 @@ public class SwordBot {
     @Mod.EventHandler
     public void init(FMLInitializationEvent event) {
         ClientRegistry.registerKeyBinding(toggleKey);
-        ClientRegistry.registerKeyBinding(levelKey);
-        ClientRegistry.registerKeyBinding(hudKey);
         ClientRegistry.registerKeyBinding(hudEditor);
-        if (privateDuel != null) {
-            ClientRegistry.registerKeyBinding(duelToggle);
-            ClientRegistry.registerKeyBinding(duelCps);
-            ClientRegistry.registerKeyBinding(duelModel);
-            ClientRegistry.registerKeyBinding(duelMode);
-        }
+        applyLocalDifficulty();
         MinecraftForge.EVENT_BUS.register(this);
     }
 
     @SubscribeEvent
     public void onKey(InputEvent.KeyInputEvent event) {
         if (hudEditor.isPressed()) openSettings();
-        if (hudKey.isPressed() && hasHudScope()) {
-            boolean diagnostics = Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
-            boolean control = Keyboard.isKeyDown(Keyboard.KEY_LCONTROL) || Keyboard.isKeyDown(Keyboard.KEY_RCONTROL);
-            boolean alt = Keyboard.isKeyDown(Keyboard.KEY_LMENU) || Keyboard.isKeyDown(Keyboard.KEY_RMENU);
-            if (control) openSettings();
-            else if (alt) say("Combat statistics HUD " + (hud.toggleStats() ? "on" : "off"));
-            else say("Combat input HUD " + hud.toggle(diagnostics));
-        }
         if (hasHudScope() && Keyboard.getEventKeyState() && !Keyboard.isRepeatEvent()) {
             hud.press(Keyboard.getEventKey());
         }
-        boolean toggle = toggleKey.isPressed(), level = levelKey.isPressed();
-        if (privateDuel != null) {
-            if (duelToggle.isPressed()) {
-                if (privateDuel.active()) disarmPrivate("manual");
-                else privateDuel.arm();
-            }
-            if (duelCps.isPressed()) changePrivateSetting(duelCps(), 0);
-            if (duelModel.isPressed()) changePrivateSetting(1, 1);
-            if (duelMode.isPressed()) changePrivateSetting(0, 2);
-        }
-        if (roundManaged || (Recorder.instance() != null && Recorder.instance().rounds.managesBot())) return;
-        if (toggle) {
+        if (toggleKey.isPressed()) toggleController();
+    }
+
+    private boolean managedLocally() {
+        Recorder recorder = Recorder.instance();
+        return roundManaged || recorder != null && recorder.rounds.managesBot();
+    }
+
+    private void toggleController() {
+        if (privateDuel != null && privateDuel.active()) {
+            disarmPrivate("manual");
+        } else if (privateDuel != null && privateDuel.onServer()) {
+            privateDuel.arm();
+        } else if (managedLocally()) {
+            say("Bot is managed by /round.");
+        } else {
             toggleLocal();
         }
-        if (level) {
-            if (fixedRule) {
-                fixedRule = false;
-                brain.setLevel(0);
-            } else if (brain.level() == BotBrain.LEVELS[3]) {
-                fixedRule = true;
-            } else {
-                brain.nextLevel();
-            }
-            activeBrain().reset();
-            say("Opponent: " + opponentName());
-        }
+    }
+
+    private void applyLocalDifficulty() {
+        fixedRule = settings.localDifficulty == BotBrain.LEVELS.length;
+        if (!fixedRule) brain.setLevel(settings.localDifficulty);
+        activeBrain().reset();
+    }
+
+    private String localDifficultyName() {
+        return settings.localDifficulty == BotBrain.LEVELS.length
+                ? "Fixed rule" : BotBrain.LEVELS[settings.localDifficulty].name;
     }
 
     private boolean hasHudScope() {
@@ -134,13 +116,6 @@ public class SwordBot {
             mc.gameSettings.pauseOnLostFocus = false;
             say("Bot on: " + opponentName());
         }
-    }
-
-    private int duelCps() {
-        for (int cap : new int[] {4, 6, 8, 10, 12, 15, 20, 30}) {
-            if (cap > settings.cps) return cap - settings.cps;
-        }
-        return 4 - settings.cps;
     }
 
     private void changePrivateSetting(int delta, int field) {
@@ -165,8 +140,7 @@ public class SwordBot {
                 int x = width / 2 - 105;
                 boolean privateServer = privateDuel != null && privateDuel.onServer();
                 boolean armed = privateDuel != null && privateDuel.active();
-                Recorder recorder = Recorder.instance();
-                boolean managed = recorder != null && recorder.rounds.managesBot();
+                boolean managed = managedLocally();
                 add(0, x, 25, 210, managed ? "Managed by /round" : (armed || enabled ? "Disable" : "Enable"),
                         privateServer || isLocal() && !managed);
                 add(1, x, 50, 138, SwordBotSettings.MODELS[settings.model], !armed);
@@ -175,7 +149,8 @@ public class SwordBot {
                 add(4, x + 158, 75, 52, "+ CPS", !armed && settings.cps < 30);
                 add(5, x + 143, 100, 67, "Set target", !armed);
                 add(6, x, 130, 210, "HUD layout and visibility", true);
-                add(7, x, 155, 210, "Done", true);
+                add(7, x, 180, 210, "Done", true);
+                add(9, x, 155, 210, "Local difficulty: " + localDifficultyName(), isLocal() && !managed);
                 target = new GuiTextField(8, fontRendererObj, x, 101, 138, 18);
                 target.setMaxStringLength(16);
                 target.setText(settings.target);
@@ -190,12 +165,7 @@ public class SwordBot {
 
             @Override protected void actionPerformed(GuiButton button) {
                 switch (button.id) {
-                    case 0:
-                        if (privateDuel != null && privateDuel.onServer()) {
-                            if (privateDuel.active()) disarmPrivate("manual");
-                            else privateDuel.arm();
-                        } else toggleLocal();
-                        break;
+                    case 0: toggleController(); break;
                     case 1: changePrivateSetting(1, 1); break;
                     case 2: changePrivateSetting(0, 2); break;
                     case 3: changePrivateSetting(-1, 0); break;
@@ -211,6 +181,11 @@ public class SwordBot {
                         break;
                     case 6: hud.edit(this); return;
                     case 7: mc.displayGuiScreen(null); return;
+                    case 9:
+                        settings.localDifficulty = (settings.localDifficulty + 1) % (BotBrain.LEVELS.length + 1);
+                        settings.save();
+                        applyLocalDifficulty();
+                        break;
                     default: return;
                 }
                 initGui();
@@ -232,7 +207,7 @@ public class SwordBot {
                 drawCenteredString(fontRendererObj, "SwordBot", width / 2, 8, 0xffffff);
                 drawCenteredString(fontRendererObj, settings.cps + " CPS", width / 2, 81, 0xffffff);
                 target.drawTextBox();
-                if (notice != null) drawCenteredString(fontRendererObj, notice, width / 2, 180, 0xffffff);
+                if (notice != null) drawCenteredString(fontRendererObj, notice, width / 2, 205, 0xffffff);
                 super.drawScreen(x, y, tick);
             }
 
@@ -287,6 +262,7 @@ public class SwordBot {
             } else {
                 releaseAll();
                 mc.gameSettings.pauseOnLostFocus = roundPause;
+                applyLocalDifficulty();
             }
         }
         if (managed) {

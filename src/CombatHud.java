@@ -27,23 +27,9 @@ final class CombatHud {
 
     boolean enabled() { return layout.keys.mode != 0 || layout.detail.mode != 0; }
 
-    boolean toggleStats() {
-        layout.stats.mode = layout.stats.mode == 0 ? 1 : 0;
-        layout.save();
-        return layout.stats.mode != 0;
-    }
-
     void edit(net.minecraft.client.gui.GuiScreen parent) {
         dimensions();
         mc.displayGuiScreen(layout.editor(this::drawKeys, () -> drawStats(null), this::drawDetail, parent));
-    }
-
-    String toggle(boolean diagnostics) {
-        LocalHudLayout.Panel panel = diagnostics ? layout.detail : layout.keys;
-        panel.mode ^= 1;
-        if (!enabled()) detach();
-        layout.save();
-        return (diagnostics ? "diagnostics " : "keystrokes ") + (panel.mode == 0 ? "off" : "on");
     }
 
     void press(int bindingCode) {

@@ -16,6 +16,7 @@ final class SwordBotSettings {
     private final Path file;
     int model = DEFAULT_MODEL;
     int cps = 10;
+    int localDifficulty = 1;
     boolean sampled;
     String target = "";
 
@@ -28,6 +29,8 @@ final class SwordBotSettings {
             for (int i = 0; i < MODELS.length; i++)
                 if (MODELS[i].equals(p.getProperty("model"))) model = i;
             cps = boundedCps(p.getProperty("cps", "10"));
+            localDifficulty = Math.max(0, Math.min(BotBrain.LEVELS.length,
+                    Integer.parseInt(p.getProperty("localDifficulty", "1"))));
             sampled = Boolean.parseBoolean(p.getProperty("sampled", "false"));
             target = CompMcScope.authorizedTarget(p.getProperty("target", ""));
         } catch (IOException | IllegalArgumentException e) {
@@ -42,6 +45,7 @@ final class SwordBotSettings {
     void save() {
         Properties p = new Properties();
         p.setProperty("model", MODELS[model]);
+        p.setProperty("localDifficulty", Integer.toString(localDifficulty));
         p.setProperty("cps", Integer.toString(cps));
         p.setProperty("sampled", Boolean.toString(sampled));
         p.setProperty("target", target);

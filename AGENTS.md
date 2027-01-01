@@ -52,7 +52,7 @@ Step by step, wants to understand why before building, short plain answers, uses
 | Stage 1 terrain | [Static platforms, bridges and void combat](TERRAIN-STAGE1.md) have Python and native parity coverage. Local edge trials are prepared. Administrative truncation and partial feed-forward PPO credit are opt-in for future collectors. |
 | Native combat and V2 batches | The opt-in [resident combat wave](NATIVE-RESIDENT-COMBAT.md) adds damage, knockback, client feedback and the full V2 decision tensor with rolling click masks. It matches Python in seeded duels and archived recorded-boundary probes. See the [optional native PPO collector](NATIVE-PPO-COLLECTION.md) for trajectory and optimizer parity, the managed-round PvP explanation and the deferred width benchmark. Python remains the default. |
 
-The [completed resident league review](RESIDENT-LEAGUE-REVIEW.md) verifies both 60M-decision budgets, selects A223/B223 on fresh evaluations, and analyzes the 72-round live follow-up and client-side rejected-attack slowdown. The first player-driven terrain trial remains pending.
+The [completed resident league review](RESIDENT-LEAGUE-REVIEW.md) verifies both 60M-decision budgets, selects A223/B223 on fresh evaluations, and analyzes the 72-round live follow-up and client-side rejected-attack slowdown. The [first live terrain trial](TERRAIN-EDGE-RESULTS.md) now confirms the bridge-edge movement.
 
 The [resident league follow-up](REENTRY-RESIDENT-NEXT.md) records the 2,728-bout re-entry search, native performance, cutoff and voxel parity, and the next flat-ground launch plan. The player-driven terrain gate remains pending.
 
@@ -294,3 +294,10 @@ and blocked travel. Managed loopback HUDs expose inputs and authoritative round 
 Keep PolySprint disabled on OneClient for repeatable reference tests.
 
 The [combat integrity milestone](COMBAT-NEXT-MILESTONE.md) adds the unified settings menu, six authorized private-duel checkpoints and opt-in sword-wear and blocking synchronization rules. The next resident league starts from full A-q2 and B-final bundles and uses ABI 12. Keep stock blocking available for diagnostics. Complete the live bridge and edge controls before increasing the terrain share. The staged launcher defaults to a dry run.
+
+The [live bridge-edge validation](TERRAIN-EDGE-RESULTS.md) confirms grounded edge
+sneak and the unassisted void trajectory in Python and C++. Vanilla took 41
+server ticks to die after crossing the model's immediate void cutoff. Use the
+linked exact remaining knockback, bridge-crossing and fall controls. F12 holds
+SwordBot settings and HUDs. F8 toggles standalone or private control, and J
+remains the independent recorder binding.
