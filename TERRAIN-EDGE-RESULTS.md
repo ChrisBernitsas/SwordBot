@@ -152,3 +152,49 @@ covers the later armored, blocking and damage-override comparisons.
 ```sh
 "$PY" -B -m diagnostics.fall_damage_review recordings/duel.REPLACE_WITH_TRACE_DIRECTORY/server.jsonl
 ```
+
+## Follow-up live capture
+
+The follow-up session ended cleanly on both clients and the server. The originals
+and checksummed copies under `out/manual-bridge-combat/` were preserved. Lunar
+(entity 0) recorded 6,683 rows, OneClient (entity 1) 6,728 and the server 39,170.
+All streams passed sequence, monotonic-clock and clean-end checks. The client
+tick sequences were continuous. Source files in order were
+`1798785005205-2333102535757891304.jsonl`,
+`1798785003857-13893150559338970840.jsonl` and
+`recordings/duel.BK3DOQQt/server.jsonl`.
+
+| Server tick | Hit and raw S12 XYZ | Received motion | Result |
+|---|---|---|---|
+| 2104 | Lunar → OneClient `(3199, 2886, 0)` | 0.399875 horizontal, 0.360750 up | Carried off the platform. First below Y = −64 at server tick 2157, with 19 HP. Death at 2200. |
+| 2644 | OneClient → Lunar `(3190, 2886, -244)` | 0.399915 horizontal, 0.360750 up | Landed inside the platform at Lunar tick 650. |
+| 2680 | OneClient → Lunar `(-3162, 2886, -490)` | 0.399968 horizontal, 0.360750 up | Landed inside the platform at Lunar tick 686. |
+
+The mapped melee probes in Python and C++ agreed exactly with all three 1-HP
+hits and packet integers. Starting from the preceding client tick and the
+received S12, the passive predictions agreed exactly between backends. Position
+error against the clients stayed below 0.000012 blocks, with no grounded
+mismatches through the two landings and the first void crossing. The server
+position at the crossing matched the prediction. The immediate simulated
+elimination differs from the live 43-tick delay to death, consistent with the
+known arena void rule.
+
+Lunar's bridge replay used one settled snapshot and 216 recorded inputs through
+both seams. The jump started at client tick 1966, peaked at Y = 5.24919 on tick
+1971, and landed at Y = 4 on tick 1977 without damage. Lunar ended in the far
+room at Z = −611.81727. Python and native movement, velocity and grounded state
+agreed exactly. The maximum position error against Lunar was 0.0000051 blocks.
+
+None of the three punches landed on a sneaking target. The session includes
+standalone sneak attempts, so those remain in the captures without being counted
+as simultaneous sneak-and-impact trials. For that control, use the existing
+deterministic terrain knockback tests. For damaging falls, use the existing
+pinned-vanilla headless controls. No new fall or sneak-impact discrepancy arose
+that requires repeating these manually.
+
+```sh
+PY=../SwordBot/out/rl-venv/bin/python
+"$PY" -B -m diagnostics.terrain_edge_review out/manual-bridge-combat \
+  --library out/wave-terrain-abi12.so --window 1824 2040 \
+  --impulse oneclient 127 181 --impulse lunar 641 650 --impulse lunar 677 686
+```

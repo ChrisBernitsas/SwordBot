@@ -1,4 +1,4 @@
-"""Replay stationary-camera bridge-edge controls from a single settled state per trial."""
+"""Replay walking and passive knockback controls on a recorded terrain layout."""
 
 from argparse import ArgumentParser
 from math import dist, sqrt
@@ -6,7 +6,8 @@ from pathlib import Path
 import json
 
 from physics.duel import Duel, DuelAction, DuelConfig, PlayerSetup
-from physics.movement import ClientMovement, MovementInput
+from physics.movement import ClientMovement, MovementInput, apply_velocity_packet, step_movement
+from physics.native_combat_replay import Probes, compare_damage
 from physics.native_event_wave import Command, Deadline, EventWave, Fixture, WaveInputs
 from physics.terrain import BlockVolume, Platform, Terrain
 from physics.validate_duel import index_client, read_trace
@@ -90,13 +91,56 @@ def review(lunar, observer, server, world, library, anchor, last):
     }
 
 
+def review_impulse(ticks, world, library, impact, end, peer):
+    """Score passive movement from packet receipt through landing or first void crossing."""
+    previous = ticks[impact - 1][0]
+    raw, = ticks[impact][2]
+    initial = ClientMovement(tuple(previous["me"]["pos"]), tuple(previous["motion"]), previous["me"]["ground"])
+    predicted = apply_velocity_packet(initial, raw)
+    yaw = previous["me"]["yaw"]
+    stop = next((i for i in range(impact, end + 1) if ticks[i][0]["me"]["pos"][1] < world.void_y), end)
+    rows = [ticks[i][0] for i in range(impact, stop + 1)]
+    if any(any(r["keys"][key] for key in ("w", "a", "s", "d", "jump", "sprint", "sneak"))
+           or r["using_item"] for r in rows) or any(ticks[i][2] for i in range(impact + 1, stop + 1)):
+        raise ValueError("expected one impulse and passive receiver movement")
+    controls = MovementInput()
+    deadlines = tuple(TICK_NS * (i + 1) for i in range(len(rows)))
+    lane = tuple((t - 1, (Command.input(controls, yaw),)) for t in deadlines)
+    # The second lane remains idle. Impulse motion is isolated from attack admission.
+    observer = PlayerSetup(ClientMovement(tuple(peer["me"]["pos"]), tuple(peer["motion"]), peer["me"]["ground"]))
+    fixture = Fixture.fight((PlayerSetup(initial, yaw=yaw), observer), (lane, ()), deadlines,
+                            world=world, end=Deadline.OPEN, impulses=((0, raw, 0),))
+    position, velocity, native_position, native_velocity = [], [], [], []
+    grounded_mismatches = 0
+    with EventWave(library, WaveInputs([fixture])) as wave:
+        for row in rows:
+            predicted = step_movement(predicted, controls, world, yaw=yaw)
+            wave.advance(1)
+            native = wave.states()[0].local[0].movement()
+            position.append(dist(predicted.position, row["me"]["pos"]))
+            velocity.append(dist(predicted.velocity, row["motion"]))
+            native_position.append(dist(native.position, predicted.position))
+            native_velocity.append(dist(native.velocity, predicted.velocity))
+            grounded_mismatches += not (row["me"]["ground"] == predicted.on_ground == native.on_ground)
+        outcome = wave.end_reasons()[0].name
+    return dict(client_ticks=[impact, stop], raw=raw, actual_final=rows[-1]["me"]["pos"],
+                python_final=predicted.position, native_final=native.position, native_end=outcome,
+                position_rms=sqrt(sum(x*x for x in position)/len(position)), position_max=max(position),
+                velocity_max=max(velocity), backend_position_max=max(native_position),
+                backend_velocity_max=max(native_velocity), grounded_mismatches=grounded_mismatches)
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("capture", type=Path)
     parser.add_argument("--library", type=Path, required=True)
-    parser.add_argument("--window", nargs=2, type=int, action="append", required=True,
+    parser.add_argument("--window", nargs=2, type=int, action="append", default=[],
                         metavar=("SETTLED_TICK", "LAST_TICK"))
+    parser.add_argument("--impulse", nargs=3, action="append", default=[],
+                        metavar=("CLIENT", "RECEIPT_TICK", "LAST_TICK"))
     args = parser.parse_args()
+    if not (args.window or args.impulse):
+        parser.error("provide at least one walking window or impulse receipt")
     world = json.loads((args.capture / "layout.json").read_text())
     world["platforms"] = tuple(Platform(**p) for p in world["platforms"])
     world["blocks"] = tuple(BlockVolume(**b) for b in world["blocks"])
@@ -109,6 +153,18 @@ def main():
     result = {"records": [len(rows) for rows in [*clients, server]], "trials": [
         review(*indexed, server, world, args.library, anchor, last) for anchor, last in args.window
     ]}
+    if args.impulse:
+        result["server_damage"] = compare_damage(server, Probes(args.library))
+        result["impulses"] = []
+        for label, impact, stop in args.impulse:
+            if label not in ("lunar", "oneclient"):
+                parser.error("impulse client must be lunar or oneclient")
+            lane = int(label == "oneclient")
+            ticks, peers = indexed[lane], indexed[1 - lane]
+            impact, stop = int(impact), int(stop)
+            ms = ticks[impact - 1][0]["ms"]
+            peer = min(peers.values(), key=lambda entry: abs(entry[0]["ms"] - ms))[0]
+            result["impulses"].append(dict(client=label, **review_impulse(ticks, world, args.library, impact, stop, peer)))
     print(json.dumps(result, indent=2))
 
 

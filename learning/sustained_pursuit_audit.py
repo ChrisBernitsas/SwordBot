@@ -26,7 +26,7 @@ def play(task):
 
     label, mode, job = task
     match = PursuitMatch(job, short=False, client_feedback=True)
-    bot = None if label == "direct" else DecisionClient(ACTORS[label], Random(job[0]).getrandbits(48))
+    bot = None if label == "direct" else DecisionClient(ACTORS[label], Random(job[0]).getrandbits(48), match.scheduler.duel._world)
 
     def action(player, tick, obs):
         if player != match.player:
