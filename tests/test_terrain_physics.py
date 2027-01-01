@@ -5,6 +5,7 @@ from shutil import which
 from tempfile import TemporaryDirectory
 import unittest
 
+from learning.bedwars_terrain_curriculum import wide_ledge
 from physics._math import float32
 from physics.damage import (HitKind, MeleeAttacker, PlayerDamageState, Weapon,
                             resolve_fall_landing, resolve_melee_attempt)
@@ -213,6 +214,17 @@ class NativeTerrainTest(unittest.TestCase):
                 end, _ = self.compare(arena, players, frames, 30, first=seed%2, seed=seed)
                 ends.add(end.reason)
         self.assertIn(EndReason.VOID, ends)
+
+    def test_wide_ledge_combat_from_both_seats(self):
+        for index in range(3):
+            arena, feet = wide_ledge(index)
+            players = tuple(spawn(*p,yaw=180.*i,weapon=Weapon.DIAMOND_SWORD)
+                            for i,p in enumerate(feet))
+            frames = tuple(tuple(((i*50+p)*MS,(DuelAction(
+                MovementInput(forward=i<53,sprint=i<53 and i%4!=0,jump=i%12==5),
+                yaw=180.*p,pitch=0.,attack_presses=int(i%3==0)),)) for i in range(70))
+                           for p in (0,1))
+            self.compare(arena,players,frames,65,first=index%2,seed=index)
 
     def test_elevated_landing_wall_bump_and_held_target_occlusion(self):
         terrain = Terrain(4, (Platform(-4,-4,6,6),), blocks=(

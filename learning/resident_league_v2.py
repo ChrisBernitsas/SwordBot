@@ -1,7 +1,7 @@
 """Plan or launch an offline two-lineage flat-ground resident league."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import ExitStack
 from dataclasses import asdict, replace
 import json
@@ -139,6 +139,8 @@ def main():
     p.add_argument("--eval-every",type=int,default=192)
     p.add_argument("--eval-pairs",type=int,default=4)
     p.add_argument("--eval-seed",type=int,default=EVAL_SEED)
+    p.add_argument("--profile-every", type=int, default=0,
+                   help="log collection/PPO wall times and sample worker/optimizer detail every N updates")
     p.add_argument("--seed",type=int,default=7718441)
     p.add_argument("--terrain-stage",type=int,choices=range(4))
     p.add_argument("--terrain-stage-b",type=int,choices=range(4),
@@ -162,6 +164,8 @@ def main():
     if min(a.width,a.length,a.threads,a.iterations,a.seconds,a.checkpoint_every,a.eval_every,a.eval_pairs) < 1 or (
             a.workers < 2 or a.width % a.workers):
         p.error("positive bounds and a width divisible by at least two workers are required")
+    if a.profile_every < 0:
+        p.error("--profile-every must be nonnegative")
     if (a.resident_cuts or a.resident_source_b) and a.resident_source is None:
         p.error("--resident-cuts requires --resident-source")
     if a.resident_source_b and a.resident_cuts is None:
@@ -328,12 +332,16 @@ def main():
         return path
 
     def evaluation(iteration):
+        begin = monotonic()
         for profile in profiles:
             evaluate(learners,frozen,evaluations,summaries,iteration,a.eval_pairs,stopping,a.eval_seed,anchors,
                      profile,profile_rules[profile],panel)
             if a.terrain_panel and configure is not None and not stopping():
                 evaluate(learners,frozen,evaluations,summaries,iteration,a.eval_pairs,stopping,a.eval_seed+100_000,
                          anchors,profile,profile_rules[profile],panel,configure)
+        if a.profile_every:
+            print(json.dumps(dict(kind="evaluation",iteration=iteration,wall_s=monotonic()-begin,
+                                  interrupted=stopping())),file=log)
 
     if gate_state:
         reviews = OvernightReviews(a.output,{k:gate_refs.pop(k) for k in ("A-start","B-start")},
@@ -356,6 +364,9 @@ def main():
         published = dict(prior_archive)
         iteration = decisions = 0
         pools = open_pools()
+        if a.profile_every:
+            print(json.dumps(dict(kind="setup",wall_s=monotonic()-started,
+                                  worker_initialization_s=[pool.setup for pool in pools])),file=log)
         save(iteration, published)
         next_gate = a.first_gate_seconds
         if not gate_state:
@@ -368,8 +379,15 @@ def main():
             for i,pool in enumerate(pools):
                 batches.append(pool.collect(peer=learners[1-i].actor,rotate=bool(iteration and iteration%16==0),
                                             archives=published,length=length))
+            collection_end = monotonic()
+            detailed = a.profile_every and (iteration == 0 or (iteration+1) % a.profile_every == 0)
+            ppo_profiles = []
             for i,(s,batch) in enumerate(zip(learners,batches,strict=True)):
-                result = update_fragment(s.actor,s.opt,s.critic,s.critic_opt,batch,a.seed+iteration*2+i)
+                ppo_profile = defaultdict(float) if detailed else None
+                result = update_fragment(s.actor,s.opt,s.critic,s.critic_opt,batch,a.seed+iteration*2+i,
+                                         profile=ppo_profile)
+                if detailed:
+                    ppo_profiles.append(ppo_profile)
                 s.updates += 1
                 s.ticks += batch.ticks
                 courses = (dict(completed_courses=Counter(row["terrain_course"] for row in batch.completed))
@@ -388,7 +406,12 @@ def main():
             print(json.dumps(dict(kind="round",iteration=iteration,seconds=monotonic()-started,
                                   ticks_per_second=sum(b.ticks for b in batches)/span,
                                   decisions_per_second=2*a.width*length/span,
+                                  **(dict(collection_s=collection_end-round_start,
+                                          ppo_wall_s=monotonic()-collection_end) if a.profile_every else {}),
                                   **(dict(stage=gate_state.stage,rehearsal=gate_state.rehearsal) if gate_state else {}))),file=log)
+            if detailed:
+                print(json.dumps(dict(kind="profile",iteration=iteration,collection=[pool.profile for pool in pools],
+                                      ppo=ppo_profiles)),file=log)
             if iteration % a.checkpoint_every == 0:
                 for i,s in enumerate(learners):
                     label = f'league-{"AB"[i]}-{iteration:05}'

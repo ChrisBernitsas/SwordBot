@@ -16,6 +16,26 @@ def metric(passes=True):
 
 
 class TerrainOvernightTest(unittest.TestCase):
+    def test_independent_contested_stages_only_b_gets_wide_ledges(self):
+        a = TerrainCurriculum(1,1800,True,3,edge_mix="contested")
+        b = replace(a,stage=2)
+        ledges = 0
+        for seed in range(500):
+            job = replace(mixed_league_job(seed,0,()),stratum="current")
+            self.assertNotEqual(a.course(job),"ledge")
+            if b.course(job) != "ledge":
+                continue
+            ledges += 1
+            configured, settings = b(job)
+            self.assertEqual(configured.tick_limit,1800)
+            world, spawns = settings["terrain"],settings["terrain_spawns"]
+            bridge = world.platforms[1]
+            self.assertIn(bridge.x_max-bridge.x_min,(4,5,6))
+            self.assertEqual(spawns[1][1]-spawns[0][1],1)
+            for x,y,z in spawns:
+                self.assertTrue(world.solid_cell(int(x//1),int(y)-1,int(z//1)))
+        self.assertGreater(ledges,10)
+
     def test_both_lineages_must_pass_twice_and_failure_breaks_streak(self):
         gate = GateState(1,10)
         passed = {"A":metric(),"B":metric()}

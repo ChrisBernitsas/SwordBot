@@ -86,6 +86,8 @@ class TerrainCurriculum:
             world, spawns = irregular()
         elif name == "wide-bridge":
             world, spawns = wide_bridge(job.seed)
+        elif name == "ledge" and self.edge_mix:
+            world, spawns = wide_ledge(job.seed)
         elif name == "edge":
             world, _ = terrain_stage(job, "platform")
             rng = Random(job.seed ^ 0x0C412)
@@ -106,6 +108,13 @@ def wide_bridge(index, room=7):
     length = (8,10)[index%2]
     world = bridge_arena(width=(4,5,6)[index%3],length=length,room=room)
     return world, ((.5,4.,-2.5),(.5,4.,length+2.5))
+
+
+def wide_ledge(index, room=7):
+    world, (near, far) = wide_bridge(index, room)
+    end = world.platforms[-1]
+    slab = BlockVolume((end.x_min,4,end.z_min+1),(end.x_max,5,end.z_max))
+    return replace(world,blocks=(slab,)), (near, (far[0],far[1]+1,far[2]))
 
 
 def contested_spawns(world, index, exposed):

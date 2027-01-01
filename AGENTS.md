@@ -335,3 +335,8 @@ Lower-CPS training improves click efficiency and B's bridge results.
 Overall flat strength remains close to baseline. Keep A on platforms
 and wide bridges, and permit limited ledge exposure independently for B
 in the next approved run. The promotion holdout remains sealed.
+
+The [30M-decision continuation launcher](COMBAT-TERRAIN-CPS-CONTINUATION.md)
+restores the lower-CPS endpoints with A on Stage 1 and B independently on
+Stage 2 wide ledges. It keeps the longer P4 bouts and writes periodic
+checkpoints, lightweight timing samples, and an independent final review.

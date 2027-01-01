@@ -12,7 +12,7 @@ import torch
 
 from learning import combat_stage0_review as baseline
 from learning.bedwars_mixed import MixedJob
-from learning.bedwars_terrain_curriculum import KIT, contested_spawns, wide_bridge
+from learning.bedwars_terrain_curriculum import KIT, contested_spawns, wide_bridge, wide_ledge
 from learning.combat_stage1_review import PlatformGame, RIVALS, edge, fight, platform
 from learning.nextgen_rollout import play_cohort
 from learning.sustained_resume import digest
@@ -110,8 +110,9 @@ def cps_fight(task):
                 world, _, _ = platform(i)
                 spawns, axis, sign = contested_spawns(world, i, seat)
                 outward = axis, sign
-            elif course == "wide-bridge":
-                world, spawns = wide_bridge(i, room=6)
+            elif course in ("wide-bridge","wide-ledge"):
+                geometry = wide_ledge if course == "wide-ledge" else wide_bridge
+                world, spawns = geometry(i, room=6)
                 if seat:
                     spawns = spawns[::-1]
             elif course == "platform":
@@ -137,6 +138,7 @@ def main():
     p.add_argument("--cps-panel", action="store_true", help="add symmetric and asymmetric cap cells and P4 kits")
     p.add_argument("--cps-terrain-only", action="store_true",
                    help="run the capped CPS panel, including P4 on terrain, in place of the uncapped reference panel")
+    p.add_argument("--wide-ledges",action="store_true",help="include a raised landing on the wide bridge course")
     p.add_argument("--skip-probes", action="store_true", help="skip the auxiliary injected-impulse controls")
     p.add_argument("--seed",type=int,default=SEED)
     p.add_argument("--pairs",type=int,default=12)
@@ -146,8 +148,10 @@ def main():
     a = p.parse_args()
     if min(a.pairs,a.workers)<1:
         p.error("use positive bounds")
-    if a.cps_terrain_only and (not a.cps_panel or not a.skip_probes or a.ablation):
-        p.error("--cps-terrain-only requires --cps-panel and --skip-probes, without --ablation")
+    if a.cps_terrain_only and (not a.cps_panel or a.ablation):
+        p.error("--cps-terrain-only requires --cps-panel without --ablation")
+    if a.wide_ledges and not a.cps_terrain_only:
+        p.error("--wide-ledges requires --cps-terrain-only")
     cuts = {label:(a.run, int(iteration)) for label,iteration in a.cut} if a.cut else {
         label:(a.run, iteration) for label,iteration in CUTS.items()}
     for run, label, iteration in a.candidate:
@@ -187,7 +191,7 @@ def main():
     labels = tuple(k for k in models if k not in RIVALS)
     (out/"plan.json").write_text(json.dumps(dict(seed=a.seed,models=models,cuts={k:[str(run),i] for k,(run,i) in selected.items()},
                                            pairs=a.pairs,ablation=a.ablation,cps_panel=a.cps_panel,
-                                           cps_terrain_only=a.cps_terrain_only),indent=2)+"\n")
+                                           cps_terrain_only=a.cps_terrain_only,wide_ledges=a.wide_ledges),indent=2)+"\n")
     (out/"provenance.json").write_text(json.dumps(provenance,indent=2)+"\n")
 
     def tasks(courses):
@@ -199,7 +203,10 @@ def main():
         matchups = (*((cap, cap) for cap in CAPS), (1,30),(30,1),(4,30),(30,4),(6,20),(20,6),(12,30),(30,12))
         cells = [("flat", caps) for caps in matchups]
         if a.cps_terrain_only:
-            cells += [(course, (cap,cap)) for course,cap in product(("platform","edge","wide-bridge"),(6,12,30))]
+            terrain_courses = ("platform","edge","wide-bridge")
+            if a.wide_ledges:
+                terrain_courses += ("wide-ledge",)
+            cells += [(course, (cap,cap)) for course,cap in product(terrain_courses,(6,12,30))]
         return ((label,rival,course,caps,i,min(6,a.pairs-i),a.seed+100_000)
                 for label,rival,(course,caps),i in product(labels,RIVALS,cells,range(0,a.pairs,6))
                 if not (a.cps_terrain_only and label.endswith("-mid"))
