@@ -87,6 +87,57 @@ class NativePoolTest(unittest.TestCase):
         self.assertGreater(sum(len(f.completed) for f in fragments), 4)
         self.assertGreater(sum(f.ticks for f in fragments), 0)
 
+    def test_wide_cps_distribution_has_declared_weights_and_integer_support(self):
+        from collections import Counter
+        from random import Random
+
+        from learning.native_pool_league import CPS_BANDS, weighted_cap
+
+        self.assertEqual(CPS_BANDS, ((1,3,5),(4,7,20),(8,11,25),(12,19,30),(20,29,15),(30,30,5)))
+        rng = Random(4508)
+        counts = Counter(weighted_cap(rng, "wide") for _ in range(30_000))
+        self.assertEqual(set(counts), set(range(1, 31)))
+        for low, high, weight in CPS_BANDS:
+            per_cap = 300 * weight / (high - low + 1)
+            for cap in range(low, high + 1):
+                self.assertLess(abs(counts[cap] - per_cap), per_cap * .22)
+
+    def test_scripted_cap_masks_taps_in_native_and_reference_games(self):
+        from learning.combat_space import CombatInput, CombatSpec
+        from learning.native_pool import ArenaAssignment, FragmentCollector
+        from learning.nextgen_rollout import Game, play_cohort
+        from learning.sustained_v2 import new_actor
+        from physics.duel import DuelAction
+
+        actor = new_actor(CombatSpec(3, 30, history=5))
+        jobs = self.jobs(2)
+
+        def setup(i, episode, reference=False):
+            job = replace(jobs(i, episode), rival="Passive", stratum="mixed", band="close",
+                          tick_limit=64, rtt=((5, 20), (15, 45)))
+            caps = (1, 3) if i == 0 else (3, 1)
+            cap = caps[1-job.side]
+            game = Game(job, actor, {}, training=True, measure=False,
+                        reference_cps=cap if reference else None)
+            game.rival = lambda _: DuelAction(attack_presses=3)
+            if reference:
+                game.players[job.side].modern = CombatInput(replace(actor.spec, clicks_per_second=caps[job.side]))
+            return ArenaAssignment(game, caps, cap_reference=True)
+
+        with FragmentCollector(self.library, actor, 2, setup) as pool:
+            native = pool.collect(80)
+        for i in range(2):
+            expected = []
+            for episode in range(80):
+                expected.extend(play_cohort([setup(i, episode, reference=True).game])[0].trajectory)
+                if len(expected) >= 80:
+                    break
+            expected = expected[:80]
+            torch.testing.assert_close(native.features[i], torch.tensor([d.features for d in expected]),
+                                       rtol=1e-6, atol=2e-6)
+            torch.testing.assert_close(native.choices[i], torch.tensor([d.choices for d in expected]))
+            torch.testing.assert_close(native.rewards[i], torch.tensor([d.reward for d in expected]))
+
     def test_terrain_episodes_reset_and_match_reference_rewards(self):
         from learning.combat_space import CombatSpec
         from learning.native_pool import ArenaAssignment, FragmentCollector

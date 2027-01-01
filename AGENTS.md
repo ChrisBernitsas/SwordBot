@@ -324,3 +324,10 @@ The [terrain overnight review](COMBAT-TERRAIN-OVERNIGHT-RESULTS.md) covers
 475,938,816 additional decisions per lineage and selects A-9683 and B-5062.
 The next matched comparison separates exposure from edge-start placement
 and permits independent progression. Keep the promotion holdout sealed.
+
+The [matched terrain pilot](COMBAT-TERRAIN-PILOT.md) completed all three
+arms and selected both contested endpoints at iteration 245. Two
+development banks support independent Stage 2 progression for B and
+retaining the current wide-platform and wide-bridge mix for A. The
+prepared CPS comparison holds the terrain mix fixed across both arms.
+Its launch remains pending review.

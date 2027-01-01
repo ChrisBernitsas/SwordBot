@@ -2,13 +2,14 @@
 
 import ctypes as c
 from collections import defaultdict
-from dataclasses import astuple, dataclass, field
+from dataclasses import astuple, dataclass, field, replace
 from time import perf_counter
 
 import numpy as np
 import torch
 
 from learning.bedwars_rollout import historical_batch, historical_choices
+from learning.combat_space import ClickBudget
 from learning.league_sequence_ppo import selected_log_probs
 from learning.native_rollout import link_random, pack_command, training_setups, visible_state
 from learning.nextgen_rollout import Game
@@ -197,6 +198,7 @@ class Draws:
 class ArenaAssignment:
     game: Game
     caps: tuple[int, int]
+    cap_reference: bool = False
 
 
 @dataclass
@@ -255,6 +257,7 @@ class FragmentCollector:
         self.armors = [None] * width
         self.seats = np.empty(width, dtype=np.int32)
         self.caps = [None] * width
+        self.reference_budgets = [None] * width
         self.serial = np.zeros(width, dtype=np.int64)
         self._carried_ticks = 0
         self.wave = None
@@ -271,6 +274,10 @@ class FragmentCollector:
             for client in g.players.values():
                 if getattr(client.actor, "terrain_radius", self.terrain_radius) != self.terrain_radius:
                     raise ValueError("terrain actors in a pool must share the learner's voxel radius")
+            other = 1 - g.player
+            self.reference_budgets[slot] = (
+                ClickBudget(replace(self.spec, clicks_per_second=assignment.caps[other]))
+                if assignment.cap_reference and other not in g.players else None)
             self.serial[slot] += 1
             games.append(g)
             self.armors[slot] = tuple(p.armor for p in g.scheduler.duel.clients)
@@ -296,6 +303,12 @@ class FragmentCollector:
 
     def __exit__(self, *_):
         self.close()
+
+    def reference_command(self, index, slot, action, observation):
+        budget = self.reference_budgets[slot]
+        if budget is not None:
+            action = budget.limit_taps(self.wave._requests[index].time, action)
+        self.wave.commands[index] = pack_command(action, observation)
 
     @torch.no_grad()
     def collect(self, length, *, output=None):
@@ -361,6 +374,8 @@ class FragmentCollector:
                                           armor=g.armor, rtt=g.rtt, cps=self.caps[i][g.player],
                                           win=bool(win), timeouts=bool(winner == -1), draw=bool(winner == -4),
                                           ticks=int(ticks[i]), **({"truncated": True} if winner == -3 else {})))
+                    if getattr(g, "record_caps", False):
+                        completed[-1]["opponent_cps"] = self.caps[i][1-g.player]
                     if hasattr(g,"terrain_course"):
                         completed[-1]["terrain_course"] = g.terrain_course
                     total_ticks += int(ticks[i])
@@ -400,7 +415,7 @@ class FragmentCollector:
                     v2_rivals[client.actor].append(j)
                     continue
                 old = g.historical
-                if self.native_history and old is not None and old.expanded:
+                if self.native_history and self.reference_budgets[i] is None and old is not None and old.expanded:
                     wave.dispatch[j] = 3
                     native_historical[old.model].append((j,old))
                     continue
@@ -409,7 +424,7 @@ class FragmentCollector:
                 if g.historical is not None:
                     historical[g.historical.model].append((j, g.historical, obs))
                 else:
-                    wave.commands[j] = pack_command(g.rival(obs), obs)
+                    self.reference_command(j, i, g.rival(obs), obs)
             for actor, ids in v2_rivals.items():
                 if actor is self.actor:
                     v2[actor] = np.concatenate((v2[actor], ids))
@@ -460,7 +475,7 @@ class FragmentCollector:
                 start = perf_counter()
                 actions = historical_batch(model, [(rival, obs) for _, rival, obs in group])
                 for (j, _, obs), action in zip(group, actions, strict=True):
-                    wave.commands[j] = pack_command(action, obs)
+                    self.reference_command(j, arenas[j], action, obs)
                 self.profile["historical_inference_s"] += perf_counter() - start
             start = perf_counter()
             wave.submit_frontier()

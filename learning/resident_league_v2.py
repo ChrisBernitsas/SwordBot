@@ -16,7 +16,7 @@ from learning.bedwars_rollout import load_snapshot
 from learning.combat_space import CombatInput
 from learning.cps_training import ANCHORS
 from learning.league_sequence_ppo import update_fragment
-from learning.native_pool_league import hydrate_weights, load_actor
+from learning.native_pool_league import CPS_BANDS, hydrate_weights, load_actor
 from learning.native_shards import ShardedCollector
 from learning.nextgen_pilot import evaluation_jobs, references
 from learning.nextgen_rollout import play_cohort
@@ -145,6 +145,10 @@ def main():
                    help="select an independent fixed terrain stage for lineage B")
     p.add_argument("--edge-mix",choices=("centered","contested"),
                    help="use the matched increased-exposure terrain assignments")
+    p.add_argument("--edge-mix-b", choices=("control", "centered", "contested"),
+                   help="override the fixed terrain assignments for lineage B")
+    p.add_argument("--cps-profile", choices=("legacy", "wide"),
+                   help="compare independent rolling cap distributions, including on reference opponents")
     p.add_argument("--terrain-radius",type=int,default=2)
     p.add_argument("--terrain-limit",type=int,default=1800)
     p.add_argument("--p4-script-weight",type=int,default=1)
@@ -162,14 +166,14 @@ def main():
         p.error("--resident-cuts requires --resident-source")
     if a.resident_source_b and a.resident_cuts is None:
         p.error("select both --resident-cuts with --resident-source-b")
-    if a.terrain_stage is None and (a.terrain_stage_b is not None or a.edge_mix):
+    if a.terrain_stage is None and (a.terrain_stage_b is not None or a.edge_mix or a.edge_mix_b):
         p.error("terrain overrides require --terrain-stage")
     if a.stage_gate_references and (
             a.terrain_stage != 1 or not a.synchronize_blocking or not a.unbreakable_equipment
             or a.profile != "vanilla" or min(a.first_gate_seconds,a.gate_every_seconds) < 1
-            or a.first_gate_seconds >= a.seconds or a.terrain_stage_b is not None or a.edge_mix):
+            or a.first_gate_seconds >= a.seconds or a.terrain_stage_b is not None or a.edge_mix or a.edge_mix_b):
         p.error("staged mode requires vanilla Stage 1, both integrity rules, and a gate before the time cap")
-    if a.terrain_stage_b is not None and a.terrain_panel:
+    if (a.terrain_stage_b is not None or a.edge_mix_b) and a.terrain_panel:
         p.error("use the independent course review for different learner stages")
     if a.stage_gate_references:
         a.stage_gate_references = a.stage_gate_references.resolve()
@@ -179,6 +183,11 @@ def main():
         p.error("enchanted kits require an explicit terrain curriculum stage")
     configure = (None if a.terrain_stage is None else
                  TerrainCurriculum(a.terrain_stage,a.terrain_limit,a.enchanted_kits,a.p4_script_weight,edge_mix=a.edge_mix))
+    configure_b = configure
+    if a.terrain_stage_b is not None or a.edge_mix_b is not None:
+        edge_mix_b = a.edge_mix if a.edge_mix_b is None else a.edge_mix_b
+        configure_b = replace(configure, stage=a.terrain_stage if a.terrain_stage_b is None else a.terrain_stage_b,
+                              edge_mix=None if edge_mix_b == "control" else edge_mix_b)
     if a.resident_source_b:
         a.resident_source_b = a.resident_source_b.resolve()
     if a.artifact_root:
@@ -263,7 +272,8 @@ def main():
                     stage_gate_references=str(a.stage_gate_references) if a.stage_gate_references else None,
                     gate_seed=GATE_SEED if gate_state else None,
                     gate_reference_sha256={k:digest(Path(v)) for k,v in gate_refs.items()},
-                    independent_eval_seed=a.eval_seed,mix=[55,20,5,10,10],caps=[50,30,20])
+                    independent_eval_seed=a.eval_seed,mix=[55,20,5,10,10],
+                    caps=CPS_BANDS if a.cps_profile == "wide" else [50,30,20])
     print(json.dumps(manifest,indent=2),flush=True)
     if not a.execute:
         return
@@ -339,9 +349,8 @@ def main():
         def open_pools():
             return [pool_context.enter_context(ShardedCollector(a.source,a.library,learner.actor,a.width,a.length,
                       a.workers,lineage=i,seed=arena_seed+i,mixed=True,peer=learners[1-i].actor,
-                      initial_archives=published,combat_rules=profile_rules[a.profile],
-                      configure=replace(configure,stage=a.terrain_stage_b)
-                      if i and a.terrain_stage_b is not None else configure))
+                      initial_archives=published,combat_rules=profile_rules[a.profile],cps_profile=a.cps_profile,
+                      configure=configure_b if i and not gate_state else configure))
                     for i,learner in enumerate(learners)]
 
         published = dict(prior_archive)
@@ -365,9 +374,12 @@ def main():
                 s.ticks += batch.ticks
                 courses = (dict(completed_courses=Counter(row["terrain_course"] for row in batch.completed))
                            if configure is not None else {})
+                cadence = (dict(completed_own_cps=Counter(row["cps"] for row in batch.completed),
+                                completed_opponent_cps=Counter(row["opponent_cps"] for row in batch.completed))
+                           if a.cps_profile is not None else {})
                 print(json.dumps(dict(kind="update",lineage="AB"[i],iteration=iteration+1,
                                       cumulative_decisions=decisions+a.width*length,ticks=s.ticks,sim_ticks=batch.ticks,
-                                      **courses,**result)),file=log)
+                                      **courses,**cadence,**result)),file=log)
             decisions += a.width*length
             iteration += 1
             span = monotonic()-round_start

@@ -14,7 +14,7 @@ from learning.bedwars_rollout import Historical, MIXED_SCRIPTS, SIZES, load_snap
 from learning.bedwars_space import History, decode
 from learning.bedwars_train import FEATURES
 from learning.combat_migration import ExpandedActor, legacy_history_choice
-from learning.combat_space import CombatInput, CombatSpec, PITCH_COUNTS, YAW_COUNTS
+from learning.combat_space import ClickBudget, CombatInput, CombatSpec, PITCH_COUNTS, YAW_COUNTS
 from learning.curriculum_env import Retaliator, bearing
 from learning.engagement_benchmark import gap_projection, rival_for
 from learning.four_rule_opponent import FourRuleOpponent
@@ -140,7 +140,7 @@ class Bout:
 
 
 class Game:
-    def __init__(self, job, learner, frozen, *, other=None, sampled=True, training=False, measure=True, swap_roles=False, terrain=None, terrain_spawns=None, administrative_limit=False, combat_rules=VANILLA, loadouts=None):
+    def __init__(self, job, learner, frozen, *, other=None, sampled=True, training=False, measure=True, swap_roles=False, terrain=None, terrain_spawns=None, administrative_limit=False, combat_rules=VANILLA, loadouts=None, reference_cps=None):
         if job.stratum == "one-hit":
             half = (1.18, 1.45)
             settings = dict(loadouts=(LoadoutOptions(), LoadoutOptions((Armor(),), (2.4, 4.))),
@@ -167,6 +167,8 @@ class Game:
             self.players[1-job.side] = DecisionClient(other, other_seed, self.scheduler.duel._world)
         self.rival = None if other else opponent_for(job.rival, other_seed, frozen, sampled)
         self.historical = None if other or job.rival not in frozen else self.rival.__self__
+        self.reference_budget = (ClickBudget(CombatSpec(clicks_per_second=reference_cps))
+                                 if reference_cps is not None and other is None else None)
         self.trajectory, self.extras = [], []
         self.exchange = self.pending_action = None
         self.outcome = None
@@ -207,6 +209,9 @@ class Game:
                 profile["historical_inference_s"] += perf_counter() - begin
             else:
                 self.pending_action = self.rival(obs)
+            if self.reference_budget is not None:
+                self.pending_action = self.reference_budget.limit_taps(
+                    self.scheduler.feedback(player).time_ns, self.pending_action)
         if self.training and self.trajectory and self.outcome.reason is not EndReason.TRUNCATED:
             self.trajectory[-1].reward = 1. if self.outcome.winner == self.player else -1.
         return None

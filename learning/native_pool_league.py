@@ -94,19 +94,28 @@ def mixed_league_job(seed, seat, active, *, p4_weight=1, rehearsal=10):
     return replace(job, stratum=group, band="close" if group=="rehearsal" else job.band)
 
 
-def weighted_cap(rng):
+CPS_BANDS = ((1, 3, 5), (4, 7, 20), (8, 11, 25), (12, 19, 30), (20, 29, 15), (30, 30, 5))
+
+
+def weighted_cap(rng, profile="legacy"):
+    if profile == "wide":
+        low, high, _ = rng.choices(CPS_BANDS, [weight for _, _, weight in CPS_BANDS])[0]
+        return rng.randint(low, high)
+    if profile != "legacy":
+        raise ValueError(f"unknown mixed CPS profile {profile}")
     group = rng.choices((30, 12, 4), (50, 30, 20))[0]
     return 30 if group == 30 else rng.randint(group, 29 if group == 12 else 11)
 
 
 class PoolLeague:
-    def __init__(self, actor, frozen, archive, *, width, seed, stage=3, peer=None, arm="fixed", world_for=None, shard=0, shards=1, mixed=False, combat_rules=VANILLA, configure=None):
+    def __init__(self, actor, frozen, archive, *, width, seed, stage=3, peer=None, arm="fixed", world_for=None, shard=0, shards=1, mixed=False, combat_rules=VANILLA, configure=None, cps_profile=None):
         self.actor, self.frozen, self.archive = actor, frozen, archive
         self.width, self.seed, self.stage, self.peer, self.arm = width, seed, stage, peer, arm
         if not 0 <= shard < shards:
             raise ValueError("invalid arena shard index")
         self.world_for, self.shard, self.shards = world_for, shard, shards
         self.fraction = 0.
+        self.cps_profile = cps_profile
         self.mixed, self.combat_rules, self.configure = mixed, combat_rules, configure
 
     def __call__(self, slot, number):
@@ -135,7 +144,7 @@ class PoolLeague:
         caps = [30, 30]
         caps[job.side] = Random(seed ^ 0x61C94D2C).randint(low, high)
         if self.mixed:
-            caps = [weighted_cap(Random(seed ^ salt)) for salt in (0x61C94D2C,0x857225AB)]
+            caps = [weighted_cap(Random(seed ^ salt), self.cps_profile or "legacy") for salt in (0x61C94D2C,0x857225AB)]
         elif job.rival == "self":
             caps[1-job.side] = Random(seed ^ 0x857225AB).randint(low, high)
         settings = {}
@@ -147,6 +156,8 @@ class PoolLeague:
             settings.update(options)
         guard_scripts = settings.pop("guard_scripts",True)
         game = Game(job,self.actor,self.frozen,other=rival,training=True,measure=False,combat_rules=self.combat_rules,**settings)
+        if self.cps_profile is not None:
+            game.record_caps = True
         if hasattr(self.configure,"course"):
             game.terrain_course = self.configure.course(job)
         terrain = settings.get("terrain")
@@ -154,7 +165,7 @@ class PoolLeague:
             from learning.terrain_arena import guard_edges
 
             game.rival = guard_edges(terrain,game.rival)
-        return ArenaAssignment(game,tuple(caps))
+        return ArenaAssignment(game, tuple(caps), cap_reference=self.cps_profile is not None)
 
 
 def load_actor(path, prototype):

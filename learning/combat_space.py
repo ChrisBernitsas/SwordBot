@@ -1,7 +1,7 @@
 """Versioned experimental client-visible combat contract. Legacy decoders stay separate."""
 
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 from math import atan2, cos, isfinite, pi, sin, sqrt
 
@@ -111,6 +111,16 @@ class ClickBudget:
             raise ValueError("invalid or over-budget attack count; apply legal mask before sampling")
         if remaining is not None:
             self._times.extend([now] * count)
+
+    def limit_taps(self, now, action):
+        """Apply a rolling budget to a scripted or legacy tap-only controller."""
+        if action.attack_held:
+            raise ValueError("capped reference controllers must dispatch taps")
+        remaining, _ = self.at(now)
+        ceiling = 3 if remaining is None else min(3, remaining)
+        count = min(action.attack_presses, ceiling)
+        self.spend(now, count)
+        return replace(action, attack_presses=count) if count != action.attack_presses else action
 
 
 def relative_features(data):

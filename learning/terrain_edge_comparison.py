@@ -2,6 +2,7 @@
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from itertools import product
 import json
 from multiprocessing import get_context
@@ -11,10 +12,11 @@ import torch
 
 from learning import combat_stage0_review as baseline
 from learning.bedwars_mixed import MixedJob
-from learning.bedwars_terrain_curriculum import contested_spawns, wide_bridge
+from learning.bedwars_terrain_curriculum import KIT, contested_spawns, wide_bridge
 from learning.combat_stage1_review import PlatformGame, RIVALS, edge, fight, platform
 from learning.nextgen_rollout import play_cohort
-from learning.overnight_checkpoint_review import scenario_cell
+from learning.sustained_resume import digest
+from learning.overnight_checkpoint_review import CAPS, scenario_cell
 from physics.duel import VelocityUpdate
 from physics.scheduler import Stage
 
@@ -85,12 +87,38 @@ def pressure(task):
     return [dict(label=label,course=course,cap=cap,**bout.row) for bout in play_cohort(games)]
 
 
+def cps_fight(task):
+    label, rival, (own_cap, other_cap), start, count, seed = task
+    actor, other = baseline.ACTORS[label], baseline.ACTORS.get(rival)
+    baseline.set_cap(actor, own_cap)
+    if other is not None:
+        baseline.set_cap(other, other_cap)
+    games = []
+    kits = (None, ("p4-diamond", "p4-diamond"), ("p4-diamond", "iron-wood"), ("iron-wood", "p4-diamond"))
+    for i in range(start, start + count):
+        band, armor, rtt = scenario_cell(i)
+        job_kits = kits[(i // 3) % len(kits)]
+        for seat in (0, 1):
+            job = MixedJob(seed+i, seat, rival, "cps-development", band, job_kits or armor,
+                           rtt, (25,60,100)[i%3], tick_limit=480)
+            options = tuple(replace(KIT[k], health=hp) for k, hp in zip(job_kits, job.hp, strict=True)) if job_kits else None
+            games.append(EdgePressureGame(job, actor, baseline.FROZEN, other=other, sampled=True,
+                                          loadouts=options, reference_cps=other_cap,
+                                          combat_rules=baseline.RULES, outward=None))
+    return [dict(label=label, course="flat", cap=own_cap, opponent_cap=other_cap, **bout.row)
+            for bout in play_cohort(games)]
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("run",type=Path)
     p.add_argument("output",type=Path)
     p.add_argument("--cut",action="append",nargs=2,metavar=("LABEL","ITERATION"),
                    help="override the default cuts, with A- or B-prefixed labels")
+    p.add_argument("--candidate", action="append", nargs=3, default=[],
+                   metavar=("RUN", "LABEL", "ITERATION"), help="add a cut from another completed run")
+    p.add_argument("--cps-panel", action="store_true", help="add symmetric and asymmetric cap cells and P4 kits")
+    p.add_argument("--skip-probes", action="store_true", help="skip the auxiliary injected-impulse controls")
     p.add_argument("--seed",type=int,default=SEED)
     p.add_argument("--pairs",type=int,default=12)
     p.add_argument("--workers",type=int,default=6)
@@ -99,9 +127,14 @@ def main():
     a = p.parse_args()
     if min(a.pairs,a.workers)<1:
         p.error("use positive bounds")
-    cuts = {label:int(iteration) for label,iteration in a.cut} if a.cut else CUTS
-    if (a.cut and a.ablation) or any(label[0:2] not in ("A-","B-") or "/" in label or cut < 0
-                                      for label,cut in cuts.items()):
+    cuts = {label:(a.run, int(iteration)) for label,iteration in a.cut} if a.cut else {
+        label:(a.run, iteration) for label,iteration in CUTS.items()}
+    for run, label, iteration in a.candidate:
+        if label in cuts:
+            p.error(f"duplicate label {label}")
+        cuts[label] = Path(run), int(iteration)
+    if ((a.cut or a.candidate) and a.ablation) or any(label[0:2] not in ("A-","B-") or "/" in label or cut < 0
+                                      for label,(_,cut) in cuts.items()):
         p.error("use positive cut numbers and A- or B-prefixed labels without slashes")
     cfg = json.loads((a.run/"config.json").read_text())
     out = a.output.resolve()
@@ -109,13 +142,19 @@ def main():
     originals = cfg["artifact_root"]
     anchor = Path(originals)/"out/resident-league-review-models"
     models = {r:str(anchor/f"{r}.pt") for r in ("A223","B223")}
-    selected = {k:CUTS[k] for k in ("A-final","B-best")} if a.ablation else cuts
-    for name, iteration in selected.items():
-        state = torch.load(a.run/"archive"/f"round-{iteration:05d}.pt",map_location="cpu",weights_only=True)
+    selected = {k:cuts[k] for k in ("A-final","B-best")} if a.ablation else cuts
+    provenance = {}
+    for name, (run, iteration) in selected.items():
+        source = run/"archive"/f"round-{iteration:05d}.pt"
+        state = torch.load(source,map_location="cpu",weights_only=True)
+        if state["iteration"] != iteration or len(state["lineages"]) != 2:
+            raise ValueError(f"invalid checkpoint at {source}")
         weights = state["lineages"]["AB".index(name[0])]
         path = out/f"{name}.pt"
         torch.save({k:weights[k] for k in ("schema","actor","terrain","ticks")},path)
         models[name] = str(path)
+        provenance[name] = dict(checkpoint=str(source.resolve()), sha256=digest(source),
+                                export_sha256=digest(path), ticks=weights["ticks"])
         if a.ablation:
             disabled = {k:v for k,v in weights.items() if k in ("schema","actor","terrain","ticks")}
             disabled["actor"] = dict(disabled["actor"])
@@ -125,11 +164,19 @@ def main():
             torch.save(disabled,path)
             models[path.stem] = str(path)
     labels = tuple(k for k in models if k not in RIVALS)
-    (out/"plan.json").write_text(json.dumps(dict(seed=a.seed,models=models,cuts=selected,pairs=a.pairs,ablation=a.ablation),indent=2)+"\n")
+    (out/"plan.json").write_text(json.dumps(dict(seed=a.seed,models=models,cuts={k:[str(run),i] for k,(run,i) in selected.items()},
+                                           pairs=a.pairs,ablation=a.ablation,cps_panel=a.cps_panel),indent=2)+"\n")
+    (out/"provenance.json").write_text(json.dumps(provenance,indent=2)+"\n")
+
     def tasks(courses):
         return ((label,rival,course,cap,i,min(6,a.pairs-i),a.seed)
                 for course,label,rival,cap,i in product(courses,labels,RIVALS,(6,12,30),range(0,a.pairs,6))
                 if course == "flat" or cap == 12)
+
+    def cps_tasks():
+        matchups = (*((cap, cap) for cap in CAPS), (1,30),(30,1),(4,30),(30,4),(6,20),(20,6),(12,30),(30,12))
+        return ((label,rival,caps,i,min(6,a.pairs-i),a.seed+100_000)
+                for label,rival,caps,i in product(labels,RIVALS,matchups,range(0,a.pairs,6)))
 
     with ProcessPoolExecutor(a.workers,mp_context=get_context("spawn"),initializer=baseline.initialize,
                              initargs=(models,originals,cfg["combat_profiles"]["vanilla"])) as pool:
@@ -138,6 +185,13 @@ def main():
                 for rows in pool.map(function,tasks(courses)):
                     for row in rows:
                         print(json.dumps(row),file=f)
+        if a.cps_panel:
+            with (out/"cps.jsonl").open("x", buffering=1) as f:
+                for rows in pool.map(cps_fight, cps_tasks()):
+                    for row in rows:
+                        print(json.dumps(row), file=f)
+        if a.skip_probes:
+            return
         with (out/"edge.jsonl").open("x",buffering=1) as f:
             cases = ((label,i,side,a.seed+1000,True,repeat)
                      for i,side,repeat,label in product(range(72),(0,1),(False,True),(*labels,"inward","idle")))
