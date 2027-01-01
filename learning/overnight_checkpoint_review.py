@@ -120,6 +120,8 @@ class ReviewGame(overnight.AuditGame):
             if not hit.damage.accepted:
                 continue
             own = hit.intent.attacker == self.player
+            if own and not hit.damage.base_knockback:
+                self.stats["override_damage"] += hit.damage.applied_damage
             self.stats.update(trade_returns=own and self.combo_side is False and self.ticks-self.last_hit_tick <= 10,
                               blocked_then_hit=own and self.ticks-self.last_blocked_incoming <= 10)
             if not own and hit.damage.target.blocking:

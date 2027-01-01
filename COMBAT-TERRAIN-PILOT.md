@@ -189,6 +189,9 @@ and stable repeat recovery is narrower.
 
 ## Prepared CPS comparison
 
+The [completed matched CPS report](COMBAT-TERRAIN-CPS.md) records both
+12.04M-decision arms and the full fixed-cap development evaluation.
+
 The next comparison can initialize full actor, critic and optimizer
 states from separate selected arms and cuts. Both arms use the same
 terrain configuration for each lineage, frozen reference set, seeds,
@@ -225,7 +228,7 @@ Use the final promotion holdout only after selecting a candidate.
 The two no-write previews were verified against the actual selected
 checkpoints. Their manifests differ only in CPS profile, CPS distribution,
 and output path. They are saved in `out/terrain-edge-p1-logs`.
-The following are previews and leave the experiment pending review.
+The following commands reproduce the configuration previews.
 
 ```sh
 cd "$HOME/Desktop/Bedwars AI/SwordBot-terrain-fall"
@@ -235,26 +238,16 @@ for variant in legacy wide; do
 done
 ```
 
-After approval, use the same invocation with `launch` in place of
-`preview`. At the terrain pilot's throughput, budget roughly nine minutes
-per arm before independent evaluation. Reference CPS enforcement adds
-dispatch work, so this is an estimate. To evaluate both completed CPS
-arms on a fresh bank, use:
+Each training arm used the same invocation with `launch` in place of
+`preview`. To reproduce the completed comparison in a new review directory,
+use the capped evaluation launcher.
 
 ```sh
-PY=../SwordBot/out/rl-venv/bin/python
-LEG=out/terrain-cps-legacy-p1
-WIDE=out/terrain-cps-wide-p1
-DEST=out/terrain-cps-p1-review
-"$PY" -B -m learning.terrain_edge_comparison "$LEG" "$DEST" \
-  --cut A-start 0 --cut B-start 0 \
-  --cut A-legacy-end 245 --cut B-legacy-end 245 \
-  --candidate "$WIDE" A-wide-end 245 --candidate "$WIDE" B-wide-end 245 \
-  --seed 215701000 --pairs 24 --workers 8 --cps-panel --skip-probes
-"$PY" -B -m learning.terrain_pilot_report "$DEST" --cps-only
+bash scripts/terrain-cps-review.sh \
+  out/terrain-cps-legacy-p1 out/terrain-cps-wide-p1 out/terrain-cps-repeat-review
 ```
 
-`duels.jsonl` retains terrain and standard flat outcomes. `cps-cells.csv`
+`cps.jsonl` retains terrain and flat outcomes. `cps-cells.csv`
 summarizes the cap crosses and equipment strata. Use it to compare
 competitive results, click efficiency and behavior at the low end and at
 30 CPS. Original checkpoints, captures and the promotion holdout were

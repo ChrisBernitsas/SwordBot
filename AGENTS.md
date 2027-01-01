@@ -329,5 +329,9 @@ The [matched terrain pilot](COMBAT-TERRAIN-PILOT.md) completed all three
 arms and selected both contested endpoints at iteration 245. Two
 development banks support independent Stage 2 progression for B and
 retaining the current wide-platform and wide-bridge mix for A. The
-prepared CPS comparison holds the terrain mix fixed across both arms.
-Its launch remains pending review.
+[completed matched CPS comparison](COMBAT-TERRAIN-CPS.md) holds the
+terrain mix fixed across both arms and evaluates 31,872 fresh bouts.
+Lower-CPS training improves click efficiency and B's bridge results.
+Overall flat strength remains close to baseline. Keep A on platforms
+and wide bridges, and permit limited ledge exposure independently for B
+in the next approved run. The promotion holdout remains sealed.

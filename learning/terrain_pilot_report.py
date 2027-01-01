@@ -33,10 +33,20 @@ def duel_metrics(rows):
                 survived_repeat=sum(not row["stats"].get("own_void") for row in repeats),
                 outward_displacement=ratio(stats["peak_out_per_impulse_sum"],stats["outward_impulses"]),
                 own_combos=stats["own_combos"], combo_interruptions=stats["incoming_combo_interruptions"],
+                combo_starts_per_100_hits=ratio(100*stats["own_combos"],stats["accepted"]),
+                combo_interruptions_per_100_incoming=ratio(100*stats["incoming_combo_interruptions"],stats["incoming_hits"]),
                 closing_flee=ratio(stats["closing_flee"], stats["flee_ticks"]),
                 pursuit_jump=ratio(stats["pursuit_jump"], stats["pursuit_ground"]),
+                chase_forward=ratio(stats["pursuing"],stats["flee_ticks"]),
+                actual_sprint_takeoff_per_1000_decisions=ratio(1000*stats["fleeing_sprint_takeoff"],stats["decisions"]),
                 damage_per_click=ratio(stats["damage_dealt"], stats["taps"]),
                 accepted_per_click=ratio(stats["accepted"], stats["taps"]),
+                mean_damage_margin=ratio(stats["damage_dealt"]-stats["damage_taken"],n),
+                actual_cps=ratio(20*stats["taps"],sum(row["ticks"] for row in rows)),
+                overrides=stats["stronger_overrides"], override_damage=stats["override_damage"],
+                override_share=ratio(stats["stronger_overrides"],stats["accepted"]),
+                attack_rejection_share=ratio(stats["rejected"],stats["admitted"]),
+                reentries=stats["reentries"],reentry_ticks=ratio(stats["reentry_ticks"],stats["reentries"]),
                 far_tap_share=ratio(stats["taps_far"], stats["taps"]),
                 far_sneak=ratio(stats["far_sneak"], stats["far"]),
                 far_block=ratio(stats["far_use"], stats["far"]),
@@ -51,7 +61,8 @@ def paired_score(candidate, baseline):
         return {"win": 1., "loss": 0., "draw": .5, "timeout": .5}[row["outcome"]]
 
     def index(rows):
-        result = {(row["seed"],row["rival"],row["side"]):outcome(row) for row in rows}
+        result = {(row["seed"],row["rival"],row["side"],row.get("course"),row.get("cap"),
+                   row.get("opponent_cap")):outcome(row) for row in rows}
         if len(result) != len(rows):
             raise ValueError("duplicate scenario, rival and seat in paired panel")
         return result
@@ -78,18 +89,23 @@ def training(run):
     cfg = json.loads((run/"config.json").read_text())
     if terminal["kind"] != "finished" or not terminal["matched"]:
         raise ValueError(f"{run} did not complete its matched decision budget")
-    courses = defaultdict(Counter)
+    courses, own_caps, opponent_caps = defaultdict(Counter), defaultdict(Counter), defaultdict(Counter)
     rounds, cumulative = [], {}
     for row in log:
         if row["kind"] == "update":
-            courses[row["lineage"]].update(row["completed_courses"])
-            cumulative[row["lineage"]] = row["cumulative_decisions"]
+            side = row["lineage"]
+            courses[side].update(row["completed_courses"])
+            own_caps[side].update(row.get("completed_own_cps", {}))
+            opponent_caps[side].update(row.get("completed_opponent_cps", {}))
+            cumulative[side] = row["cumulative_decisions"]
         elif row["kind"] == "round":
             rounds.append(row["decisions_per_second"])
     if set(cumulative) != set("AB") or any(n != terminal["decisions_per_lineage"] for n in cumulative.values()):
         raise ValueError(f"{run} has inconsistent learner counters")
     meta = dict(terminal, active_median_decisions_per_s=median(rounds),
                 wall_decisions_per_s=sum(cumulative.values())/terminal["seconds"], courses=courses)
+    if own_caps["A"]:
+        meta.update(own_caps=own_caps, opponent_caps=opponent_caps)
     curve = []
     for row in jsonl(run/"evaluation-summary.jsonl"):
         curve.append(dict(row, learner_decisions=min(cfg["length"]*cfg["width"]*row["iteration"],
@@ -106,14 +122,49 @@ def table(path, rows):
 
 def summarize_cps(review):
     groups = defaultdict(list)
+    panels = defaultdict(list)
     for row in jsonl(review/"cps.jsonl"):
-        cell = (row["label"],row["cap"],row["opponent_cap"])
+        label, course, cap, other_cap = (row[k] for k in ("label","course","cap","opponent_cap"))
+        cell = (label,course,cap,other_cap)
         kit = "/".join(row["armor"])
+        rtt_difference = row["rtt"][0] - row["rtt"][1]
+        latency = "lower RTT" if rtt_difference < -20 else "higher RTT" if rtt_difference > 20 else "within 20 ms"
         for rival, equipment in (("all","all"),(row["rival"],"all"),("all",kit)):
-            groups[(*cell,rival,equipment)].append(row)
-    columns = ("label","cap","opponent_cap","rival","equipment")
+            groups[(*cell,rival,equipment,"all")].append(row)
+        groups[(*cell,"all","all",latency)].append(row)
+        name = ("asym-low" if cap < other_cap else "asym-high") if cap != other_cap else (
+            "sym-low" if cap <= 10 else "sym-mid" if cap < 30 else "sym-30")
+        panels[label,course,name].append(row)
+    columns = ("label","course","cap","opponent_cap","rival","equipment","latency")
     rows = [dict(zip(columns,key,strict=True),**duel_metrics(group)) for key,group in groups.items()]
     table(review/"cps-cells.csv", rows)
+    table(review/"cps-panels.csv", [dict(label=k[0],course=k[1],panel=k[2],**duel_metrics(group))
+                                    for k,group in panels.items()])
+    plan = json.loads((review/"plan.json").read_text())
+    fixed = {k[:4]:v for k,v in groups.items() if k[4:] == ("all","all","all")}
+    contrasts = []
+    for (label,course,cap,other_cap), candidate in fixed.items():
+        if len(candidate) != 8*plan["pairs"]:
+            raise ValueError(f"incomplete CPS cell {label}/{course}/{cap}/{other_cap}")
+        if label.endswith("-start"):
+            continue
+        for reference in (f"{label[0]}-start", f"{label[0]}-legacy-end"):
+            key = (reference,course,cap,other_cap)
+            if reference != label and key in fixed:
+                contrasts.append(dict(label=label,reference=reference,course=course,cap=cap,
+                                      opponent_cap=other_cap,**paired_score(candidate, fixed[key])))
+    if contrasts:
+        table(review/"cps-paired.csv",contrasts)
+    pooled = []
+    for (label,course,panel), candidate in panels.items():
+        if not label.endswith("-end"):
+            continue
+        for reference in (f"{label[0]}-start",f"{label[0]}-legacy-end"):
+            if reference != label:
+                pooled.append(dict(label=label,reference=reference,course=course,panel=panel,
+                                   **paired_score(candidate,panels[reference,course,panel])))
+    if pooled:
+        table(review/"cps-panel-paired.csv", pooled)
 
 
 def main():
@@ -121,9 +172,18 @@ def main():
     p.add_argument("review", type=Path)
     p.add_argument("--root", type=Path, default=Path("out"))
     p.add_argument("--cps-only", action="store_true", help="summarize the symmetric/asymmetric CPS panel")
+    p.add_argument("--cps-runs", nargs=2, type=Path, metavar=("LEGACY", "WIDE"),
+                   help="include the counters and working curves of both CPS training runs")
     args = p.parse_args()
     if args.cps_only:
         summarize_cps(args.review)
+        if args.cps_runs:
+            all_runs, curve = {}, []
+            for arm, path in zip(("legacy","wide"),args.cps_runs,strict=True):
+                all_runs[arm], rows = training(path)
+                curve.extend(dict(arm=arm,**row) for row in rows)
+            (args.review/"training-summary.json").write_text(json.dumps(all_runs,indent=2)+"\n")
+            table(args.review/"working-curves.csv",curve)
         return
     all_runs, curve = {}, []
     for arm in ARMS:

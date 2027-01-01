@@ -88,7 +88,7 @@ def pressure(task):
 
 
 def cps_fight(task):
-    label, rival, (own_cap, other_cap), start, count, seed = task
+    label, rival, course, (own_cap, other_cap), start, count, seed = task
     actor, other = baseline.ACTORS[label], baseline.ACTORS.get(rival)
     baseline.set_cap(actor, own_cap)
     if other is not None:
@@ -99,13 +99,30 @@ def cps_fight(task):
         band, armor, rtt = scenario_cell(i)
         job_kits = kits[(i // 3) % len(kits)]
         for seat in (0, 1):
-            job = MixedJob(seed+i, seat, rival, "cps-development", band, job_kits or armor,
-                           rtt, (25,60,100)[i%3], tick_limit=480)
-            options = tuple(replace(KIT[k], health=hp) for k, hp in zip(job_kits, job.hp, strict=True)) if job_kits else None
+            # Preserve each role's kit and latency range in both seats.
+            seat_order = -1 if seat else 1
+            assigned = (job_kits or armor)[::seat_order]
+            job = MixedJob(seed+i, seat, rival, "cps-development", band, assigned,
+                           rtt[::seat_order], (25,60,100)[i%3], tick_limit=480)
+            options = tuple(replace(KIT[k], health=hp) for k, hp in zip(assigned, job.hp, strict=True)) if job_kits else None
+            world, spawns, outward = None, None, None
+            if course == "edge":
+                world, _, _ = platform(i)
+                spawns, axis, sign = contested_spawns(world, i, seat)
+                outward = axis, sign
+            elif course == "wide-bridge":
+                world, spawns = wide_bridge(i, room=6)
+                if seat:
+                    spawns = spawns[::-1]
+            elif course == "platform":
+                world, spawns, _ = platform(i)
+                if seat:
+                    spawns = spawns[::-1]
             games.append(EdgePressureGame(job, actor, baseline.FROZEN, other=other, sampled=True,
                                           loadouts=options, reference_cps=other_cap,
-                                          combat_rules=baseline.RULES, outward=None))
-    return [dict(label=label, course="flat", cap=own_cap, opponent_cap=other_cap, **bout.row)
+                                          combat_rules=baseline.RULES, outward=outward,
+                                          terrain=world, terrain_spawns=spawns))
+    return [dict(label=label, course=course, cap=own_cap, opponent_cap=other_cap, **bout.row)
             for bout in play_cohort(games)]
 
 
@@ -118,6 +135,8 @@ def main():
     p.add_argument("--candidate", action="append", nargs=3, default=[],
                    metavar=("RUN", "LABEL", "ITERATION"), help="add a cut from another completed run")
     p.add_argument("--cps-panel", action="store_true", help="add symmetric and asymmetric cap cells and P4 kits")
+    p.add_argument("--cps-terrain-only", action="store_true",
+                   help="run the capped CPS panel, including P4 on terrain, in place of the uncapped reference panel")
     p.add_argument("--skip-probes", action="store_true", help="skip the auxiliary injected-impulse controls")
     p.add_argument("--seed",type=int,default=SEED)
     p.add_argument("--pairs",type=int,default=12)
@@ -127,6 +146,8 @@ def main():
     a = p.parse_args()
     if min(a.pairs,a.workers)<1:
         p.error("use positive bounds")
+    if a.cps_terrain_only and (not a.cps_panel or not a.skip_probes or a.ablation):
+        p.error("--cps-terrain-only requires --cps-panel and --skip-probes, without --ablation")
     cuts = {label:(a.run, int(iteration)) for label,iteration in a.cut} if a.cut else {
         label:(a.run, iteration) for label,iteration in CUTS.items()}
     for run, label, iteration in a.candidate:
@@ -165,7 +186,8 @@ def main():
             models[path.stem] = str(path)
     labels = tuple(k for k in models if k not in RIVALS)
     (out/"plan.json").write_text(json.dumps(dict(seed=a.seed,models=models,cuts={k:[str(run),i] for k,(run,i) in selected.items()},
-                                           pairs=a.pairs,ablation=a.ablation,cps_panel=a.cps_panel),indent=2)+"\n")
+                                           pairs=a.pairs,ablation=a.ablation,cps_panel=a.cps_panel,
+                                           cps_terrain_only=a.cps_terrain_only),indent=2)+"\n")
     (out/"provenance.json").write_text(json.dumps(provenance,indent=2)+"\n")
 
     def tasks(courses):
@@ -175,16 +197,22 @@ def main():
 
     def cps_tasks():
         matchups = (*((cap, cap) for cap in CAPS), (1,30),(30,1),(4,30),(30,4),(6,20),(20,6),(12,30),(30,12))
-        return ((label,rival,caps,i,min(6,a.pairs-i),a.seed+100_000)
-                for label,rival,caps,i in product(labels,RIVALS,matchups,range(0,a.pairs,6)))
+        cells = [("flat", caps) for caps in matchups]
+        if a.cps_terrain_only:
+            cells += [(course, (cap,cap)) for course,cap in product(("platform","edge","wide-bridge"),(6,12,30))]
+        return ((label,rival,course,caps,i,min(6,a.pairs-i),a.seed+100_000)
+                for label,rival,(course,caps),i in product(labels,RIVALS,cells,range(0,a.pairs,6))
+                if not (a.cps_terrain_only and label.endswith("-mid"))
+                or (course == "flat" and caps in ((6,6),(12,12),(30,30))) or (course,caps) == ("edge",(12,12)))
 
     with ProcessPoolExecutor(a.workers,mp_context=get_context("spawn"),initializer=baseline.initialize,
                              initargs=(models,originals,cfg["combat_profiles"]["vanilla"])) as pool:
-        with (out/"duels.jsonl").open("x",buffering=1) as f:
-            for function,courses in ((fight,("platform",) if a.ablation else ("flat","platform")),(pressure,("edge","wide-bridge"))):
-                for rows in pool.map(function,tasks(courses)):
-                    for row in rows:
-                        print(json.dumps(row),file=f)
+        if not a.cps_terrain_only:
+            with (out/"duels.jsonl").open("x",buffering=1) as f:
+                for function,courses in ((fight,("platform",) if a.ablation else ("flat","platform")),(pressure,("edge","wide-bridge"))):
+                    for rows in pool.map(function,tasks(courses)):
+                        for row in rows:
+                            print(json.dumps(row),file=f)
         if a.cps_panel:
             with (out/"cps.jsonl").open("x", buffering=1) as f:
                 for rows in pool.map(cps_fight, cps_tasks()):
