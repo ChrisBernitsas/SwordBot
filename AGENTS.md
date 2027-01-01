@@ -301,3 +301,9 @@ server ticks to die after crossing the model's immediate void cutoff. Use the
 linked exact remaining knockback, bridge-crossing and fall controls. F12 holds
 SwordBot settings and HUDs. F8 toggles standalone or private control, and J
 remains the independent recorder binding.
+
+The [Stage 0 combat pilot](COMBAT-STAGE0-PILOT.md) completed 30,001,152
+additional decisions per lineage after the live bridge follow-up. Bounded-court
+performance improved, while flat retention and sampled action efficiency were
+mixed. Assess fixed retention and platform recovery before any Stage 1 run or
+checkpoint promotion. The final promotion holdout remains sealed.
