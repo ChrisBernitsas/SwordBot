@@ -15,6 +15,7 @@ struct CombatRules {
     double horizontal = .4f, vertical = .4f, sprint_horizontal = .5, sprint_vertical = .1,
            vertical_limit = .4f, horizontal_divisor = 2., vertical_divisor = 2.;
     int immunity_ticks = 0;
+    int unbreakable_equipment = 0, synchronize_blocking = 0;
 };
 
 struct Damage {

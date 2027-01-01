@@ -14,6 +14,14 @@ def arena(layout="bridge"):
         return Terrain(platforms=(Platform(X-7,Z-6,X+8,Z+7),),
                        blocks=(BlockVolume((X-3,4,Z-1),(X,7,Z+2)),
                                BlockVolume((X+3,4,Z-1),(X+6,9,Z+2))))
+    if layout == "irregular":
+        from learning.bedwars_terrain_curriculum import irregular
+        world, _ = irregular()
+        return Terrain(platforms=tuple(Platform(p.x_min+X,p.z_min+Z,p.x_max+X,p.z_max+Z)
+                                       for p in world.platforms),
+                       blocks=tuple(BlockVolume((b.minimum[0]+X,b.minimum[1],b.minimum[2]+Z),
+                                                (b.maximum[0]+X,b.maximum[1],b.maximum[2]+Z))
+                                    for b in world.blocks))
     source = bridge_arena()
     extra = {
         "bridge": (),
@@ -44,7 +52,7 @@ def setup_commands(world):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("format", choices=("commands", "layout"))
-    parser.add_argument("--layout",choices=("bridge","ledge","wall","drop"),default="bridge")
+    parser.add_argument("--layout",choices=("bridge","ledge","wall","drop","irregular"),default="bridge")
     args = parser.parse_args()
     world = arena(args.layout)
     if args.format == "commands":

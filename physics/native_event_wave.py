@@ -22,7 +22,7 @@ Spatial = c.c_double * 16
 Time = c.c_int64
 Int = c.c_int32
 _SIZE = 2
-_WAVE_ABI = 11
+_WAVE_ABI = 12
 LEGACY_WIDTH = 99
 _WEAPONS = tuple(Weapon)
 _MATERIALS = (None, *ArmorMaterial)
@@ -217,7 +217,7 @@ class NativeCombatRules(c.Structure):
     _fields_ = [(name, c.c_double) for name in (
         "horizontal", "vertical", "sprint_horizontal", "sprint_vertical", "vertical_limit",
         "horizontal_divisor", "vertical_divisor",
-    )] + [("immunity_ticks", Int)]
+    )] + [("immunity_ticks", Int), ("unbreakable_equipment", Int), ("synchronize_blocking", Int)]
 
 
 class Plan(c.Structure):

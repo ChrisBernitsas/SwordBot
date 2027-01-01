@@ -39,22 +39,28 @@ def render(run):
     groups = defaultdict(dict)
     summary = run / "evaluation-summary.jsonl"
     for row in rows(summary if summary.exists() else run / "evaluation.jsonl"):
-        key = (row["iteration"], row.get("profile", "vanilla"))
+        key = (row["iteration"], row.get("profile", "vanilla"), row.get("court", "flat"))
         groups[key][row['lineage'], row['cap'], row['sampled'], row['rival']] = row
     if groups:
-        lines.extend(("", "Last completed evaluations | half-credit score and W/L/T"))
-        expected = config.get("evaluation_cells_per_profile") or max(map(len, groups.values()))
-        for profile in sorted({key[1] for key in groups}):
-            complete = [(key[0], group) for key, group in groups.items() if key[1] == profile and len(group) == expected]
+        lines.extend(("", "Last completed evaluations | half-credit score and W/L/D/T/C"))
+        for profile, court in sorted({key[1:] for key in groups}):
+            matching = [(key[0], group) for key, group in groups.items() if key[1:] == (profile, court)]
+            expected = (config.get("evaluation_cells_per_profile") if court == "flat" else
+                        config.get("evaluation_cells_by_court", {}).get(court))
+            expected = expected or max(len(group) for _, group in matching)
+            complete = [(iteration, group) for iteration, group in matching if len(group) == expected]
             if not complete:
                 continue
             iteration, group = max(complete, key=lambda pair: pair[0])
             for label in "AB":
                 for sampled in (True, False):
                     records = [r for (p, _, mode, _), r in group.items() if p == label and mode == sampled]
-                    w, l, t = (sum(r[name] for r in records) for name in ("wins", "losses", "timeouts"))
-                    lines.append(f"{profile:22} {iteration:5} {label} {'sampled' if sampled else 'greedy':7}  "
-                                 f"{(w+.5*t)/(w+l+t):6.1%}  {w}/{l}/{t}")
+                    w, l, d, t, c = (sum(r.get(name, 0) for r in records)
+                                      for name in ("wins", "losses", "draws", "timeouts", "truncated"))
+                    scored = w+l+d+t
+                    score = f"{(w+.5*(d+t))/scored:6.1%}" if scored else "   n/a"
+                    lines.append(f"{profile}/{court:8} {iteration:5} {label} {'sampled' if sampled else 'greedy':7}  "
+                                 f"{score}  {w}/{l}/{d}/{t}/{c}")
     return "\n".join(lines)
 
 

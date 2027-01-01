@@ -73,6 +73,57 @@ public final class ClientFidelityOracle {
         }
     }
 
+    private static final class BridgeWorld extends FlatWorld {
+        private final AxisAlignedBB[] solids = {
+            new AxisAlignedBB(-2,3,-5,3,4,0), new AxisAlignedBB(0,3,0,1,4,8),
+            new AxisAlignedBB(-2,3,8,3,4,13), new AxisAlignedBB(0,4,9,1,7,10)
+        };
+
+        @Override public List<AxisAlignedBB> getCollidingBoundingBoxes(Entity entity, AxisAlignedBB query) {
+            List<AxisAlignedBB> result = new ArrayList<>();
+            for (AxisAlignedBB solid : solids) if (query.intersectsWith(solid)) result.add(solid);
+            return result;
+        }
+
+        @Override public IBlockState getBlockState(BlockPos pos) {
+            AxisAlignedBB block = new AxisAlignedBB(pos, pos.add(1,1,1));
+            for (AxisAlignedBB solid : solids) {
+                if (block.intersectsWith(solid)) return Blocks.stone.getDefaultState();
+            }
+            return Blocks.air.getDefaultState();
+        }
+
+        @Override public boolean isAreaLoaded(BlockPos from, BlockPos to) { return false; }
+        @Override public boolean isFlammableWithin(AxisAlignedBB bounds) { return false; }
+        @Override public boolean handleMaterialAcceleration(AxisAlignedBB box,
+                net.minecraft.block.material.Material material, Entity entity) { return false; }
+    }
+
+    private static void checkTerrain(Minecraft mc) {
+        BridgeWorld world = new BridgeWorld();
+        EntityPlayerSP player = new EntityPlayerSP(mc, world, new ClientConnection(mc), new StatFileWriter()) {
+            @Override public void playSound(String name, float volume, float pitch) { }
+        };
+        player.movementInput = new net.minecraft.util.MovementInput();
+        double[][] cases = {
+            {.9,4,4.5, .8,-.0784,0, 1,1}, {.9,4,4.5, .8,-.0784,0, 1,0},
+            {.9,4,4.5, .8,-.0784,0, 0,1}, {.9,4,4.5, .8,.42,0, 1,1},
+            {.9,4,4.5, .8,.42,0, 1,0}, {.9,4,4.5, .8,.42,0, 0,1},
+            {.8,4,-.1, .7,-.0784,.8, 1,1}, {.5,4,7.75, 0,-.0784,.4, 1,0},
+            {.5,4,8.5, 0,-.0784,.6, 1,0}, {.5,8,-2.5, 0,-5,0, 0,0},
+        };
+        for (double[] c : cases) {
+            player.setPosition(c[0],c[1],c[2]);
+            player.onGround = c[6] != 0;
+            player.fallDistance = 0;
+            player.movementInput.sneak = c[7] != 0;
+            player.moveEntity(c[3],c[4],c[5]);
+            System.out.printf(java.util.Locale.ROOT, "terrain %.17g %.17g %.17g %.17g %.17g %.17g %b %b %.17g %.17g %.17g %b\n",
+                    c[0],c[1],c[2],c[3],c[4],c[5],c[6]!=0,c[7]!=0,
+                    player.posX,player.posY,player.posZ,player.onGround);
+        }
+    }
+
     private static final class ClientConnection extends NetHandlerPlayClient {
         EntityPlayerSP attacker;
         int useDamage;
@@ -173,6 +224,7 @@ public final class ClientFidelityOracle {
         receiver.remote = remote;
         checkTargeting(unsafe, mc, client, controller, connection, receiver, remote);
         checkBedwarsInputs(mc, client, controller, connection);
+        checkTerrain(mc);
         checkBedwarsDamage(world);
         checkSilentUseClear(mc, controller, connection, args);
         field(Minecraft.class, "mcThread").set(mc, Thread.currentThread());

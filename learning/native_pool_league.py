@@ -75,7 +75,7 @@ class ActiveArchive:
         return self.cache[label]
 
 
-def mixed_league_job(seed, seat, active):
+def mixed_league_job(seed, seat, active, *, p4_weight=1):
     rng = Random(seed ^ 0xC21626)
     group = rng.choices(("current","archive","specialist","script","rehearsal"),(55,20,5,10,10))[0]
     if group == "current":
@@ -88,7 +88,8 @@ def mixed_league_job(seed, seat, active):
     elif group == "rehearsal":
         rival = rng.choice(("Max","Fixed","peer"))
     else:
-        rival = rng.choice(("Easy","Medium","Hard","Max","Fixed","P4","FourRule","HumanReentryLive"))
+        rivals = ("Easy","Medium","Hard","Max","Fixed","P4","FourRule","HumanReentryLive")
+        rival = rng.choice(rivals if p4_weight == 1 else (*rivals, *("P4",)*(p4_weight-1)))
     job = scenario_job(seed,seat,rival,rng=Random(seed))
     return replace(job, stratum=group, band="close" if group=="rehearsal" else job.band)
 
@@ -115,7 +116,8 @@ class PoolLeague:
         seed = (1 << 61) + Random((self.seed << 64) + ordinal).getrandbits(52)
         seat = (seat_slot + number) % 2
         if self.mixed:
-            job = mixed_league_job(seed,seat,self.archive.active)
+            job = mixed_league_job(seed,seat,self.archive.active,
+                                   p4_weight=getattr(self.configure,"p4_script_weight",1))
         else:
             job = training_job(seed,seat,self.stage,"peer" if self.peer is not None else None,self.archive.active)
         if job.rival == "self":

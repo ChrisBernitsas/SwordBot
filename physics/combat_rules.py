@@ -17,8 +17,12 @@ class CombatRules:
     vertical_divisor: float = 2.
     # Zero retains vanilla's threshold derived from max_hurt_resistant_time.
     immunity_ticks: int = 0
+    unbreakable_equipment: bool = False
+    synchronize_blocking: bool = False
 
     def __post_init__(self):
+        if type(self.unbreakable_equipment) is not bool or type(self.synchronize_blocking) is not bool:
+            raise ValueError("equipment and blocking modes must be boolean")
         impulses = (self.horizontal, self.vertical, self.sprint_horizontal, self.sprint_vertical, self.vertical_limit)
         divisors = (self.horizontal_divisor, self.vertical_divisor)
         if (any(not isfinite(v) or not 0 <= v <= 4 for v in impulses)

@@ -230,6 +230,25 @@ class NativeTerrainTest(unittest.TestCase):
         self.assertTrue(terrain.admits_spawn((2.5,5.,.5)))
         self.assertEqual(terrain.move((2.5,5.5,.5),(0.,-.75,0.)).position[1],5.)
 
+    def test_irregular_room_and_bridge_transition(self):
+        from diagnostics.terrain_lab import X, Z, arena as live_arena
+        from learning.bedwars_terrain_curriculum import irregular
+
+        world, feet = irregular()
+        translated = live_arena("irregular")
+        self.assertEqual(len(world.solids), len(translated.solids))
+        for local, live in zip(world.solids, translated.solids, strict=True):
+            for a, b in ((local.minimum, live.minimum), (local.maximum, live.maximum)):
+                self.assertEqual(b, (a[0]+X, a[1], a[2]+Z))
+        players = (spawn(*feet[0]), spawn(*feet[1],yaw=180.))
+        frames = tuple(tuple((i*50*MS+(p+1)*MS, (DuelAction(
+            MovementInput(forward=p==0, sneak=p==0 and i>=30),
+            yaw=players[p].yaw, pitch=0.),))
+            for i in range(49)) for p in (0,1))
+        end, hits = self.compare(world,players,frames,48)
+        self.assertEqual(end.reason, EndReason.TRUNCATED)
+        self.assertFalse(hits)
+
     def test_native_fall_damage_and_protected_follow_up(self):
         arena = Terrain(4, (Platform(-5, -5, 5, 5),))
         player = replace(spawn(.5, 11., .5, ground=False, weapon=Weapon.DIAMOND_SWORD),

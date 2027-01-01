@@ -47,10 +47,11 @@ class TerrainCurriculum:
     stage: int = 0
     max_ticks: int = 1800
     enchants: bool = False
+    p4_script_weight: int = 1
 
     def __post_init__(self):
-        if self.stage not in (0,1,2,3) or self.max_ticks < 1:
-            raise ValueError("expected stage 0–3 and a positive administrative cap")
+        if self.stage not in (0,1,2,3) or self.max_ticks < 1 or self.p4_script_weight < 1:
+            raise ValueError("expected stage 0–3 and positive administrative cap and P4 weight")
 
     def __call__(self, job):
         if job.stratum == "rehearsal":

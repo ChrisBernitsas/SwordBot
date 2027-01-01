@@ -177,6 +177,7 @@ class DuelScheduler:
         if tuple(sorted(client_order)) != (0, 1):
             raise ValueError("expected a client ordering of (0, 1) or (1, 0)")
         self.duel = duel
+        self._combat_rules = duel._config.combat_rules
         self._client_order = client_order
         self._mapped_client = mapped_client
         if client_feedback and not mapped_client:
@@ -340,6 +341,8 @@ class DuelScheduler:
                 self._send(Packet(player, True, AttackIntent(player, click.attempts[index])), now)
                 if self._mapped_client:
                     self.duel._predict_client_attack(player)
+                    if self._combat_rules.unbreakable_equipment:
+                        continue
                     wear = wear_sword(slot, self._local_wear[player].get(slot, 0))
                     if slot is not Weapon.EMPTY_HAND:
                         self._local_wear[player][slot] = wear
@@ -350,6 +353,12 @@ class DuelScheduler:
         for _ in range(prepared.use_starts if self.duel.clients[player].blocking else 0):
             self._sync_weapon(player, slot, now)
             self._send(Packet(player, True, SwordUse(True)), now)
+        if (self._combat_rules.synchronize_blocking and prior.blocking
+                and not self.duel.clients[player].blocking and not prepared.use_released):
+            # Experimental ruleset: send an ordinary release through the existing FIFO
+            # at the implicit local clear boundary, before the next movement report.
+            self._sync_weapon(player, slot, now)
+            self._send(Packet(player, True, SwordUse(False)), now)
         report = self.duel._move_client(player, action.movement)
         if report.sprint_change is not None:
             self._send(Packet(player, True, SprintAction(report.sprint_change)), now)
@@ -373,7 +382,8 @@ class DuelScheduler:
             if isinstance(payload, AttackIntent):
                 attack = self.duel._resolve_attack(payload)
                 ordered.append(attack)
-                if self._mapped_client and attack.damage.accepted and state.weapon is not Weapon.EMPTY_HAND:
+                if (self._mapped_client and attack.damage.accepted and state.weapon is not Weapon.EMPTY_HAND
+                        and not self._combat_rules.unbreakable_equipment):
                     slot = self._server_slots[player]
                     wear = wear_sword(slot, self._server_wear[player].get(slot, 0))
                     self._server_wear[player][slot] = wear

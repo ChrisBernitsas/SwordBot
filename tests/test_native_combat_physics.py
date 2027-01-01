@@ -303,8 +303,12 @@ class CombatParityTest(unittest.TestCase):
             PlayerSetup(ClientMovement((0., 4., 2.), (0., -.0784, 0.), True),
                         weapon=Weapon.WOOD_SWORD, yaw=180.))
         strike = DuelAction(yaw=180., pitch=0., attack_presses=1)
-        for held, presses in ((True, 1), (True, 2), (False, 1)):
-            with self.subTest(held=held, presses=presses):
+        for held, presses, sync, unbreakable in (
+            (True, 1, False, False), (True, 2, False, False), (False, 1, False, False),
+            (True, 1, True, False), (False, 1, True, False),
+            (True, 1, False, True), (False, 1, True, True),
+        ):
+            with self.subTest(held=held, presses=presses, sync=sync, unbreakable=unbreakable):
                 opening = DuelAction(yaw=0., pitch=0., attack_presses=presses, right_click=RightClick(1, True))
                 follow = DuelAction(yaw=0., pitch=0., right_click=RightClick(held=held))
                 release = DuelAction(yaw=0., pitch=0., right_click=RightClick())
@@ -313,26 +317,28 @@ class CombatParityTest(unittest.TestCase):
                           ((20*MS, (idle,)), (120*MS, (strike,))))
                 fixture = Fixture.fight(players,
                     tuple(tuple((time, tuple(map(Command.combat, actions))) for time, actions in lane) for lane in frames),
-                    (50*MS, 100*MS, 150*MS))
+                    (50*MS, 100*MS, 150*MS), combat_rules=replace(
+                        VANILLA, synchronize_blocking=sync, unbreakable_equipment=unbreakable))
                 scheduler = scheduler_for(fixture, players, 0)
                 actions = ((opening, follow, release), (idle, strike))
                 streams = tuple(iter(lane) for lane in actions)
                 action = lambda p, _: next(streams[p])
                 first = scheduler.step(action)
-                self.assertEqual(scheduler._local_wear[0][Weapon.WOOD_SWORD], presses)
+                self.assertEqual(scheduler._local_wear[0].get(Weapon.WOOD_SWORD, 0), 0 if unbreakable else presses)
                 self.assertEqual([hit.damage.accepted for hit in first.server.attacks], [True] + [False] * (presses - 1))
                 ticks = [first, scheduler.step(action), scheduler.step(action)]
-                self.assertEqual(scheduler._server_wear[0][Weapon.WOOD_SWORD], 1)
-                self.assertEqual(scheduler._local_wear[0][Weapon.WOOD_SWORD], 1)
+                self.assertEqual(scheduler._server_wear[0].get(Weapon.WOOD_SWORD, 0), int(not unbreakable))
+                self.assertEqual(scheduler._local_wear[0].get(Weapon.WOOD_SWORD, 0), int(not unbreakable))
                 self.assertFalse(scheduler.duel.clients[0].blocking)
-                self.assertEqual(scheduler.duel.server[0].damage.blocking, held)
+                stale = held and not sync and not unbreakable
+                self.assertEqual(scheduler.duel.server[0].damage.blocking, stale)
                 self.assertAlmostEqual(ticks[2].server.attacks[0].damage.applied_damage,
-                                       1.44 if held else 2.40, places=5)
+                                       1.44 if stale else 2.40, places=5)
                 self.assertEqual([e.packet.payload for e in ticks[1].packets if e.stage is Stage.APPLIED and
                                   isinstance(e.packet.payload, SelectedStackReplacement)],
-                                 [SelectedStackReplacement(Weapon.WOOD_SWORD, 1)])
+                                 [] if unbreakable else [SelectedStackReplacement(Weapon.WOOD_SWORD, 1)])
                 self.assertEqual([e.packet.payload for e in ticks[1].packets if e.stage is Stage.GENERATED and
-                                  isinstance(e.packet.payload, SwordUse)], [] if held else [SwordUse(False)])
+                                  isinstance(e.packet.payload, SwordUse)], [SwordUse(False)] if not held or sync and not unbreakable else [])
                 with EventWave(self.library, WaveInputs((fixture,))) as wave:
                     wave.advance(3, trace=True)
                     trace = wave.trace()

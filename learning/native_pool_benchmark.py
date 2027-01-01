@@ -2,6 +2,7 @@
 
 import argparse
 from collections import defaultdict
+from dataclasses import replace
 import os
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ from learning.native_ppo_benchmark import peak_mib
 from learning.nextgen_pilot import references, state_bytes
 from learning.sustained_resume import read_resume
 from learning.sustained_v2 import Lineage, collect_native
+from physics.combat_rules import VANILLA
 
 
 def run(args):
@@ -41,16 +43,19 @@ def run(args):
         from learning.terrain_actor import attach_terrain
 
         attach_terrain(learner,args.terrain_radius)
-        configure = TerrainCurriculum(args.curriculum_stage)
+        configure = TerrainCurriculum(args.curriculum_stage,enchants=args.enchanted_kits,
+                                       p4_script_weight=args.p4_script_weight)
     if args.backend == "parity":
         check_shards(args,resume,learner,opponent,frozen)
         return
     profile = defaultdict(float)
     opponents = ActiveArchive({**resume.archive, **archives}, spec, 40819)
     selected = opponents.rotate()
+    rules = replace(VANILLA,synchronize_blocking=args.synchronize_blocking,
+                    unbreakable_equipment=args.unbreakable_equipment)
     schedule = PoolLeague(learner.actor, frozen, opponents, width=args.width, seed=409141, peer=opponent,
                           world_for=bridge_world if args.world == "bridge" else None, mixed=args.league_mix,
-                          configure=configure)
+                          configure=configure,combat_rules=rules)
     pool = (FragmentCollector(args.library, learner.actor, args.width, schedule, profile=profile, fast_sample=not args.torch_sampling, native_history=not args.python_history,
                               batch_multinomial=not args.scalar_multinomial)
             if args.backend == "pool" else None)
@@ -63,7 +68,7 @@ def run(args):
                                    native_history=not args.python_history, worker_threads=args.worker_threads,
                                    direct=not args.copy_output, batch_multinomial=not args.scalar_multinomial,
                                    mixed=args.league_mix, peer=opponent if args.resident_bundle else None,
-                                   configure=configure, initial_archives=archives)
+                                   configure=configure, initial_archives=archives, combat_rules=rules)
         profile["initialization_s"] = perf_counter()-started
     first_setup = profile.get("initialization_s", 0.)
     profile.clear()
@@ -222,6 +227,10 @@ def main():
     p.add_argument("--artifact-root",type=Path,help="directory containing shared local frozen references")
     p.add_argument("--resident-bundle",type=Path,help="use the actor, critic and optimizer state from a resident cut")
     p.add_argument("--curriculum-stage",type=int,choices=range(4))
+    p.add_argument("--unbreakable-equipment",action="store_true")
+    p.add_argument("--synchronize-blocking",action="store_true")
+    p.add_argument("--enchanted-kits",action="store_true")
+    p.add_argument("--p4-script-weight",type=int,default=1)
     p.add_argument("--terrain-radius",type=int,default=1)
     args = p.parse_args()
     if min(args.width, args.length, args.fights, args.repeats, args.threads, args.worker_threads) < 1:
@@ -230,6 +239,10 @@ def main():
         p.error("terrain benchmarking requires the single-process resident pool")
     if args.curriculum_stage is not None and (args.backend not in ("pool","shards") or args.world != "flat"):
         p.error("curriculum stage requires the resident pool or shards and its own layout selection")
+    if args.p4_script_weight < 1 or (args.enchanted_kits or args.p4_script_weight != 1) and args.curriculum_stage is None:
+        p.error("kit and P4 overrides require a terrain curriculum and a positive weight")
+    if (args.unbreakable_equipment or args.synchronize_blocking) and args.backend not in ("pool","shards"):
+        p.error("equipment-rule benchmarking requires the resident collector")
     if args.resident_bundle and args.backend == "parity":
         p.error("the legacy parity mode uses the source bundle")
     if args.artifact_root:

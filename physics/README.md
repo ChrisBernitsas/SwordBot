@@ -285,3 +285,7 @@ interface retains its synchronous mechanics scope. See the
 ### Sword durability and local use identity
 
 The mapped scheduler and native event wave wear swords independently on dispatch and on server acceptance. The server's player-tick inventory scan coalesces changed slots and delivers them as ordinary inbound updates. An applied selected-slot replacement invalidates active use at the local player update, after the click and release branch. The server keeps its independently active stack until vanilla ends use. See the [stock controls and live incidence](../COMBAT-INTEGRITY-SWORD-USE.md). The wave library must be rebuilt for ABI 11.
+
+### Sword durability modes for scheduled duels
+
+`CombatRules(unbreakable_equipment=True)` suppresses modeled sword wear on both sides of a scheduled duel. `synchronize_blocking=True` independently emits an ordinary simulated release on implicitly invalidated local use, subject to the same outbound FIFO and handler clock as explicit use changes. Vanilla diagnostics keep both flags false. The native event-wave plan carries both fields in ABI 12. See [the integrity milestone](../COMBAT-NEXT-MILESTONE.md#simulation-rules) for scope and validation.

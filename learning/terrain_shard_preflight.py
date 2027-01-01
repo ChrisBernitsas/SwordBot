@@ -3,6 +3,7 @@
 import argparse
 from collections import defaultdict
 from copy import deepcopy
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -36,11 +37,13 @@ def snapshot(learner):
     return terrain_manifest(learner.state(),learner.actor)
 
 
-def run(source, bundle, library, work, width, length, radius):
+def run(source, bundle, library, work, width, length, radius, peer_bundle=None, integrity=False):
     torch.set_num_threads(1)
     torch.manual_seed(851967)
     states = torch.load(bundle,weights_only=True,map_location="cpu")["lineages"]
     own, other = states
+    if peer_bundle is not None:
+        other = torch.load(peer_bundle,weights_only=True,map_location="cpu")["lineages"][1]
     learner = model_for(own,radius)
     peer = model_for(other,radius).actor
     parallel = model_for(own,radius)
@@ -53,7 +56,7 @@ def run(source, bundle, library, work, width, length, radius):
     # Exercise archive hydration itself even if a short seeded batch misses it.
     torch.testing.assert_close(archive.model("terrain-check").state_dict(),learner.actor.state_dict())
     archive.rotate()
-    settings = dict(seed=409141,mixed=True,combat_rules=VANILLA,configure=TerrainCurriculum(3,24,True))
+    settings = dict(seed=409141,mixed=True,combat_rules=replace(VANILLA,unbreakable_equipment=integrity,synchronize_blocking=integrity),configure=TerrainCurriculum(3,24,True))
     schedule = PoolLeague(learner.actor,frozen,archive,width=width,peer=peer,**settings)
     profile = defaultdict(float)
     with FragmentCollector(library,learner.actor,width,schedule,profile=profile) as pool, ShardedCollector(
@@ -107,6 +110,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("source","bundle","library"):
         p.add_argument(name,type=Path)
+    p.add_argument("--peer-bundle",type=Path)
+    p.add_argument("--integrity-rules", action="store_true")
     p.add_argument("--width",type=int,default=16)
     p.add_argument("--radius",type=int,default=2)
     p.add_argument("--length",type=int,default=36)
@@ -114,9 +119,10 @@ def main():
     if a.width < 4 or a.width % 2 or a.length < 28:
         p.error("use an even width of at least 4 and at least 28 decisions per fragment")
     source,bundle,library = (getattr(a,n).resolve() for n in ("source","bundle","library"))
+    peer_bundle = a.peer_bundle.resolve() if a.peer_bundle is not None else None
     os.chdir(source.parent.parent)
     with TemporaryDirectory() as work:
-        run(source,bundle,library,Path(work),a.width,a.length,a.radius)
+        run(source,bundle,library,Path(work),a.width,a.length,a.radius,peer_bundle,a.integrity_rules)
 
 
 if __name__ == "__main__":

@@ -292,3 +292,5 @@ The [PolySprint-off integrity follow-up](COMBAT-INTEGRITY-POLYSPRINT-OFF.md) pre
 26 additional fights, reconciles late Netty writes, and reconstructs the final sprint-jump
 and blocked travel. Managed loopback HUDs expose inputs and authoritative round stats.
 Keep PolySprint disabled on OneClient for repeatable reference tests.
+
+The [combat integrity milestone](COMBAT-NEXT-MILESTONE.md) adds the unified settings menu, six authorized private-duel checkpoints and opt-in sword-wear and blocking synchronization rules. The next resident league starts from full A-q2 and B-final bundles and uses ABI 12. Keep stock blocking available for diagnostics. Complete the live bridge and edge controls before increasing the terrain share. The staged launcher defaults to a dry run.

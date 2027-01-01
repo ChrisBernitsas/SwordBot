@@ -32,31 +32,47 @@ EVAL_SEED = 1987142400
 PROFILES = {"vanilla": VANILLA, "hypixel-experimental": EXPERIMENTAL_HYPIXEL}
 
 
-def evaluate(learners, references_, out, summary, iteration, pairs, stopping, eval_seed, anchors, profile):
-    jobs = tuple(evaluation_jobs((*PANEL, *anchors),eval_seed,pairs))
+def evaluate(learners, references_, out, summary, iteration, pairs, stopping, eval_seed, anchors,
+             profile, rules, panel, configure=None):
+    jobs = tuple(evaluation_jobs((*panel, *anchors),eval_seed,pairs))
     for i, learner in enumerate(learners):
-        for cap in (6,12,30):
+        for cap in ((6,12,30) if configure is None else (12,30)):
             for sampled in (True,False):
-                for rival in (*PANEL, *anchors):
+                for rival in (*panel, *anchors):
                     if stopping():
                         return
-                    games = [AuditGame(j,learner.actor,references_,sampled=sampled, combat_rules=PROFILES[profile],
-                                       other=learners[1-i].actor if rival=="peer" else anchors.get(rival))
-                             for j in jobs if j.rival==rival]
+                    games = []
+                    for job in jobs:
+                        if job.rival != rival:
+                            continue
+                        settings = {}
+                        if configure is not None:
+                            job, settings = configure(job)
+                            settings.pop("guard_scripts")
+                        games.append(AuditGame(job,learner.actor,references_,sampled=sampled,combat_rules=rules,
+                                              other=learners[1-i].actor if rival=="peer" else anchors.get(rival),
+                                              **settings))
                     for g in games:
                         for client in g.players.values():
                             client.modern = CombatInput(replace(client.actor.spec,clicks_per_second=cap))
                     rows = [b.row for b in play_cohort(games)]
+                    for row, game in zip(rows, games, strict=True):
+                        row["truncated"] = game.outcome.truncated
+                        row["draw"] = game.outcome.winner is None and not row["truncated"] and not row["timeouts"]
                     wins = sum(r["win"] for r in rows)
                     timeouts = sum(r["timeouts"] for r in rows)
-                    cell = dict(profile=profile, lineage="AB"[i], iteration=iteration, cap=cap,
-                                sampled=sampled, rival=rival, wins=wins, timeouts=timeouts, losses=len(rows)-wins-timeouts)
+                    draws = sum(r["draw"] for r in rows)
+                    truncated = sum(r["truncated"] for r in rows)
+                    cell = dict(profile=profile, court="flat" if configure is None else f"stage-{configure.stage}",
+                                lineage="AB"[i], iteration=iteration, cap=cap, sampled=sampled, rival=rival,
+                                wins=wins, timeouts=timeouts, draws=draws, truncated=truncated,
+                                losses=len(rows)-wins-timeouts-draws-truncated)
                     print(json.dumps(dict(cell, rows=rows)), file=out)
                     print(json.dumps(cell), file=summary)
 
 
-def resident_source(run, original):
-    """Load the finished two-lineage resident cut and its immutable archive."""
+def resident_source(run, original, cuts=None):
+    """Load full per-lineage states and the completed run's historical archive."""
     config = json.loads((run / "config.json").read_text())
     if Path(config["source"]).resolve() != original.resolve():
         raise ValueError("resident run was initialized from a different sustained run")
@@ -66,26 +82,33 @@ def resident_source(run, original):
     if final["kind"] != "finished":
         raise ValueError("resident source has no clean final checkpoint marker")
     iteration = final["iteration"]
-    path = run / "archive" / f"round-{iteration:05}.pt"
-    state = torch.load(path, map_location="cpu", weights_only=True)
-    if state["iteration"] != iteration or len(state["lineages"]) != 2:
-        raise ValueError("resident checkpoint does not match the completed round")
-    for label, learner in zip("AB", state["lineages"], strict=True):
-        update = next((r for r in reversed(rows) if r["kind"] == "update" and r["lineage"] == label), None)
-        if update is not None:
-            expected = update["ticks"]
-            if update["iteration"] != iteration:
-                raise ValueError(f"resident lineage {label} round disagrees with progress")
-        else:
-            expected = config["initial_ticks"][label]
-        if learner["ticks"] != expected:
-            raise ValueError(f"resident lineage {label} counters disagree with progress")
+    if cuts is not None and any(not 0 <= cut <= iteration for cut in cuts):
+        raise ValueError("requested cut is outside the completed run")
+
+    def read(cut):
+        path = run / "archive" / f"round-{cut:05}.pt"
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        if state["iteration"] != cut or len(state["lineages"]) != 2:
+            raise ValueError(f"resident checkpoint does not match round {cut}")
+        return state, path
+
+    state, final_path = read(iteration)
     archive = {k: Path(v) for k, v in state.get("published", {}).items()}
     if not archive:
         archive = {f"previous-{snapshot.stem}": snapshot.resolve()
                    for snapshot in sorted((run / "archive").glob("league-*.pt"))}
-    return state["lineages"], archive, path
-
+    selected, paths = [], []
+    for i, (label, cut) in enumerate(zip("AB", cuts or (iteration, iteration), strict=True)):
+        bundle, path = (state, final_path) if cut == iteration else read(cut)
+        learner = bundle["lineages"][i]
+        update = next((r for r in reversed(rows) if r["kind"] == "update"
+                       and r["lineage"] == label and r["iteration"] == cut), None)
+        expected = config["initial_ticks"][label] if cut == 0 else None if update is None else update["ticks"]
+        if learner["ticks"] != expected:
+            raise ValueError(f"resident lineage {label} round {cut} disagrees with progress")
+        selected.append(learner)
+        paths.append(path)
+    return selected, archive, paths
 
 
 def main():
@@ -95,6 +118,11 @@ def main():
     p.add_argument("--library",required=True,type=Path)
     p.add_argument("--artifact-root",type=Path,help="directory containing shared local frozen references")
     p.add_argument("--resident-source", type=Path, help="finished resident run to initialize actor, critic and optimizers")
+    p.add_argument("--resident-cuts", nargs=2, type=int, metavar=("A", "B"),
+                   help="select different complete resident checkpoint iterations per lineage")
+    p.add_argument("--synchronize-blocking", action="store_true", help="close implicit local use invalidation through the simulated FIFO")
+    p.add_argument("--unbreakable-equipment", action="store_true", help="disable modeled sword wear")
+    p.add_argument("--terrain-panel", action="store_true", help="add fixed P4 and FourRule to working evaluation")
     p.add_argument("--profile", choices=PROFILES, default="vanilla")
     p.add_argument("--decisions", type=int, help="exact additional decisions per lineage, including a short final fragment")
     p.add_argument("--width",type=int,default=1536)
@@ -111,16 +139,21 @@ def main():
     p.add_argument("--terrain-stage",type=int,choices=range(4))
     p.add_argument("--terrain-radius",type=int,default=2)
     p.add_argument("--terrain-limit",type=int,default=1800)
+    p.add_argument("--p4-script-weight",type=int,default=1)
     p.add_argument("--enchanted-kits",action="store_true")
     p.add_argument("--execute",action="store_true")
     a = p.parse_args()
     if min(a.width,a.length,a.threads,a.iterations,a.seconds,a.checkpoint_every,a.eval_every,a.eval_pairs) < 1 or (
             a.workers < 2 or a.width % a.workers):
         p.error("positive bounds and a width divisible by at least two workers are required")
+    if a.resident_cuts and a.resident_source is None:
+        p.error("--resident-cuts requires --resident-source")
+    if a.p4_script_weight < 1 or (a.p4_script_weight != 1 and a.terrain_stage is None):
+        p.error("use a positive P4 weight and an explicit terrain curriculum stage for overrides")
     if a.enchanted_kits and a.terrain_stage is None:
         p.error("enchanted kits require an explicit terrain curriculum stage")
     configure = (None if a.terrain_stage is None else
-                 TerrainCurriculum(a.terrain_stage,a.terrain_limit,a.enchanted_kits))
+                 TerrainCurriculum(a.terrain_stage,a.terrain_limit,a.enchanted_kits,a.p4_script_weight))
     if a.artifact_root:
         a.source,a.output,a.library = a.source.resolve(),a.output.resolve(),a.library.resolve()
         if a.resident_source:
@@ -138,7 +171,7 @@ def main():
         if [state["ticks"] for state in resume.states] != [state["ticks"] for state,_ in weights]:
             p.error("source continuation counters and anchor checkpoints differ")
     else:
-        states, prior_archive, cut = resident_source(a.resident_source, a.source)
+        states, prior_archive, cuts = resident_source(a.resident_source, a.source, a.resident_cuts)
         if [s["seed"] for s in states] != [s["seed"] for s in resume.states]:
             p.error("resident and sustained lineage seeds differ")
         weights = [(s, hydrate_weights(s, None)) for s in states]
@@ -149,21 +182,31 @@ def main():
         p.error("decision budget must be a positive multiple of arena width")
     target = a.decisions if a.decisions is not None else a.width*a.length*a.iterations
     profiles = ("vanilla",) if a.profile == "vanilla" else (a.profile, "vanilla")
-    cut_hash = digest(cut) if a.resident_source else None
-    source_iteration = int(cut.stem.split("-")[-1]) if a.resident_source else 0
-    # New arena banks are independent of the source because live slots are not serialized.
-    arena_seed = a.seed ^ int(cut_hash[:12], 16) if cut_hash and a.profile != "vanilla" else a.seed
+    profile_rules = {name: replace(PROFILES[name], unbreakable_equipment=a.unbreakable_equipment,
+                                   synchronize_blocking=a.synchronize_blocking) for name in profiles}
+    panel = (*PANEL, "P4", "FourRule") if a.terrain_panel else PANEL
+    cut_hashes = [digest(cut) for cut in cuts] if a.resident_source else []
+    source_iterations = [int(cut.stem.split("-")[-1]) for cut in cuts] if a.resident_source else []
+    # A process restart builds a new arena bank; in-flight queues are not serialized.
+    arena_seed = a.seed ^ int(cut_hashes[0][:12], 16) if cut_hashes and a.profile != "vanilla" else a.seed
     manifest = dict(vars(a),source=str(a.source.resolve()),output=str(a.output.resolve()),
                     library=str(a.library.resolve()),library_sha256=digest(a.library),
                     decisions_per_lineage=target,
                     resident_source=str(a.resident_source.resolve()) if a.resident_source else None,
-                    resident_cut_sha256=cut_hash,
+                    resident_cut_sha256=cut_hashes[0] if len(set(cut_hashes)) == 1 else None,
+                    resident_cuts_by_lineage=dict(zip("AB", source_iterations)),
+                    resident_cut_hashes_by_lineage=dict(zip("AB", cut_hashes)),
                     initial_ticks={k:s["ticks"] for k,(s,_) in zip("AB",weights,strict=True)},
                     inherited_resident_archive={k:str(v) for k,v in prior_archive.items()},
                     reference={k:digest(a.source/v) for k,v in ANCHORS.items()},
-                    combat_profiles={name:asdict(PROFILES[name]) for name in profiles},
-                    source_iteration=source_iteration, arena_seed=arena_seed,
-                    evaluation_cells_per_profile=12*(len(PANEL)+(2 if a.resident_source else 0)),
+                    combat_profiles={name:asdict(profile_rules[name]) for name in profiles},
+                    source_iteration=0 if not source_iterations else
+                        source_iterations[0] if len(set(source_iterations)) == 1 else None,
+                    arena_seed=arena_seed,
+                    evaluation_cells_per_profile=12*(len(panel)+(2 if a.resident_source else 0)),
+                    evaluation_cells_by_court={
+                        f"stage-{configure.stage}":8*(len(panel)+(2 if a.resident_source else 0))
+                    } if a.terrain_panel and configure else {},
                     independent_eval_seed=a.eval_seed,mix=[55,20,5,10,10],caps=[50,30,20])
     print(json.dumps(manifest,indent=2),flush=True)
     if not a.execute:
@@ -214,7 +257,11 @@ def main():
 
     def evaluation(iteration):
         for profile in profiles:
-            evaluate(learners,frozen,evaluations,summaries,iteration,a.eval_pairs,stopping,a.eval_seed,anchors,profile)
+            evaluate(learners,frozen,evaluations,summaries,iteration,a.eval_pairs,stopping,a.eval_seed,anchors,
+                     profile,profile_rules[profile],panel)
+            if a.terrain_panel and configure is not None and not stopping():
+                evaluate(learners,frozen,evaluations,summaries,iteration,a.eval_pairs,stopping,a.eval_seed+100_000,
+                         anchors,profile,profile_rules[profile],panel,configure)
 
     with ExitStack() as stack:
         log = stack.enter_context((a.output/"progress.jsonl").open("x",buffering=1))
@@ -222,7 +269,7 @@ def main():
         summaries = stack.enter_context((a.output/"evaluation-summary.jsonl").open("x",buffering=1))
         pools = [stack.enter_context(ShardedCollector(a.source,a.library,learner.actor,a.width,a.length,a.workers,
                   lineage=i,seed=arena_seed+i,mixed=True,peer=learners[1-i].actor,initial_archives=prior_archive,
-                  combat_rules=PROFILES[a.profile],configure=configure)) for i,learner in enumerate(learners)]
+                  combat_rules=profile_rules[a.profile],configure=configure)) for i,learner in enumerate(learners)]
         published = dict(prior_archive)
         iteration = decisions = 0
         save(iteration, published)

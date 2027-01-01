@@ -643,7 +643,8 @@ public:
         const int sharpness = source_combat.held_server() == source_combat.enchanted_weapon ? source_combat.sharpness : 0;
         const auto hit = swordbot::damage(target_combat.damage, admitted, source_combat.attribute,
                                           source.sprinting, source.grounded, source.fall, a.plan.combat_rules, sharpness, &a.combat->protection);
-        if (hit.kind != swordbot::Rejected && source_combat.held_server()) {
+        if (hit.kind != swordbot::Rejected && source_combat.held_server()
+                && !a.plan.combat_rules.unbreakable_equipment) {
             const int slot = source_combat.selected;
             source_combat.server_wear[slot] = wear_sword(slot, source_combat.server_wear[slot]);
             source_combat.dirty_slots |= 1u << slot;
@@ -950,7 +951,7 @@ public:
             if (i >= clicks.attacks) continue;
             sync(weapon);
             packet(Attack);
-            if (sword) {
+            if (sword && !a.plan.combat_rules.unbreakable_equipment) {
                 c.local_wear[weapon] = wear_sword(weapon, c.local_wear[weapon]);
                 if (c.local_wear[weapon] < 0) {
                     c.blocking = false;
@@ -967,6 +968,10 @@ public:
             }
         }
         for (int i = 0; i < starts; ++i) { sync(weapon); packet(SwordUse, 1); }
+        if (a.plan.combat_rules.synchronize_blocking && active && !c.blocking && !released) {
+            sync(weapon);
+            packet(SwordUse);
+        }
         cmd.keys = (cmd.keys & ~Use) | (c.blocking ? Use : 0);
     }
 
@@ -1222,7 +1227,7 @@ public:
 }
 
 extern "C" {
-int swordbot_wave_abi() { return 11; }
+int swordbot_wave_abi() { return 12; }
 
 // Isolated recorded-boundary probes. These call the same kernels as the
 // free-running wave and never feed observations into it.
