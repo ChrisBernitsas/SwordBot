@@ -148,7 +148,7 @@ final class DuelRounds extends i {
                     if (!Double.isFinite(requested) || requested < 1.5 || requested > 24) {
                         throw new IllegalArgumentException("Choose a starting distance from 1.5 to 24 blocks.");
                     }
-                    if (!selected.matches("fixed|easy|medium|hard|max|p4|(v[34]|v2[ab]|[ab]223|overnight-[ab])-(greedy|sampled)")) throw new IllegalArgumentException(USAGE);
+                    if (!selected.matches("fixed|easy|medium|hard|max|p4|(v[34]|v2[ab]|[ab]223|overnight-[ab]|terrain-[ab]-(mid|final))-(greedy|sampled)")) throw new IllegalArgumentException(USAGE);
                     int seconds = args.length > 3 ? Integer.parseInt(args[3]) : 0;
                     if (seconds < 0 || seconds > 1800) throw new IllegalArgumentException("Choose 0 to 1800 seconds.");
                     prepare(requested, selected, seconds);

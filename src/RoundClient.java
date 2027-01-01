@@ -32,7 +32,7 @@ final class RoundClient {
     private int retryTicks;
 
     static boolean isV2(String name) {
-        return name != null && name.matches("v2[ab]|[ab]223|overnight-[ab]");
+        return name != null && name.matches("v2[ab]|[ab]223|overnight-[ab]|terrain-[ab]-(mid|final)");
     }
 
     boolean managesBot() { return managed && bot; }

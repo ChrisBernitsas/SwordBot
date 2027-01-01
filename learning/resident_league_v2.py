@@ -1,6 +1,7 @@
 """Plan or launch an offline two-lineage flat-ground resident league."""
 
 import argparse
+from collections import Counter
 from contextlib import ExitStack
 from dataclasses import asdict, replace
 import json
@@ -140,6 +141,10 @@ def main():
     p.add_argument("--eval-seed",type=int,default=EVAL_SEED)
     p.add_argument("--seed",type=int,default=7718441)
     p.add_argument("--terrain-stage",type=int,choices=range(4))
+    p.add_argument("--terrain-stage-b",type=int,choices=range(4),
+                   help="select an independent fixed terrain stage for lineage B")
+    p.add_argument("--edge-mix",choices=("centered","contested"),
+                   help="use the matched increased-exposure terrain assignments")
     p.add_argument("--terrain-radius",type=int,default=2)
     p.add_argument("--terrain-limit",type=int,default=1800)
     p.add_argument("--p4-script-weight",type=int,default=1)
@@ -157,11 +162,15 @@ def main():
         p.error("--resident-cuts requires --resident-source")
     if a.resident_source_b and a.resident_cuts is None:
         p.error("select both --resident-cuts with --resident-source-b")
+    if a.terrain_stage is None and (a.terrain_stage_b is not None or a.edge_mix):
+        p.error("terrain overrides require --terrain-stage")
     if a.stage_gate_references and (
             a.terrain_stage != 1 or not a.synchronize_blocking or not a.unbreakable_equipment
             or a.profile != "vanilla" or min(a.first_gate_seconds,a.gate_every_seconds) < 1
-            or a.first_gate_seconds >= a.seconds):
+            or a.first_gate_seconds >= a.seconds or a.terrain_stage_b is not None or a.edge_mix):
         p.error("staged mode requires vanilla Stage 1, both integrity rules, and a gate before the time cap")
+    if a.terrain_stage_b is not None and a.terrain_panel:
+        p.error("use the independent course review for different learner stages")
     if a.stage_gate_references:
         a.stage_gate_references = a.stage_gate_references.resolve()
     if a.p4_script_weight < 1 or (a.p4_script_weight != 1 and a.terrain_stage is None):
@@ -169,7 +178,7 @@ def main():
     if a.enchanted_kits and a.terrain_stage is None:
         p.error("enchanted kits require an explicit terrain curriculum stage")
     configure = (None if a.terrain_stage is None else
-                 TerrainCurriculum(a.terrain_stage,a.terrain_limit,a.enchanted_kits,a.p4_script_weight))
+                 TerrainCurriculum(a.terrain_stage,a.terrain_limit,a.enchanted_kits,a.p4_script_weight,edge_mix=a.edge_mix))
     if a.resident_source_b:
         a.resident_source_b = a.resident_source_b.resolve()
     if a.artifact_root:
@@ -330,7 +339,9 @@ def main():
         def open_pools():
             return [pool_context.enter_context(ShardedCollector(a.source,a.library,learner.actor,a.width,a.length,
                       a.workers,lineage=i,seed=arena_seed+i,mixed=True,peer=learners[1-i].actor,
-                      initial_archives=published,combat_rules=profile_rules[a.profile],configure=configure))
+                      initial_archives=published,combat_rules=profile_rules[a.profile],
+                      configure=replace(configure,stage=a.terrain_stage_b)
+                      if i and a.terrain_stage_b is not None else configure))
                     for i,learner in enumerate(learners)]
 
         published = dict(prior_archive)
@@ -352,8 +363,11 @@ def main():
                 result = update_fragment(s.actor,s.opt,s.critic,s.critic_opt,batch,a.seed+iteration*2+i)
                 s.updates += 1
                 s.ticks += batch.ticks
+                courses = (dict(completed_courses=Counter(row["terrain_course"] for row in batch.completed))
+                           if configure is not None else {})
                 print(json.dumps(dict(kind="update",lineage="AB"[i],iteration=iteration+1,
-                                      cumulative_decisions=decisions+a.width*length,ticks=s.ticks,sim_ticks=batch.ticks,**result)),file=log)
+                                      cumulative_decisions=decisions+a.width*length,ticks=s.ticks,sim_ticks=batch.ticks,
+                                      **courses,**result)),file=log)
             decisions += a.width*length
             iteration += 1
             span = monotonic()-round_start

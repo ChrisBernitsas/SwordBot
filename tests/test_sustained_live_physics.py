@@ -53,11 +53,31 @@ class LiveSustainedParityTests(unittest.TestCase):
                 check_parity(cps=cps)
 
 
+    def test_export_terrain_residual(self):
+        import torch
+        from learning.combat_space import CombatSpec
+        from learning.sustained_v2 import new_actor
+        from learning.terrain_actor import TerrainActor, terrain_manifest
+
+        spec = CombatSpec(3,30,10)
+        with torch.random.fork_rng(devices=[]), TemporaryDirectory() as directory:
+            torch.manual_seed(2501)
+            actor = TerrainActor(new_actor(spec),2)
+            with torch.no_grad():
+                actor.residual[-1].weight.uniform_(-.1,.1)
+                actor.residual[-1].bias.uniform_(-.1,.1)
+            checkpoint = Path(directory)/"terrain-test.pt"
+            torch.save(terrain_manifest(dict(schema=spec.manifest(),actor=actor.state_dict()),actor),checkpoint)
+            check_parity(checkpoint,cps=12)
+
+
 def check_parity(checkpoint=None, *, cps=30):
     import torch
     from diagnostics.sustained_policy import export
     from learning.combat_space import CombatSpec, CURRENT_FIELDS, PITCH_COUNTS
-    from learning.nextgen_rollout import Actor, Game
+    from learning.nextgen_rollout import Game
+    from learning.native_pool_league import hydrate_weights
+    from physics.terrain import bridge_arena
     from learning.sustained_v2 import new_actor, scenario_job
     from physics._math import float32
 
@@ -65,16 +85,19 @@ def check_parity(checkpoint=None, *, cps=30):
     spec = CombatSpec(3, cps, 10)
     torch.set_num_threads(1)
     torch.manual_seed(53070)
-    model = new_actor(spec).eval() if checkpoint is None else Actor("D", None, spec=spec, allow_multi_tap=True).eval()
-    if checkpoint is not None:
-        model.load_state_dict(torch.load(checkpoint, map_location="cpu", weights_only=True)["actor"])
+    model = (new_actor(spec) if checkpoint is None else
+             hydrate_weights(torch.load(checkpoint,map_location="cpu",weights_only=True),None)).eval()
+    model.spec = spec
+    voxels = getattr(model,"voxels",0)
     current_count = len(CURRENT_FIELDS)
     mask_count = spec.sizes[6]
     rng = Random(118387)
     data, expected = [], []
     for seed in (201, 515, 809):
         job = scenario_job(seed, 0, "Max", rng=Random(seed))
-        game = Game(job, model, {})
+        terrain = bridge_arena(width=4) if voxels else None
+        spawns = ((.5,4.,-1.),(.5,4.,9.)) if voxels else None
+        game = Game(job, model, {},terrain=terrain,terrain_spawns=spawns)
         previous = None
         while (item := game.advance()) is not None:
             player, obs, client, features = item
@@ -104,7 +127,13 @@ def check_parity(checkpoint=None, *, cps=30):
             data.append(struct.pack(f">?q{current_count + 12 + len(spec.sizes)}d2f", is_reset, event.time_ns,
                                     *current, *pose, *draws, own.pitch,
                                     max(-90., min(90., float32(own.pitch + PITCH_COUNTS[choices[1]] * .15)))))
-            expected.append((visible[-mask_count-spec.features:-mask_count], logits, choices))
+            end = visible.numel()-voxels
+            combat = visible[end-mask_count-spec.features:end-mask_count]
+            if voxels:
+                patch = visible[end:]
+                data[-1] += struct.pack(f">{voxels}f",*patch)
+                combat = torch.cat((combat,patch))
+            expected.append((combat,logits,choices))
             game.submit(player, obs, client, features, tuple(choices), 0.)
     with TemporaryDirectory() as directory:
         path = Path(directory)
@@ -116,12 +145,13 @@ def check_parity(checkpoint=None, *, cps=30):
         output = subprocess.check_output(["java", "-cp", os.environ["SWORDBOT_JAVA_TEST_CLASSES"],
                                           "com.example.V2PolicyFixture", str(path / "policy.bin"), str(path / "input.bin"),
                                           str(cps)])
-    layout = struct.Struct(f">{spec.features + sum(spec.sizes)}f{len(spec.sizes)}i")
+    width = spec.features + voxels
+    layout = struct.Struct(f">{width + sum(spec.sizes)}f{len(spec.sizes)}i")
     worst_features = worst_logits = 0.
     for (visible, logits, choices), row in zip(expected, layout.iter_unpack(output), strict=True):
         actual = torch.tensor(row[:-len(spec.sizes)])
-        worst_features = max(worst_features, (actual[:spec.features] - visible).abs().max().item())
-        worst_logits = max(worst_logits, (actual[spec.features:] - logits).abs().max().item())
+        worst_features = max(worst_features, (actual[:width] - visible).abs().max().item())
+        worst_logits = max(worst_logits, (actual[width:] - logits).abs().max().item())
         if list(row[-len(spec.sizes):]) != choices:
             raise AssertionError("Python and Java decoded different actions")
     if worst_features > 2e-6 or worst_logits > 3e-5:

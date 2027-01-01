@@ -7,7 +7,7 @@ from learning.pilot_env import LoadoutOptions
 from learning.terrain_arena import terrain_stage
 from physics.damage import Weapon
 from physics.equipment import Armor, ArmorMaterial, FULL_DIAMOND
-from physics.terrain import BlockVolume, Platform, Terrain
+from physics.terrain import BlockVolume, Platform, Terrain, bridge_arena
 
 
 KIT = {
@@ -49,26 +49,47 @@ class TerrainCurriculum:
     enchants: bool = False
     p4_script_weight: int = 1
     rehearsal: int = 10
+    edge_mix: str | None = None
 
     def __post_init__(self):
         if (self.stage not in (0,1,2,3) or self.max_ticks < 1 or self.p4_script_weight < 1
-                or self.rehearsal not in (10,15,20)):
+                or self.rehearsal not in (10,15,20) or self.edge_mix not in (None,"centered","contested")):
             raise ValueError("invalid terrain stage, cap, P4 weight or rehearsal share")
 
-    def __call__(self, job):
+    def course(self, job):
         if job.stratum == "rehearsal":
-            return job, {}
+            return "rehearsal"
         layouts, weights = (
             (("bounded",), (100,)),
             (("bounded","platform"), (90,10)),
             (("bounded","platform","bridge","ledge"), (80,7,8,5)),
             (("bounded","platform","bridge","ledge","wall","irregular"), (65,8,9,6,6,6)),
         )[self.stage]
-        name = Random(job.seed ^ 0x6AB932).choices(layouts, weights)[0]
+        if self.edge_mix:
+            layouts, weights = (
+                (("bounded","platform"), (70,30)),
+                (("bounded","platform","edge","wide-bridge"), (70,10,15,5)),
+                (("bounded","platform","edge","wide-bridge","ledge"), (65,10,15,5,5)),
+                (("bounded","platform","edge","wide-bridge","ledge","irregular"), (60,10,15,5,5,5)),
+            )[self.stage]
+            if self.edge_mix == "centered":
+                layouts = tuple("platform" if name == "edge" else name for name in layouts)
+        return Random(job.seed ^ 0x6AB932).choices(layouts, weights)[0]
+
+    def __call__(self, job):
+        name = self.course(job)
+        if name == "rehearsal":
+            return job, {}
         if name == "bounded":
             world, spawns = bounded_flat(), None
         elif name == "irregular":
             world, spawns = irregular()
+        elif name == "wide-bridge":
+            world, spawns = wide_bridge(job.seed)
+        elif name == "edge":
+            world, _ = terrain_stage(job, "platform")
+            rng = Random(job.seed ^ 0x0C412)
+            spawns, _, _ = contested_spawns(world,rng.randrange(144),rng.randrange(2))
         else:
             world, spawns = terrain_stage(job, name)
         options = tuple(KIT) if self.enchants else ("leather-wood","iron-wood")
@@ -79,3 +100,24 @@ class TerrainCurriculum:
         return replace(job, tick_limit=self.max_ticks, armor=names), dict(
             terrain=world, terrain_spawns=spawns, loadouts=loadouts, administrative_limit=True,
             guard_scripts=name!="bounded" and Random(job.seed ^ 0x771AB).random()<.5)
+
+
+def wide_bridge(index, room=7):
+    length = (8,10)[index%2]
+    world = bridge_arena(width=(4,5,6)[index%3],length=length,room=room)
+    return world, ((.5,4.,-2.5),(.5,4.,length+2.5))
+
+
+def contested_spawns(world, index, exposed):
+    platform = world.platforms[0]
+    axis = index % 2
+    sign = (-1,1)[(index//2)%2]
+    bounds = ((platform.x_min, platform.x_max),(platform.z_min, platform.z_max))
+    margin = (.7,1.25,2.15)[(index//4)%3]
+    feet = [.5,float(world.height),.5]
+    feet[2*axis] = bounds[axis][sign>0]-sign*margin
+    inner = feet.copy()
+    inner[2*axis] -= sign * (2.4, 3.0, 4.1)[(index//3)%3]
+    inner[2*(1-axis)] += (-.85,0.,.85)[index%3]
+    seats = (tuple(feet),tuple(inner))
+    return (seats if exposed == 0 else seats[::-1]), axis, sign

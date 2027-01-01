@@ -19,6 +19,11 @@ public final class V2PolicyFixture {
                 for (int i = 0; i < draws.length; i++) draws[i] = data.readDouble();
                 float before = data.readFloat(), after = data.readFloat();
                 float[] encoded = policy.observe(stamp, current, pose);
+                if (policy.terrainWidth > 0) {
+                    float[] voxels = new float[policy.terrainWidth];
+                    for (int i = 0; i < voxels.length; i++) voxels[i] = data.readFloat();
+                    encoded = policy.withTerrain(encoded, voxels);
+                }
                 float[] logits = policy.logits(encoded);
                 int[] choices = policy.choose(logits, row % 2 == 0 ? draws : null);
                 policy.remember(choices, before, after);

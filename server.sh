@@ -35,11 +35,16 @@ if [ "${1:-}" = "--duel-trace" ] && [ "${2:-}" = "--isolated-world" ]; then
   world=(--world "${work_world#./}")
 fi
 if [ "${1:-}" = "--fixed-rounds" ]; then
-  if [ "$#" -ne 3 ] || ! [[ "$2" =~ ^[A-Za-z0-9_]{1,16}$ && "$3" =~ ^[A-Za-z0-9_]{1,16}$ ]]; then
-    echo "Usage: bash server.sh --fixed-rounds HUMAN_ACCOUNT BOT_ACCOUNT" >&2
+  if ! [[ "$2" =~ ^[A-Za-z0-9_]{1,16}$ && "$3" =~ ^[A-Za-z0-9_]{1,16}$ ]] ||
+     { [ "$#" -ne 3 ] && { [ "$#" -ne 4 ] || [ "$4" != "--isolated-world" ]; }; }; then
+    echo "Usage: bash server.sh --fixed-rounds HUMAN_ACCOUNT BOT_ACCOUNT [--isolated-world]" >&2
     exit 1
   fi
   trace=("-Dswordbot.rounds.human=$2" "-Dswordbot.rounds.bot=$3")
+  if [ "${4:-}" = "--isolated-world" ]; then
+    work_world="$(mktemp -d ./swordbot-lab.XXXXXXXX)"
+    world=(--world "${work_world#./}")
+  fi
 fi
 if [ "${1:-}" = "--duel-trace" ] || [ "${1:-}" = "--fixed-rounds" ]; then
   if ! grep -qx 'server-ip=127.0.0.1' server.properties; then

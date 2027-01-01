@@ -147,6 +147,8 @@ class PoolLeague:
             settings.update(options)
         guard_scripts = settings.pop("guard_scripts",True)
         game = Game(job,self.actor,self.frozen,other=rival,training=True,measure=False,combat_rules=self.combat_rules,**settings)
+        if hasattr(self.configure,"course"):
+            game.terrain_course = self.configure.course(job)
         terrain = settings.get("terrain")
         if guard_scripts and terrain is not None and game.rival is not None and game.historical is None:
             from learning.terrain_arena import guard_edges

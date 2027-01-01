@@ -10,6 +10,12 @@ X, Z = -443, -620
 
 
 def arena(layout="bridge"):
+    if layout == "managed-platform":
+        return Terrain(platforms=(Platform(-452,-623,-436,-605),))
+    if layout == "managed-wide-bridge":
+        source = bridge_arena(width=4,length=8,room=7)
+        return Terrain(platforms=tuple(Platform(p.x_min-444,p.z_min-616,p.x_max-444,p.z_max-616)
+                                       for p in source.platforms))
     if layout == "drop":
         return Terrain(platforms=(Platform(X-7,Z-6,X+8,Z+7),),
                        blocks=(BlockVolume((X-3,4,Z-1),(X,7,Z+2)),
@@ -52,7 +58,7 @@ def setup_commands(world):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("format", choices=("commands", "layout"))
-    parser.add_argument("--layout",choices=("bridge","ledge","wall","drop","irregular"),default="bridge")
+    parser.add_argument("--layout",choices=("bridge","ledge","wall","drop","irregular","managed-platform","managed-wide-bridge"),default="bridge")
     args = parser.parse_args()
     world = arena(args.layout)
     if args.format == "commands":

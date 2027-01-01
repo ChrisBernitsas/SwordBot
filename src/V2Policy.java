@@ -16,8 +16,8 @@ final class V2Policy {
     private final RollingClicks clicks;
     private final Deque<History> history = new ArrayDeque<>();
     final int[] yaw, pitch, sizes;
-    final int cap, depth;
-    private final Layer first, second, output;
+    final int cap, depth, terrainRadius, terrainWidth;
+    private final Layer first, second, output, terrainHidden, terrainOutput;
     private long now;
     private int remaining;
     private float[] features;
@@ -35,7 +35,7 @@ final class V2Policy {
             float[] result = new float[bias.length];
             for (int i = 0; i < result.length; i++) {
                 double sum = bias[i];
-                for (int j = 0; j < input.length; j++) sum += (double) weights[i][j] * input[j];
+                for (int j = 0; j < weights[i].length; j++) sum += (double) weights[i][j] * input[j];
                 result[i] = activation ? (float) Math.tanh((float) sum) : (float) sum;
             }
             return result;
@@ -67,7 +67,22 @@ final class V2Policy {
         first = new Layer(in, CURRENT + HISTORY * depth, 72);
         second = new Layer(in, 72, 64);
         output = new Layer(in, 64, Arrays.stream(sizes).sum());
-        if (in.read() != -1) throw new IOException("Trailing sustained V2 policy data");
+        int extension = in.read();
+        if (extension == -1) {
+            terrainRadius = -1;
+            terrainWidth = 0;
+            terrainHidden = terrainOutput = null;
+        } else {
+            if (extension != 'T' || in.readUnsignedByte() != 'R' || in.readUnsignedByte() != 'N'
+                    || in.readUnsignedByte() != '1') throw new IOException("Unknown sustained V2 policy extension");
+            terrainRadius = in.readInt();
+            if (terrainRadius < 0 || terrainRadius > 8) throw new IOException("Invalid terrain radius");
+            int side = 2 * terrainRadius + 1;
+            terrainWidth = 3 + 10 * side * side;
+            terrainHidden = new Layer(in, terrainWidth, 32);
+            terrainOutput = new Layer(in, 32, Arrays.stream(sizes).sum());
+            if (in.read() != -1) throw new IOException("Trailing sustained V2 policy data");
+        }
     }
 
     private static int[] readBins(DataInputStream in, int bound) throws IOException {
@@ -124,8 +139,21 @@ final class V2Policy {
         return features;
     }
 
+    float[] withTerrain(float[] base, float[] patch) {
+        if (patch.length != terrainWidth) throw new IllegalArgumentException("Incorrect terrain patch size");
+        float[] values = Arrays.copyOf(base, base.length + patch.length);
+        System.arraycopy(patch, 0, values, base.length, patch.length);
+        return values;
+    }
+
     float[] logits(float[] values) {
         float[] logits = output.apply(second.apply(first.apply(values, true), true), false);
+        if (terrainWidth > 0) {
+            int base = CURRENT + HISTORY * depth;
+            if (values.length != base + terrainWidth) throw new IllegalArgumentException("Missing terrain patch");
+            float[] residual = terrainOutput.apply(terrainHidden.apply(Arrays.copyOfRange(values, base, values.length), true), false);
+            for (int i = 0; i < logits.length; i++) logits[i] += residual[i];
+        }
         int attack = 0;
         for (int h = 0; h < 6; h++) attack += sizes[h];
         for (int i = remaining + 1; i <= cap; i++) logits[attack + i] = -1e9f;

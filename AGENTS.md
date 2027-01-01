@@ -319,3 +319,8 @@ The [staged terrain overnight plan](COMBAT-TERRAIN-OVERNIGHT.md) selects
 A Stage 1 endpoint 245 and frozen B-final from a fresh sampled checkpoint
 comparison. Wide-platform repeated recovery still gates bridges. Use the
 documented preview and wait for explicit approval before launching.
+
+The [terrain overnight review](COMBAT-TERRAIN-OVERNIGHT-RESULTS.md) covers
+475,938,816 additional decisions per lineage and selects A-9683 and B-5062.
+The next matched comparison separates exposure from edge-start placement
+and permits independent progression. Keep the promotion holdout sealed.

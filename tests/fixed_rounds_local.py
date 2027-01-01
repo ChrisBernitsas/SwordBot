@@ -165,7 +165,7 @@ def duel(server, port, trace, log, players, proxy_ports, agent):
     assert bot.wait_for("round_ready")["bot"] is True
     start = human.wait_for("round_start")
     assert start["server_tick"] - ready["server_tick"] == 100
-    assert start["chat_telemetry"] and start["bot_cps"] == (8 if proxy else 30)
+    assert start["chat_telemetry"] and start["bot_cps"] == (8 if proxy else 10)
     human.command("cps 12")  # Active fights cannot change the current or next-round cap.
 
     if proxy:
@@ -197,11 +197,11 @@ def duel(server, port, trace, log, players, proxy_ports, agent):
     assert b"\x02\x00\x03lvl\x00\x01" in helmet_tags
     assert b"ench" not in chest_tags
     if not proxy:
-        assert start["kits"]["bot"] == {"name": "bedwars", "armor_points": 11, "weapon_id": 268,
+        assert start["kits"]["bot"] == {"name": "diamond-wood", "armor_points": 13, "weapon_id": 268,
                                          "permanent_leather": True, "helmet_aqua_affinity": 1,
                                          "sharpness": 0, "protection_per_piece": 0}
-        assert human.equipment[bot_entity, 1][0] == 309  # Iron boots.
-        assert human.equipment[bot_entity, 2][0] == 308  # Iron leggings.
+        assert human.equipment[bot_entity, 1][0] == 313  # Diamond boots.
+        assert human.equipment[bot_entity, 2][0] == 312  # Diamond leggings.
 
     if proxy:
         assert first["combat"]["human"]["attack_packets"] == 1 and first["combat"]["human"]["damage_accepted"] == 1, first
@@ -214,7 +214,7 @@ def duel(server, port, trace, log, players, proxy_ports, agent):
     human.command("reset")
     again = human.wait_for("round_ready")
     assert again["distance"] == 8
-    assert again["bot_cps"] == (8 if proxy else 30)
+    assert again["bot_cps"] == (8 if proxy else 10)
     if proxy:
         assert again["latency_ms"]["human"] == [20, 20], again
         outbound, inbound = again["latency_ms"]["bot"]
@@ -251,9 +251,9 @@ def duel(server, port, trace, log, players, proxy_ports, agent):
     human.command("cps 31")  # Invalid input must leave the saved cap alone.
     human.command("telemetry off")
     human.command("kit bot p4-diamond")
-    human.command("start 4 overnight-a-greedy")
+    human.command("start 4 terrain-b-mid-greedy")
     ready = human.wait_for("round_ready")
-    assert (ready["round_id"], ready["distance"], ready["opponent"]) == (4, 4, "overnight-a-greedy")
+    assert (ready["round_id"], ready["distance"], ready["opponent"]) == (4, 4, "terrain-b-mid-greedy")
     assert ready["bot_cps"] == 10 and not ready["chat_telemetry"]
     assert ready["kits"]["bot"]["armor_points"] == 20 and ready["kits"]["bot"]["weapon_id"] == 276
     assert ready["kits"]["bot"]["helmet_aqua_affinity"] == 0

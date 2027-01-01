@@ -15,6 +15,7 @@ def main():
     startup.add_argument("--launch", action="store_true", help="open test clients and a diagnostic server console")
     startup.add_argument("--server-only", action="store_true",
                          help="install both JARs and start the managed server without opening either client")
+    parser.add_argument("--isolated-world",action="store_true",help="use a fresh local world for managed terrain tests")
     parser.add_argument("--rounds", nargs=2, metavar=("HUMAN", "BOT"),
                         help="enable in-game round management for two Minecraft account names")
     parser.add_argument("--trained", action="store_true", help="bundle the local v3 and v4 checkpoints on OneClient")
@@ -22,15 +23,23 @@ def main():
                         help="bundle two local sustained V2 checkpoints")
     parser.add_argument("--overnight", nargs=4, type=Path, metavar=("A223","B223","A","B"),
                         help="bundle A223, B223 and the selected two overnight checkpoints")
+    parser.add_argument("--terrain-models",nargs=4,type=Path,metavar=("A_MID","A_FINAL","B_MID","B_FINAL"),
+                        help="bundle four terrain-aware checkpoints for managed localhost rounds")
     args = parser.parse_args()
     overnight = None if args.overnight is None else dict(zip(
         ("a223","b223","overnight-a","overnight-b"),args.overnight,strict=True))
+    if args.terrain_models:
+        overnight = dict(overnight or {}, **dict(zip(
+            ("terrain-a-mid","terrain-a-final","terrain-b-mid","terrain-b-final"),
+             args.terrain_models,strict=True)))
     start_server = args.launch or args.server_only
     if args.rounds and (not start_server or any(not re.fullmatch(r"[A-Za-z0-9_]{1,16}", name) for name in args.rounds)
                         or args.rounds[0].casefold() == args.rounds[1].casefold()):
         parser.error("--rounds requires --launch or --server-only and two distinct Minecraft account names")
     if (args.server_only or ((args.trained or args.sustained or overnight) and start_server)) and not args.rounds:
         parser.error("managed server or learned policy launch requires --rounds")
+    if args.isolated_world and not args.rounds:
+        parser.error("--isolated-world requires --rounds")
     try:
         if start_server:
             properties = (ROOT / "server/server.properties").read_text().splitlines()
@@ -42,6 +51,8 @@ def main():
         if start_server:
             launcher = OUT / "fixed-duel-server.command"
             flags = ["--fixed-rounds", *args.rounds] if args.rounds else ["--duel-trace"]
+            if args.isolated_world:
+                flags.append("--isolated-world")
             launcher.write_text(f"#!/bin/bash\ncd {shlex.quote(str(ROOT))} || exit 1\n"
                                 f"exec bash server.sh {shlex.join(flags)}\n")
             launcher.chmod(0o700)

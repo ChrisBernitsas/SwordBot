@@ -18,6 +18,7 @@ import net.minecraft.network.play.server.S12PacketEntityVelocity;
 import net.minecraft.network.play.server.S14PacketEntity;
 import net.minecraft.network.play.server.S18PacketEntityTeleport;
 import net.minecraft.network.play.server.S19PacketEntityHeadLook;
+import net.minecraft.util.BlockPos;
 
 /** Observe only the bot's client. Packet feedback follows the ordinary handler on its task queue. */
 final class V2LiveInput extends ChannelInboundHandlerAdapter {
@@ -215,6 +216,24 @@ final class V2LiveInput extends ChannelInboundHandlerAdapter {
         previous = true;
         swingCount = velocityCount = 0;
         damage = 0;
-        return policy.observe(now, c, pose);
+        float[] combat = policy.observe(now, c, pose);
+        if (policy.terrainWidth == 0) return combat;
+        int x = (int) Math.floor(own.posX), y = (int) Math.floor(own.posY), z = (int) Math.floor(own.posZ);
+        float[] patch = new float[policy.terrainWidth];
+        patch[0] = (float) (own.posX - x);
+        patch[1] = (float) (own.posY - y);
+        patch[2] = (float) (own.posZ - z);
+        int i = 3, radius = policy.terrainRadius;
+        for (int offsetY = -2; offsetY <= 2; offsetY++) {
+            for (int offsetZ = -radius; offsetZ <= radius; offsetZ++) {
+                for (int offsetX = -radius; offsetX <= radius; offsetX++) {
+                    BlockPos pos = new BlockPos(x + offsetX, y + offsetY, z + offsetZ);
+                    boolean known = mc.theWorld.isBlockLoaded(pos);
+                    patch[i++] = known ? 1 : 0;
+                    patch[i++] = known && mc.theWorld.getBlockState(pos).getBlock().isFullCube() ? 1 : 0;
+                }
+            }
+        }
+        return policy.withTerrain(combat, patch);
     }
 }

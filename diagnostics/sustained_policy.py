@@ -30,6 +30,21 @@ def export(checkpoint):
             if value.shape != shape or value.dtype != torch.float32 or not torch.isfinite(value).all():
                 raise ValueError(f"Invalid sustained V2 tensor {layer}.{suffix}")
             parts.append(struct.pack(f">{value.numel()}f", *value.flatten().tolist()))
+    if terrain := data.get("terrain"):
+        from physics.terrain_observation import VOXEL_SCHEMA, voxel_width
+
+        radius = terrain["radius"]
+        if terrain["schema"] != VOXEL_SCHEMA:
+            raise ValueError("Unsupported managed terrain observation schema")
+        parts.append(struct.pack(">4si", b"TRN1", radius))
+        for name, shape in (("0.weight", (32,voxel_width(radius))), ("0.bias", (32,)),
+                            ("2.weight", (sum(spec.sizes),32)), ("2.bias", (sum(spec.sizes),))):
+            value = state[f"residual.{name}"]
+            if value.shape != shape or value.dtype != torch.float32 or not torch.isfinite(value).all():
+                raise ValueError(f"Invalid terrain residual tensor {name}")
+            parts.append(struct.pack(f">{value.numel()}f", *value.flatten().tolist()))
+    elif any(key.startswith("residual.") for key in state):
+        raise ValueError("Terrain residual requires an observation manifest")
     return b"".join(parts)
 
 
@@ -39,6 +54,7 @@ def bundle(jar, checkpoints):
 
 def bundle_named(jar, checkpoints):
     allowed = {*NAMES,"a223","b223","overnight-a","overnight-b"}
+    allowed.update(f"terrain-{side}-{cut}" for side in "ab" for cut in ("mid","final"))
     if not checkpoints or not checkpoints.keys() <= allowed:
         raise ValueError("unknown managed round model labels")
     entries = {f"assets/swordbot/policies/{label}.bin": export(path)
@@ -57,7 +73,8 @@ def replay(path, checkpoints):
 def replay_named(path, checkpoints):
     import torch
     from learning.combat_space import CombatSpec, CURRENT_FIELDS
-    from learning.nextgen_rollout import Actor
+    from learning.native_pool_league import hydrate_weights
+    from learning.terrain_actor import combat_width
 
     spec = CombatSpec(3, 30, 10)
     torch.set_num_threads(1)
@@ -66,8 +83,7 @@ def replay_named(path, checkpoints):
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
         if state["schema"] != spec.manifest():
             raise ValueError(f"Unexpected live V2 schema in {checkpoint}")
-        models[name] = Actor("D", None, spec=spec, allow_multi_tap=True).eval()
-        models[name].load_state_dict(state["actor"])
+        models[name] = hydrate_weights(state, spec).eval()
     count = 0
     index = CURRENT_FIELDS.index("click_budget_left")
     with path.open() as stream, torch.no_grad():
@@ -76,10 +92,14 @@ def replay_named(path, checkpoints):
             if row.get("type") != "policy_decision" or row.get("policy") not in models:
                 continue
             visible = torch.tensor(row["features"], dtype=torch.float32)
-            if visible.numel() != spec.features:
+            model = models[row["policy"]]
+            voxels = getattr(model,"voxels",0)
+            if visible.numel() != spec.features + voxels:
                 raise ValueError(f"Unexpected V2 input width at event {row['seq']}")
             mask = torch.arange(spec.max_attack_presses + 1) <= visible[index]
-            heads, _ = models[row["policy"]].policy(visible, mask)
+            legacy = torch.zeros(combat_width(spec)-spec.features-spec.sizes[6])
+            values = torch.cat((legacy,visible[:spec.features],mask,visible[spec.features:]))
+            heads = model.given(values,None)
             draws = row.get("draws")
             if draws is None:
                 choices = [head.argmax().item() for head in heads]

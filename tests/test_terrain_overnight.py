@@ -1,5 +1,9 @@
 import unittest
 
+from collections import Counter
+from dataclasses import replace
+
+from learning.bedwars_terrain_curriculum import TerrainCurriculum
 from learning.combat_stage1_review import CAPS, RIVALS
 from learning.native_pool_league import mixed_league_job
 from learning.terrain_overnight import GateState, PATIENCE, course_check, recovery_check, retention_check
@@ -69,3 +73,29 @@ class TerrainOvernightTest(unittest.TestCase):
         self.assertFalse(course_check(good+[void]*5,original,"platform")["passes"])
         self.assertFalse(course_check(good,original,"bridge")["passes"])
         self.assertTrue(course_check(good+[void]*4,[],"bridge")["passes"])
+
+
+    def test_matched_edge_assignment_preserves_kits_and_rehearsal(self):
+        center = TerrainCurriculum(1,1800,True,edge_mix="centered")
+        edge = replace(center,edge_mix="contested")
+        for_mode = Counter()
+        for seed in range(500):
+            job = replace(mixed_league_job(seed,seed%2,()),stratum="current")
+            c_job, c = center(job)
+            e_job, e = edge(job)
+            self.assertEqual(c_job,e_job)
+            self.assertEqual(c["loadouts"],e["loadouts"])
+            self.assertEqual(c["terrain"],e["terrain"])
+            if c["terrain_spawns"] != e["terrain_spawns"]:
+                for_mode["contested"] += 1
+                world = e["terrain"]
+                for x,y,z in e["terrain_spawns"]:
+                    self.assertTrue(world.solid_cell(int(x//1),int(y)-1,int(z//1)))
+            if len(e["terrain"].platforms) == 3:
+                for_mode["bridge"] += 1
+                bridge = e["terrain"].platforms[1]
+                self.assertIn(bridge.x_max-bridge.x_min,(4,5,6))
+            rehearsal = replace(job,stratum="rehearsal")
+            self.assertEqual(edge(rehearsal),(rehearsal,{}))
+        self.assertGreater(for_mode["contested"],50)
+        self.assertGreater(for_mode["bridge"],10)

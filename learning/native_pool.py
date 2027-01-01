@@ -361,6 +361,8 @@ class FragmentCollector:
                                           armor=g.armor, rtt=g.rtt, cps=self.caps[i][g.player],
                                           win=bool(win), timeouts=bool(winner == -1), draw=bool(winner == -4),
                                           ticks=int(ticks[i]), **({"truncated": True} if winner == -3 else {})))
+                    if hasattr(g,"terrain_course"):
+                        completed[-1]["terrain_course"] = g.terrain_course
                     total_ticks += int(ticks[i])
                 last[resets] = -1
                 running[resets[count[resets] == length]] = 0
