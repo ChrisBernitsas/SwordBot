@@ -1,5 +1,6 @@
 import importlib.util
 import os
+from math import floor
 from pathlib import Path
 from random import Random
 import struct
@@ -78,6 +79,8 @@ def check_parity(checkpoint=None, *, cps=30):
     from learning.nextgen_rollout import Game
     from learning.native_pool_league import hydrate_weights
     from physics.terrain import bridge_arena
+    from physics.movement import FlatGround
+    from learning.bedwars_terrain_curriculum import wide_ledge
     from learning.sustained_v2 import new_actor, scenario_job
     from physics._math import float32
 
@@ -97,6 +100,10 @@ def check_parity(checkpoint=None, *, cps=30):
         job = scenario_job(seed, 0, "Max", rng=Random(seed))
         terrain = bridge_arena(width=4) if voxels else None
         spawns = ((.5,4.,-1.),(.5,4.,9.)) if voxels else None
+        if voxels and seed == 515:
+            terrain, spawns = wide_ledge(2)
+        elif voxels and seed == 809:
+            terrain, spawns = None, None
         game = Game(job, model, {},terrain=terrain,terrain_spawns=spawns)
         previous = None
         while (item := game.advance()) is not None:
@@ -131,7 +138,18 @@ def check_parity(checkpoint=None, *, cps=30):
             combat = visible[end-mask_count-spec.features:end-mask_count]
             if voxels:
                 patch = visible[end:]
-                data[-1] += struct.pack(f">{voxels}f",*patch)
+                radius = model.terrain_radius
+                feet = own.movement.position
+                x, y, z = map(floor, feet)
+                world = game.scheduler.duel._world
+                # Send an independent X/Z/Y cell buffer to the Java sampler.
+                # The policy is expected to encode it in Y/Z/X order.
+                cells = bytes(1 + int(
+                    cy < world.height if isinstance(world, FlatGround) else world.solid_cell(cx, cy, cz))
+                    for cx in range(x-radius, x+radius+1)
+                    for cz in range(z-radius, z+radius+1)
+                    for cy in range(y-2, y+3))
+                data[-1] += struct.pack(">3d", *feet) + cells
                 combat = torch.cat((combat,patch))
             expected.append((combat,logits,choices))
             game.submit(player, obs, client, features, tuple(choices), 0.)

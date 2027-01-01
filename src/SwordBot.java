@@ -10,7 +10,6 @@ import net.minecraft.client.gui.GuiGameOver;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.GuiTextField;
-import net.minecraft.client.gui.GuiYesNo;
 import net.minecraft.client.gui.GuiIngameMenu;
 import net.minecraft.client.settings.GameSettings;
 import net.minecraft.client.settings.KeyBinding;
@@ -119,32 +118,45 @@ public class SwordBot {
         }
     }
 
-    private void changePrivateSetting(int delta, int field) {
-        if (privateDuel != null && privateDuel.active()) {
-            say("Disable the private duel before changing settings.");
-            return;
-        }
-        if (field == 0) settings.cps = Math.max(1, Math.min(30, settings.cps + delta));
-        if (field == 1) settings.model = (settings.model + delta) % SwordBotSettings.MODELS.length;
-        if (field == 2) settings.sampled = !settings.sampled;
-        settings.save();
-        say(settings.description());
-    }
-
     private void openSettings() {
         mc.displayGuiScreen(new GuiScreen() {
             private GuiTextField target;
             private String notice;
+            private boolean modelsOpen;
+            private int firstModelRow;
+            private int visibleModelRows;
+            private String targetText = settings.target;
 
             @Override public void initGui() {
                 buttonList.clear();
                 int x = width / 2 - 105;
+                if (modelsOpen) {
+                    int panelWidth = Math.min(width - 12, 320);
+                    int left = (width - panelWidth) / 2;
+                    visibleModelRows = Math.max(1, (height - 98) / 20);
+                    firstModelRow = Math.max(0, Math.min(firstModelRow, CompMcModels.ROWS.size() - visibleModelRows));
+                    add(1, left, 50, panelWidth, "Choose model  ^", true);
+                    for (int i = firstModelRow; i < CompMcModels.ROWS.size()
+                            && i < firstModelRow + visibleModelRows; i++) {
+                        CompMcModels.Row row = CompMcModels.ROWS.get(i);
+                        String title = row.id == null ? row.title
+                                : (row.id.equals(settings.model) ? "* " : "  ") + row.title;
+                        add(100 + i, left, 70 + (i - firstModelRow) * 20, panelWidth,
+                                fontRendererObj.trimStringToWidth(title, panelWidth - 10), row.id != null);
+                    }
+                    int footer = height - 26;
+                    add(10, left, footer, 62, "Up", firstModelRow > 0);
+                    add(11, left + panelWidth - 62, footer, 62, "Down",
+                            firstModelRow + visibleModelRows < CompMcModels.ROWS.size());
+                    return;
+                }
                 boolean privateServer = privateDuel != null && privateDuel.onServer();
                 boolean armed = privateDuel != null && privateDuel.active();
                 boolean managed = managedLocally();
                 add(0, x, 25, 210, managed ? "Managed by /round" : (armed || enabled ? "Disable" : "Enable"),
                         privateServer || isLocal() && !managed);
-                add(1, x, 50, 138, SwordBotSettings.MODELS[settings.model], !armed);
+                add(1, x, 50, 138, CompMcModels.ROWS.isEmpty() ? "No private models"
+                        : settings.model + "  v", !armed && !CompMcModels.ROWS.isEmpty());
                 add(2, x + 143, 50, 67, settings.sampled ? "Sampled" : "Greedy", !armed);
                 add(3, x, 75, 52, "- CPS", !armed && settings.cps > 1);
                 add(4, x + 158, 75, 52, "+ CPS", !armed && settings.cps < 30);
@@ -154,7 +166,7 @@ public class SwordBot {
                 add(9, x, 155, 210, "Local difficulty: " + localDifficultyName(), isLocal() && !managed);
                 target = new GuiTextField(8, fontRendererObj, x, 101, 138, 18);
                 target.setMaxStringLength(16);
-                target.setText(settings.target);
+                target.setText(targetText);
                 target.setEnabled(!armed);
             }
 
@@ -165,31 +177,35 @@ public class SwordBot {
             }
 
             @Override protected void actionPerformed(GuiButton button) {
+                if (button.id >= 100 && modelsOpen) {
+                    settings.model = CompMcModels.ROWS.get(button.id - 100).id;
+                    settings.save();
+                    notice = settings.description();
+                    modelsOpen = false;
+                    initGui();
+                    return;
+                }
+                if (!modelsOpen) targetText = target.getText();
                 switch (button.id) {
                     case 0: toggleController(); break;
-                    case 1: changePrivateSetting(1, 1); break;
-                    case 2: changePrivateSetting(0, 2); break;
-                    case 3: changePrivateSetting(-1, 0); break;
-                    case 4: changePrivateSetting(1, 0); break;
+                    case 1: modelsOpen = !modelsOpen; break;
+                    case 2: settings.sampled = !settings.sampled; settings.save(); break;
+                    case 3: settings.cps--; settings.save(); break;
+                    case 4: settings.cps++; settings.save(); break;
                     case 5:
                         try {
-                            String name = CompMcScope.targetName(target.getText());
-                            if (!name.isEmpty() && !name.equalsIgnoreCase(settings.selectedTarget())
-                                    && !name.equals(CompMcScope.TARGET)) {
-                                mc.displayGuiScreen(new GuiYesNo((allowed, ignored) -> {
-                                    if (allowed) saveTarget(name);
-                                    mc.displayGuiScreen(this);
-                                }, "Private duels with " + name,
-                                   "Has a CompMC admin approved automated play against this player?", 5));
-                                return;
-                            }
-                            saveTarget(name);
+                            settings.target = CompMcScope.targetName(target.getText());
+                            targetText = settings.target;
+                            settings.save();
+                            notice = "Target: " + settings.selectedTarget();
                         } catch (IllegalArgumentException e) {
                             notice = e.getMessage();
                         }
                         break;
                     case 6: hud.edit(this); return;
                     case 7: mc.displayGuiScreen(null); return;
+                    case 10: firstModelRow -= visibleModelRows; break;
+                    case 11: firstModelRow += visibleModelRows; break;
                     case 9:
                         settings.localDifficulty = (settings.localDifficulty + 1) % (BotBrain.LEVELS.length + 1);
                         settings.save();
@@ -200,29 +216,37 @@ public class SwordBot {
                 initGui();
             }
 
-            private void saveTarget(String name) {
-                settings.target = name;
-                settings.save();
-                notice = "Target: " + settings.selectedTarget();
+            @Override public void handleMouseInput() throws IOException {
+                int wheel = Mouse.getEventDWheel();
+                if (modelsOpen && wheel != 0) {
+                    firstModelRow -= Integer.signum(wheel) * 3;
+                    initGui();
+                }
+                super.handleMouseInput();
             }
 
             @Override protected void mouseClicked(int x, int y, int button) throws IOException {
-                target.mouseClicked(x, y, button);
+                if (!modelsOpen) target.mouseClicked(x, y, button);
                 super.mouseClicked(x, y, button);
             }
 
             @Override protected void keyTyped(char c, int key) throws IOException {
-                if (!target.textboxKeyTyped(c, key)) super.keyTyped(c, key);
+                if (modelsOpen && key == Keyboard.KEY_ESCAPE) {
+                    modelsOpen = false;
+                    initGui();
+                } else if (!modelsOpen && !target.textboxKeyTyped(c, key)) super.keyTyped(c, key);
             }
 
-            @Override public void updateScreen() { target.updateCursorCounter(); }
+            @Override public void updateScreen() { if (!modelsOpen) target.updateCursorCounter(); }
 
             @Override public void drawScreen(int x, int y, float tick) {
                 drawDefaultBackground();
                 drawCenteredString(fontRendererObj, "SwordBot", width / 2, 8, 0xffffff);
-                drawCenteredString(fontRendererObj, settings.cps + " CPS", width / 2, 81, 0xffffff);
-                target.drawTextBox();
-                if (notice != null) drawCenteredString(fontRendererObj, notice, width / 2, 205, 0xffffff);
+                if (!modelsOpen) {
+                    drawCenteredString(fontRendererObj, settings.cps + " CPS", width / 2, 81, 0xffffff);
+                    target.drawTextBox();
+                    if (notice != null) drawCenteredString(fontRendererObj, notice, width / 2, 205, 0xffffff);
+                }
                 super.drawScreen(x, y, tick);
             }
 

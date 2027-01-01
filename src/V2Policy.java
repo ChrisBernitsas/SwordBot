@@ -139,6 +139,31 @@ final class V2Policy {
         return features;
     }
 
+    @FunctionalInterface
+    interface VoxelSampler {
+        // 0 = unknown, 1 = known air, 2 = known full cube.
+        int sample(int x, int y, int z);
+    }
+
+    float[] terrainPatch(double x, double y, double z, VoxelSampler sampler) {
+        int bx = (int) Math.floor(x), by = (int) Math.floor(y), bz = (int) Math.floor(z);
+        float[] patch = new float[terrainWidth];
+        patch[0] = (float) (x - bx);
+        patch[1] = (float) (y - by);
+        patch[2] = (float) (z - bz);
+        int i = 3;
+        for (int dy = -2; dy <= 2; dy++) {
+            for (int dz = -terrainRadius; dz <= terrainRadius; dz++) {
+                for (int dx = -terrainRadius; dx <= terrainRadius; dx++) {
+                    int voxel = sampler.sample(bx + dx, by + dy, bz + dz);
+                    patch[i++] = voxel == 0 ? 0 : 1;
+                    patch[i++] = voxel == 2 ? 1 : 0;
+                }
+            }
+        }
+        return patch;
+    }
+
     float[] withTerrain(float[] base, float[] patch) {
         if (patch.length != terrainWidth) throw new IllegalArgumentException("Incorrect terrain patch size");
         float[] values = Arrays.copyOf(base, base.length + patch.length);

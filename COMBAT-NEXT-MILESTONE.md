@@ -5,7 +5,7 @@
 The shared Forge-compatible artifact uses a standalone settings menu. OneClient's installed OneConfig has a native HUD registration API, but using it requires a separate Fabric/PolyCompose integration. This build keeps the existing, independently persisted keystrokes, statistics and diagnostics panels and their layout editor under one menu. No Right Shift changes or additional client dependency are required.
 
 - **F12** opens SwordBot settings. Set another key in **Options → Controls → SwordBot**. **F8** enables or disables the standalone localhost bot or the private-duel controller. Model, inference, CPS (1–30), local difficulty and HUDs are configured from F12.
-- The six model choices are V2A (39M), V2B (40M), A223, B223, A-q2 and B-final. A fresh profile starts at B223 greedy and 10 CPS. The three-press client-tick ceiling and per-second rolling budget still apply.
+- Open the model dropdown to see 16 policies grouped by training stage. The original V2, 162M/223M, experimental knockback overnight, terrain overnight, contested-edge iteration 245, lower-CPS iteration 245 and 30M continuation groups each show the checkpoint and its training experience. A fresh profile starts at B223 greedy and 10 CPS. The three-press client-tick ceiling and per-second rolling budget still apply.
 - **HUD layout and visibility** opens the editor. Drag a panel or its lower-right resize handle. The Visibility page controls each panel and its key or stat labels. Escape returns to settings. Expanded diagnostics show local inputs and state. Authoritative round statistics and scoped packet rates come from the localhost workflow.
 - Model, CPS, mode and target preferences persist in `config/swordbot.properties`. HUD preferences persist in `config/swordbot-huds.properties`. Rebinding persists through Minecraft's Controls. Enablement is deliberately reset on reconnect or world change and is never persisted.
 - The managed localhost server still owns the opponent, CPS, kits and round lifecycle. Use the [managed commands](SETUP.md#managed-rounds-from-lunar) for these. The menu does not rewrite server round settings.
@@ -19,14 +19,14 @@ cd "$HOME/Desktop/Bedwars AI/SwordBot-terrain-fall"
 ../SwordBot/out/rl-venv/bin/python -B -m diagnostics.compmc_duel --install
 ```
 
-The command builds locally, bundles the six frozen checkpoints, backs up the old OneClient artifact and verifies a single installed JAR. Without `--install` it builds and verifies the artifact without touching either client.
+The command builds locally, bundles the catalogued frozen checkpoints, backs up the old OneClient artifact and verifies a single installed JAR. Without `--install` it builds and verifies the artifact without touching either client.
 
 1. Launch OneClient 1.8.9 Fabric and connect to `compmc.net` manually. KDK0 is the default opponent. Obtain CompMC administrator approval for automated play against any other opponent before testing. Recording on CompMC stays disabled under the gameplay-only permission.
-2. Open F12, enter the exact username and click **Set target** before arranging the duel. Confirm the approval prompt for a new opponent. The selection persists across restarts. An empty field restores KDK0. Set the model, inference mode and CPS on the same screen.
+2. Open F12, enter the exact username and click **Set target** before arranging the duel. The selection persists across restarts. An empty field restores KDK0. Set the model, inference mode and CPS on the same screen.
 3. Arrange the private duel manually, close the menu and press F8. The controller waits for the server to confirm the selected opponent in the private duel, for the opponent to load within 100 blocks, and for both players and the window to be ready. Spectators can be present. Changing the selected opponent clears prior match confirmation.
 4. Inputs release during detected same-world round transitions, missing targets, death and menus. The controller refreshes the target entity and rebinds observations when a valid round resumes. An ended match requires fresh private-duel confirmation. Disconnects and world changes require another manual enable. Press F8 or use **Disable** to stop at once. Disable before editing inference settings.
 
-Policy turns and taps use the existing client path and ordinary pick. The pre-existing final outbound safety veto still drops an attack on the wrong entity ID. Policy output uses key bindings and camera angles. The Forge build passes. Java and Python chose the same actions across 6,239 decisions at 1, 10 and 30 CPS, with zero observation difference and a maximum logit difference of 3.81e-6. Scope tests cover spectators, exact target admission and the same-world transition pause. Live confirmation formats in each CompMC mode and the GUI on the installed client still need a manual check. No deployment or connection was made during verification.
+Policy turns and taps use the existing client path and ordinary pick. The pre-existing final outbound safety veto still drops an attack on the wrong entity ID. Policy output uses key bindings and camera angles. Scope tests cover spectators, exact target admission and the same-world transition pause. See the [checkpoint comparison](COMPMC-TERRAIN-CHECKPOINTS.md) for this build’s model parity, offline rankings and remaining live checks.
 
 ## Simulation rules
 

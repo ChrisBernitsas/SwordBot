@@ -11,10 +11,9 @@ import java.util.Properties;
 import org.apache.logging.log4j.LogManager;
 
 final class SwordBotSettings {
-    static final String[] MODELS = {"V2A", "V2B", "A223", "B223", "A-q2", "B-final"};
-    static final int DEFAULT_MODEL = 3;
+    static final String DEFAULT_MODEL = "B223";
     private final Path file;
-    int model = DEFAULT_MODEL;
+    String model = DEFAULT_MODEL;
     int cps = 10;
     int localDifficulty = 1;
     boolean sampled;
@@ -26,8 +25,8 @@ final class SwordBotSettings {
         if (!Files.isRegularFile(file)) return;
         try (InputStream input = Files.newInputStream(file)) {
             p.load(input);
-            for (int i = 0; i < MODELS.length; i++)
-                if (MODELS[i].equals(p.getProperty("model"))) model = i;
+            String selected = p.getProperty("model", DEFAULT_MODEL);
+            if (CompMcModels.ROWS.isEmpty() || CompMcModels.find(selected) != null) model = selected;
             cps = boundedCps(p.getProperty("cps", "10"));
             localDifficulty = Math.max(0, Math.min(BotBrain.LEVELS.length,
                     Integer.parseInt(p.getProperty("localDifficulty", "1"))));
@@ -44,7 +43,7 @@ final class SwordBotSettings {
 
     void save() {
         Properties p = new Properties();
-        p.setProperty("model", MODELS[model]);
+        p.setProperty("model", model);
         p.setProperty("localDifficulty", Integer.toString(localDifficulty));
         p.setProperty("cps", Integer.toString(cps));
         p.setProperty("sampled", Boolean.toString(sampled));
@@ -64,6 +63,6 @@ final class SwordBotSettings {
     String selectedTarget() { return target.isEmpty() ? CompMcScope.TARGET : target; }
 
     String description() {
-        return MODELS[model] + (sampled ? " sampled" : " greedy") + " | " + cps + " CPS";
+        return model + (sampled ? " sampled" : " greedy") + " | " + cps + " CPS";
     }
 }

@@ -20,8 +20,13 @@ public final class V2PolicyFixture {
                 float before = data.readFloat(), after = data.readFloat();
                 float[] encoded = policy.observe(stamp, current, pose);
                 if (policy.terrainWidth > 0) {
-                    float[] voxels = new float[policy.terrainWidth];
-                    for (int i = 0; i < voxels.length; i++) voxels[i] = data.readFloat();
+                    double x = data.readDouble(), y = data.readDouble(), z = data.readDouble();
+                    int radius = policy.terrainRadius, width = 2 * radius + 1;
+                    int bx = (int) Math.floor(x), by = (int) Math.floor(y), bz = (int) Math.floor(z);
+                    byte[] world = new byte[5 * width * width];
+                    data.readFully(world);
+                    float[] voxels = policy.terrainPatch(x, y, z, (cx, cy, cz) ->
+                            world[((cx - bx + radius) * width + cz - bz + radius) * 5 + cy - by + 2]);
                     encoded = policy.withTerrain(encoded, voxels);
                 }
                 float[] logits = policy.logits(encoded);

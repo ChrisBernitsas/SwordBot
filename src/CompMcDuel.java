@@ -152,7 +152,7 @@ final class CompMcDuel {
             connection = mc.getNetHandler().getNetworkManager();
             socket = observedSocket;
             policy = V2Policy.load(CompMcDuel.class.getResourceAsStream(
-                    "/assets/swordbot/policies/" + SwordBotSettings.MODELS[settings.model] + ".bin"), settings.cps);
+                    "/assets/swordbot/policies/" + settings.model + ".bin"), settings.cps);
             say.accept("Private duel enabled | " + settings.description() + " | " + settings.selectedTarget());
         } catch (Exception error) {
             close();

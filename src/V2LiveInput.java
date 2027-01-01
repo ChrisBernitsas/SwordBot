@@ -218,22 +218,11 @@ final class V2LiveInput extends ChannelInboundHandlerAdapter {
         damage = 0;
         float[] combat = policy.observe(now, c, pose);
         if (policy.terrainWidth == 0) return combat;
-        int x = (int) Math.floor(own.posX), y = (int) Math.floor(own.posY), z = (int) Math.floor(own.posZ);
-        float[] patch = new float[policy.terrainWidth];
-        patch[0] = (float) (own.posX - x);
-        patch[1] = (float) (own.posY - y);
-        patch[2] = (float) (own.posZ - z);
-        int i = 3, radius = policy.terrainRadius;
-        for (int offsetY = -2; offsetY <= 2; offsetY++) {
-            for (int offsetZ = -radius; offsetZ <= radius; offsetZ++) {
-                for (int offsetX = -radius; offsetX <= radius; offsetX++) {
-                    BlockPos pos = new BlockPos(x + offsetX, y + offsetY, z + offsetZ);
-                    boolean known = mc.theWorld.isBlockLoaded(pos);
-                    patch[i++] = known ? 1 : 0;
-                    patch[i++] = known && mc.theWorld.getBlockState(pos).getBlock().isFullCube() ? 1 : 0;
-                }
-            }
-        }
+        float[] patch = policy.terrainPatch(own.posX, own.posY, own.posZ, (x, y, z) -> {
+            BlockPos pos = new BlockPos(x, y, z);
+            if (!mc.theWorld.isBlockLoaded(pos)) return 0;
+            return mc.theWorld.getBlockState(pos).getBlock().isFullCube() ? 2 : 1;
+        });
         return policy.withTerrain(combat, patch);
     }
 }

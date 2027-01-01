@@ -66,6 +66,8 @@ Run `bash test.sh` and the relevant targeted checks before committing. At meanin
 
 The [sword-use audit](COMBAT-INTEGRITY-SWORD-USE.md) validates stock sword wear, hotbar correction and silent use clearing. Python and native event waves model these updates. Rebuild the native wave for ABI 11. Physical stock-client confirmation remains pending.
 
+The [CompMC terrain checkpoint comparison](COMPMC-TERRAIN-CHECKPOINTS.md) documents the private-duel model catalog, matched offline cross-play and corrected 30M continuation report. Keep the exact-target and manual-arming guards in place.
+
 ## 4. Environment
 - The current benchmark host reports Mac16,1, Apple M4 (4 performance and 6 efficiency cores), 24 GiB, macOS, arm64. The original handoff described an M4 Pro.
 - Java: Zulu 8 (x86_64, 1.8.0_502), an Oracle arm64 1.8 browser-plugin JRE (server.sh currently picks this one and

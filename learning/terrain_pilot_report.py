@@ -120,7 +120,19 @@ def table(path, rows):
         writer.writerows(rows)
 
 
-def summarize_cps(review):
+CONTINUATION_REFERENCES = {
+    "A-next-end": ("A-start", "A-bridge-reference"),
+    "B-next-end": ("B-start", "B-legacy-end"),
+}
+
+
+def cps_references(label, overrides):
+    return overrides.get(label, (f"{label[0]}-start", f"{label[0]}-legacy-end"))
+
+
+def summarize_cps(review, report=None, *, continuation=False):
+    report = review if report is None else report
+    overrides = CONTINUATION_REFERENCES if continuation else {}
     groups = defaultdict(list)
     panels = defaultdict(list)
     for row in jsonl(review/"cps.jsonl"):
@@ -137,9 +149,6 @@ def summarize_cps(review):
         panels[label,course,name].append(row)
     columns = ("label","course","cap","opponent_cap","rival","equipment","latency")
     rows = [dict(zip(columns,key,strict=True),**duel_metrics(group)) for key,group in groups.items()]
-    table(review/"cps-cells.csv", rows)
-    table(review/"cps-panels.csv", [dict(label=k[0],course=k[1],panel=k[2],**duel_metrics(group))
-                                    for k,group in panels.items()])
     plan = json.loads((review/"plan.json").read_text())
     fixed = {k[:4]:v for k,v in groups.items() if k[4:] == ("all","all","all")}
     contrasts = []
@@ -148,23 +157,32 @@ def summarize_cps(review):
             raise ValueError(f"incomplete CPS cell {label}/{course}/{cap}/{other_cap}")
         if label.endswith("-start"):
             continue
-        for reference in (f"{label[0]}-start", f"{label[0]}-legacy-end"):
+        for reference in cps_references(label, overrides):
             key = (reference,course,cap,other_cap)
             if reference != label and key in fixed:
                 contrasts.append(dict(label=label,reference=reference,course=course,cap=cap,
                                       opponent_cap=other_cap,**paired_score(candidate, fixed[key])))
-    if contrasts:
-        table(review/"cps-paired.csv",contrasts)
     pooled = []
     for (label,course,panel), candidate in panels.items():
         if not label.endswith("-end"):
             continue
-        for reference in (f"{label[0]}-start",f"{label[0]}-legacy-end"):
-            if reference != label:
-                pooled.append(dict(label=label,reference=reference,course=course,panel=panel,
-                                   **paired_score(candidate,panels[reference,course,panel])))
+        for reference in cps_references(label, overrides):
+            if reference == label:
+                continue
+            key = (reference, course, panel)
+            if key not in panels:
+                raise ValueError(f"missing CPS reference {reference}/{course}/{panel} for {label}")
+            pooled.append(dict(label=label,reference=reference,course=course,panel=panel,
+                               **paired_score(candidate,panels[key])))
+    if report != review:
+        report.mkdir()
+    table(report/"cps-cells.csv", rows)
+    table(report/"cps-panels.csv", [dict(label=k[0],course=k[1],panel=k[2],**duel_metrics(group))
+                                    for k,group in panels.items()])
+    if contrasts:
+        table(report/"cps-paired.csv", contrasts)
     if pooled:
-        table(review/"cps-panel-paired.csv", pooled)
+        table(report/"cps-panel-paired.csv", pooled)
 
 
 def main():
@@ -174,16 +192,21 @@ def main():
     p.add_argument("--cps-only", action="store_true", help="summarize the symmetric/asymmetric CPS panel")
     p.add_argument("--cps-runs", nargs=2, type=Path, metavar=("LEGACY", "WIDE"),
                    help="include the counters and working curves of both CPS training runs")
+    p.add_argument("--cps-continuation", action="store_true", help="use the continuation-specific comparison references")
+    p.add_argument("--report-dir", type=Path, help="write new CPS summary tables without changing the captured data")
     args = p.parse_args()
+    if (args.cps_continuation or args.report_dir) and not args.cps_only:
+        p.error("CPS report options require --cps-only")
     if args.cps_only:
-        summarize_cps(args.review)
+        summarize_cps(args.review, args.report_dir, continuation=args.cps_continuation)
         if args.cps_runs:
             all_runs, curve = {}, []
             for arm, path in zip(("legacy","wide"),args.cps_runs,strict=True):
                 all_runs[arm], rows = training(path)
                 curve.extend(dict(arm=arm,**row) for row in rows)
-            (args.review/"training-summary.json").write_text(json.dumps(all_runs,indent=2)+"\n")
-            table(args.review/"working-curves.csv",curve)
+            report = args.report_dir or args.review
+            (report/"training-summary.json").write_text(json.dumps(all_runs,indent=2)+"\n")
+            table(report/"working-curves.csv",curve)
         return
     all_runs, curve = {}, []
     for arm in ARMS:

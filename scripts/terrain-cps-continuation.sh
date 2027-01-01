@@ -22,7 +22,7 @@ review() {
     --candidate "$original" A-bridge-reference 245 \
     --candidate "$legacy" B-legacy-end 245 \
     --seed 215918000 --pairs 24 --workers 8 --cps-panel --cps-terrain-only --wide-ledges
-  "$python" -B -m learning.terrain_pilot_report "$run/development" --cps-only
+  "$python" -B -m learning.terrain_pilot_report "$run/development" --cps-only --cps-continuation
   "$python" -B -m learning.terrain_cps_continuation assess "$run"
 }
 
