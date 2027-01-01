@@ -58,6 +58,8 @@ The [resident league follow-up](REENTRY-RESIDENT-NEXT.md) records the 2,728-bout
 
 The [specialist, terrain and throughput results](NATIVE-TERRAIN-SPECIALISTS.md) validate optional resident static terrain and parallel rollout shards. The new re-entry presets remain offline benchmark opponents outside the current league defaults.
 
+The [Round 19 video audit](COMBAT-INTEGRITY-ROUND19.md) independently reproduces the approach in stock Java and isolates a stale authoritative sword-use interval. The loopback recorder now captures hotbar stack corrections. Keep the new default of 10 CPS and the shared HUD editor separate from policy behavior.
+
 Use the private [ChrisBernitsas/SwordBot](https://github.com/ChrisBernitsas/SwordBot) repository as `origin`. Preserve its independent history and check the branch and worktree before editing. Use focused phase or feature branches and pull requests for changes that need review, as in Bedwars Bot. Keep `main` as the validated baseline.
 
 Run `bash test.sh` and the relevant targeted checks before committing. At meaningful milestones, commit independently tested components with their tests and documentation, push the validated branch, and verify the remote ref matches the local commit. Record the distinction between automated tests, mapped Java comparisons, and live evidence. Keep credentials, game account files, raw recordings, JARs, server worlds, generated dependencies and build output local. Keep [RESEARCH.md](RESEARCH.md) incremental and record verification status.

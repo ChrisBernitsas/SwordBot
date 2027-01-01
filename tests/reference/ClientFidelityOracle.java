@@ -7,6 +7,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.block.Block;
+import net.minecraft.block.state.IBlockState;
+import net.minecraft.init.Blocks;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityOtherPlayerMP;
 import net.minecraft.client.entity.EntityPlayerSP;
@@ -54,7 +56,7 @@ public final class ClientFidelityOracle {
         return new GameProfile(new UUID(0, id), "fixture" + id);
     }
 
-    private static final class FlatWorld extends World {
+    private static class FlatWorld extends World {
         FlatWorld() {
             super(null, new WorldInfo(new WorldSettings(0, WorldSettings.GameType.SURVIVAL, false, false,
                     WorldType.FLAT), "fixture"), new WorldProviderSurface(), new Profiler(), true);
@@ -167,6 +169,7 @@ public final class ClientFidelityOracle {
         checkTargeting(unsafe, mc, client, controller, connection, receiver, remote);
         checkBedwarsInputs(mc, client, controller, connection);
         checkBedwarsDamage(world);
+        checkSilentUseClear(mc, controller, connection, args);
         field(Minecraft.class, "mcThread").set(mc, Thread.currentThread());
         field(NetHandlerPlayClient.class, "clientWorldController").set(connection, receiver);
         remote.setPosition(0, 4, 0);
@@ -337,6 +340,82 @@ public final class ClientFidelityOracle {
             }
         }
         System.out.println("bedwars: sneak axes, eye height and packet, sword use/release and cooldown, armor slot points");
+    }
+
+    /** Isolates the captured two-tick use boundary in stock client methods. */
+    private static void checkSilentUseClear(Minecraft mc, PlayerControllerMP controller,
+            ClientConnection connection, String[] args) throws Exception {
+        FlatWorld world = new FlatWorld() {
+            @Override public boolean isBlockLoaded(BlockPos pos, boolean allowEmpty) { return true; }
+            @Override protected boolean isChunkLoaded(int x, int z, boolean allowEmpty) { return true; }
+            @Override public net.minecraft.world.chunk.Chunk getChunkFromChunkCoords(int x, int z) {
+                net.minecraft.world.chunk.Chunk chunk = new net.minecraft.world.chunk.Chunk(this, x, z);
+                chunk.setChunkLoaded(true);
+                return chunk;
+            }
+            @Override public IBlockState getBlockState(BlockPos pos) {
+                return (pos.getY() < 4 ? Blocks.stone : Blocks.air).getDefaultState();
+            }
+            @Override public List<AxisAlignedBB> getCollidingBoundingBoxes(Entity player, AxisAlignedBB box) {
+                AxisAlignedBB floor = new AxisAlignedBB(-500, 3, -700, -400, 4, -500);
+                return box.intersectsWith(floor) ? Collections.singletonList(floor) : Collections.emptyList();
+            }
+        };
+        EntityPlayerSP local = new EntityPlayerSP(mc, world, connection, new StatFileWriter()) {
+            @Override public boolean isSpectator() { return false; }
+            @Override public boolean isInWater() { return false; }
+        };
+        EntityPlayerSP previous = mc.thePlayer;
+        mc.thePlayer = connection.attacker = local;
+        mc.gameSettings = new GameSettings();
+        local.movementInput = new MovementInputFromOptions(mc.gameSettings);
+        local.inventory.mainInventory[0] = new ItemStack(Items.wooden_sword);
+        local.setPosition(-443.576, 5.016, -619.791);
+        ItemStack held = local.getHeldItem();
+        local.setItemInUse(held, held.getMaxItemUseDuration());
+        connection.handleSetSlot(new S2FPacketSetSlot(0, 36, new ItemStack(Items.wooden_sword, 1, 1)));
+        if (held == local.getHeldItem() || !local.isBlocking()) {
+            throw new AssertionError("Expected the stock slot handler to replace the selected active stack");
+        }
+        connection.packets.clear();
+        local.onUpdate();
+        if (local.isUsingItem() || connection.packets.stream().anyMatch(s -> s.startsWith("C07"))) {
+            throw new AssertionError("Inventory identity clear must emit no release " + connection.packets);
+        }
+        local.setItemInUse(local.getHeldItem(), 72000);
+        connection.packets.clear();
+        controller.onStoppedUsingItem(local);
+        checkWire(connection, "C09PacketHeldItemChange", "C07PacketPlayerDigging");
+        if (args.length > 0) {
+            field(Minecraft.class, "renderViewEntity").set(mc, local);
+            replayCapture(mc, local, args[0]);
+            field(Minecraft.class, "renderViewEntity").set(mc, previous);
+        }
+        mc.thePlayer = connection.attacker = previous;
+        System.out.println("stock use boundary: replacement silently clears local use, explicit release sends C07");
+    }
+
+    private static void replayCapture(Minecraft mc, EntityPlayerSP player, String path) throws Exception {
+        List<String> lines = java.nio.file.Files.readAllLines(java.nio.file.Paths.get(path));
+        String[] initial = lines.get(0).split(" ");
+        player.setPosition(Double.parseDouble(initial[0]), Double.parseDouble(initial[1]),
+                Double.parseDouble(initial[2]));
+        player.motionX = Double.parseDouble(initial[3]);
+        player.motionY = Double.parseDouble(initial[4]);
+        player.motionZ = Double.parseDouble(initial[5]);
+        player.onGround = true;
+        player.setSprinting(true);
+        GameSettings settings = mc.gameSettings;
+        KeyBinding.setKeyBindState(settings.keyBindForward.getKeyCode(), true);
+        KeyBinding.setKeyBindState(settings.keyBindSprint.getKeyCode(), true);
+        for (String line : lines.subList(1, lines.size())) {
+            String[] step = line.split(" ");
+            player.rotationYaw = Float.parseFloat(step[1]);
+            KeyBinding.setKeyBindState(settings.keyBindJump.getKeyCode(), Boolean.parseBoolean(step[2]));
+            player.onUpdate();
+            System.out.println("capture " + step[0] + " " + player.posX + " " + player.posY + " " + player.posZ
+                    + " " + player.motionX + " " + player.motionY + " " + player.motionZ);
+        }
     }
 
     private static void checkWire(ClientConnection connection, String... expected) {

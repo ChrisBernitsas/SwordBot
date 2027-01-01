@@ -293,7 +293,7 @@ summaries distinguish physical human CPS from V2 requested CPS, and retain candi
 W-taps and receipt-to-airborne jump timings.
 
 Use `/round cps N` between rounds. The matched evaluation caps are 4, 6, 8, 10, 12, 15,
-20 and 30. Any integer from 1 to 30 is accepted. Managed rounds default to 20.
+20 and 30. Any integer from 1 to 30 is accepted. Managed rounds default to 10.
 The cap counts queued attack presses, including misses and attacks rejected by the server,
 in the trailing second of client time. The bot still queues at most three presses per
 client tick. Scripted bots and V3/V4 retain their single-press actions. V2 receives the
@@ -388,17 +388,23 @@ uses a separate disposable world with passive recording.
 
 ### OneClient combat HUDs
 
-On the verified loopback connection, F7 toggles keystrokes, Shift+F7 toggles expanded
-inputs, Alt/Option+F7 toggles combat statistics, and Control+F7 opens the layout editor.
-Drag a panel to move it and drag its marked lower-right corner to resize it. Escape saves
-both panels' layout and visibility. Some Mac keyboards require Fn to send F7.
+On the verified loopback connection, F7 toggles keystrokes, Shift+F7 toggles the
+separate diagnostics panel, and Alt/Option+F7 toggles combat statistics. Control+F7 opens
+the unified HUD editor. In Minecraft Controls under SwordBot, bind **Open SwordBot HUD
+editor** to use a single custom key. Some Mac keyboards require Fn to send F7.
 
-Sprint Key is the sampled vanilla binding after input processing. Sprinting is the local
-entity flag. RMB shows presses and hold state. Blocking reads actual local sword use.
+In **Layout**, drag a panel and use its highlighted lower-right corner to resize it.
+**Visibility** toggles each panel and individual keystroke or statistics rows. Escape
+saves the settings. Keystrokes light when their applied bindings are held. LMB and RMB
+CPS count distinct presses over the last second, including the bot's queued taps.
+Holding RMB and vanilla item-use retries add no extra presses. Expanded diagnostics
+show requested and applied inputs, local sprinting and blocking, velocity, and packet
+rates separately.
+
 Combat statistics show server results for the bot. They reset at round start and keep the
 end summary until the next round starts or the client disconnects. The editor and other
 ordinary screens release bot input while open. During an active managed round, OneClient
 dismisses its vanilla Escape pause menu. Use Lunar's `/round stop` to stop the round.
 
-See [the PolySprint-off follow-up](COMBAT-INTEGRITY-POLYSPRINT-OFF.md) for the overnight
-checkpoint launcher and exact retest procedure.
+See [the Round 19 audit](COMBAT-INTEGRITY-ROUND19.md#localhost-retest) for the
+overnight checkpoint launcher and the local HUD and sword-use controls.

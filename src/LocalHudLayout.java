@@ -9,13 +9,19 @@ import java.util.Properties;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.renderer.GlStateManager;
 
-/** Two independent HUD panels, using scaled screen coordinates. */
+/** Persisted HUD layout and visibility using scaled screen coordinates. */
 final class LocalHudLayout {
     final Panel keys = new Panel(5, 5, 149, 124);
     final Panel stats = new Panel(5, 190, 218, 127);
+    static final String[] KEY_LABELS = {"W", "A", "S", "D", "Space", "Shift", "Sprint", "LMB", "RMB"};
+    static final String[] STAT_LABELS = {"Title", "Incoming / blocked", "HP saved", "Hit types",
+            "Override breakdown", "Outgoing", "Sprint resets", "Movement reset causes",
+            "Use / key reset causes", "Ambiguous resets"};
+    final Panel detail = new Panel(5, 105, 290, 80);
     private final Minecraft mc;
     private final File file;
 
@@ -28,6 +34,11 @@ final class LocalHudLayout {
                 saved.load(in);
                 keys.load(saved, "keys", 2);
                 stats.load(saved, "stats", 1);
+                detail.load(saved, "detail", 1);
+                if (keys.mode == 2) {
+                    keys.mode = 1;
+                    detail.mode = 1;
+                }
             } catch (IOException | IllegalArgumentException error) {
                 System.err.println("SwordBot HUD settings: " + error);
             }
@@ -38,6 +49,7 @@ final class LocalHudLayout {
         Properties saved = new Properties();
         keys.save(saved, "keys");
         stats.save(saved, "stats");
+        detail.save(saved, "detail");
         try {
             Files.createDirectories(file.toPath().getParent());
             try (java.io.OutputStream out = Files.newOutputStream(file.toPath())) {
@@ -61,27 +73,67 @@ final class LocalHudLayout {
         }
     }
 
-    GuiScreen editor(Runnable drawKeys, Runnable drawStats) {
+    GuiScreen editor(Runnable drawKeys, Runnable drawStats, Runnable drawDetail) {
         return new GuiScreen() {
             private Panel selected;
             private int startX, startY, panelX, panelY;
             private float startScale;
-            private boolean resizing;
+            private boolean resizing, settings;
+
+            @Override public void initGui() {
+                buttonList.clear();
+                buttonList.add(new GuiButton(0, width / 2 - 55, 16, 110, 20, settings ? "Layout" : "Visibility"));
+                if (!settings) return;
+                int center = width / 2;
+                buttonList.add(new GuiButton(1, center - 153, 40, 101, 20, label("Keystrokes", keys.mode != 0)));
+                buttonList.add(new GuiButton(2, center - 50, 40, 101, 20, label("Stats", stats.mode != 0)));
+                buttonList.add(new GuiButton(3, center + 53, 40, 101, 20, label("Diagnostics", detail.mode != 0)));
+                elements(keys, KEY_LABELS, 10, 65);
+                elements(stats, STAT_LABELS, 30, 136);
+            }
+
+            private void elements(Panel panel, String[] names, int id, int y) {
+                for (int i = 0; i < names.length; i++) {
+                    buttonList.add(new GuiButton(id + i, width / 2 - 153 + i % 3 * 103,
+                            y + i / 3 * 17, 101, 16, label(names[i], panel.visible(i))));
+                }
+            }
+
+            private String label(String name, boolean enabled) { return (enabled ? "+ " : "- ") + name; }
+
+            @Override protected void actionPerformed(GuiButton button) {
+                int id = button.id;
+                if (id == 0) settings = !settings;
+                else if (id == 1) keys.mode ^= 1;
+                else if (id == 2) stats.mode ^= 1;
+                else if (id == 3) detail.mode ^= 1;
+                else if (id >= 30) stats.hidden ^= 1 << (id - 30);
+                else if (id >= 10) keys.hidden ^= 1 << (id - 10);
+                initGui();
+            }
 
             @Override public void drawScreen(int x, int y, float partial) {
                 drawDefaultBackground();
                 drawCenteredString(fontRendererObj, "Drag either HUD. Drag its corner to resize. Esc saves.", width / 2, 4, 0xFFFFFF);
-                draw(keys, drawKeys);
-                draw(stats, drawStats);
-                for (Panel panel : Arrays.asList(keys, stats)) {
+                if (!settings) {
+                    draw(keys, drawKeys);
+                    draw(stats, drawStats);
+                    draw(detail, drawDetail);
+                }
+                for (Panel panel : Arrays.asList(keys, stats, detail)) {
+                    if (settings) break;
                     int right = panel.x + panel.width(), bottom = panel.y + panel.height();
                     Gui.drawRect(right - 8, bottom - 8, right, bottom, 0xFF81C4EE);
                 }
+                super.drawScreen(x, y, partial);
             }
 
-            @Override protected void mouseClicked(int x, int y, int button) {
-                if (button != 0) return;
-                for (Panel panel : Arrays.asList(stats, keys)) {
+            @Override protected void mouseClicked(int x, int y, int button) throws IOException {
+                boolean inSettings = settings;
+                super.mouseClicked(x, y, button);
+                if (button != 0 || settings || inSettings || y >= 16 && y < 36
+                        && Math.abs(x - width / 2) <= 55) return;
+                for (Panel panel : Arrays.asList(detail, stats, keys)) {
                     int offX = x - panel.x, offY = y - panel.y;
                     if (offX < 0 || offX >= panel.width() || offY < 0 || offY >= panel.height()) continue;
                     selected = panel;
@@ -113,13 +165,15 @@ final class LocalHudLayout {
     }
 
     static final class Panel {
-        int x, y, mode, logicalWidth, logicalHeight;
+        int x, y, mode, hidden, logicalWidth, logicalHeight;
         float scale = 1;
 
         Panel(int x, int y, int width, int height) {
             this.x = x; this.y = y;
             logicalWidth = width; logicalHeight = height;
         }
+
+        boolean visible(int item) { return (hidden & (1 << item)) == 0; }
 
         int width() { return Math.round(logicalWidth * scale); }
         int height() { return Math.round(logicalHeight * scale); }
@@ -134,6 +188,7 @@ final class LocalHudLayout {
             x = Integer.parseInt(p.getProperty(key + ".x", Integer.toString(x)));
             y = Integer.parseInt(p.getProperty(key + ".y", Integer.toString(y)));
             mode = Math.max(0, Math.min(maxMode, Integer.parseInt(p.getProperty(key + ".mode", "0"))));
+            hidden = Integer.parseInt(p.getProperty(key + ".hidden", "0"));
             scale = scale(Float.parseFloat(p.getProperty(key + ".scale", "1")));
         }
 
@@ -141,6 +196,7 @@ final class LocalHudLayout {
             p.setProperty(key + ".x", Integer.toString(x));
             p.setProperty(key + ".y", Integer.toString(y));
             p.setProperty(key + ".mode", Integer.toString(mode));
+            p.setProperty(key + ".hidden", Integer.toString(hidden));
             p.setProperty(key + ".scale", Float.toString(scale));
         }
     }

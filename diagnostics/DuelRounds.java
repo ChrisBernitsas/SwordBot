@@ -23,7 +23,7 @@ final class DuelRounds extends i {
     private JsonObject appliedLatency;
     private RoundKit humanKit = RoundKit.parse("diamond-wood"), botKit = RoundKit.parse("diamond-wood");
     private boolean telemetryEnabled = true;
-    private int botCps = 20;
+    private int botCps = 10;
     private RoundTelemetry telemetry;
     private static boolean configured;
     private static DuelRounds active;

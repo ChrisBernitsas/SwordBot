@@ -33,6 +33,7 @@ public class SwordBot {
     private final PracticeHacker practice = new PracticeHacker(System.nanoTime());
     private final KeyBinding toggleKey = new KeyBinding("Toggle sword bot", Keyboard.KEY_B, "SwordBot");
     private final CombatHud hud = new CombatHud(mc);
+    private final KeyBinding hudEditor = new KeyBinding("Open SwordBot HUD editor", Keyboard.KEY_NONE, "SwordBot");
     private final KeyBinding hudKey = new KeyBinding("Toggle local combat input HUD", Keyboard.KEY_F7, "SwordBot");
     private final KeyBinding levelKey = new KeyBinding("Bot difficulty", Keyboard.KEY_N, "SwordBot");
     private final CompMcDuel privateDuel = SwordBot.class.getResource(CompMcDuel.RESOURCE) == null
@@ -60,6 +61,7 @@ public class SwordBot {
         ClientRegistry.registerKeyBinding(toggleKey);
         ClientRegistry.registerKeyBinding(levelKey);
         ClientRegistry.registerKeyBinding(hudKey);
+        ClientRegistry.registerKeyBinding(hudEditor);
         if (privateDuel != null) {
             ClientRegistry.registerKeyBinding(duelToggle);
             ClientRegistry.registerKeyBinding(duelCps);
@@ -71,6 +73,7 @@ public class SwordBot {
 
     @SubscribeEvent
     public void onKey(InputEvent.KeyInputEvent event) {
+        if (hudEditor.isPressed() && isLocal()) hud.edit();
         if (hudKey.isPressed() && isLocal()) {
             boolean diagnostics = Keyboard.isKeyDown(Keyboard.KEY_LSHIFT) || Keyboard.isKeyDown(Keyboard.KEY_RSHIFT);
             boolean control = Keyboard.isKeyDown(Keyboard.KEY_LCONTROL) || Keyboard.isKeyDown(Keyboard.KEY_RCONTROL);
@@ -79,7 +82,7 @@ public class SwordBot {
             else if (alt) say("Combat statistics HUD " + (hud.toggleStats() ? "on" : "off"));
             else say("Combat input HUD " + hud.toggle(diagnostics));
         }
-        if (Keyboard.getEventKeyState() && !Keyboard.isRepeatEvent()) {
+        if (isLocal() && Keyboard.getEventKeyState() && !Keyboard.isRepeatEvent()) {
             hud.press(Keyboard.getEventKey());
         }
         boolean toggle = toggleKey.isPressed(), level = levelKey.isPressed();
@@ -123,7 +126,7 @@ public class SwordBot {
 
     @SubscribeEvent
     public void onMouse(InputEvent.MouseInputEvent event) {
-        if (Mouse.getEventButton() >= 0 && Mouse.getEventButtonState()) {
+        if (isLocal() && Mouse.getEventButton() >= 0 && Mouse.getEventButtonState()) {
             hud.press(Mouse.getEventButton() - 100);
         }
     }

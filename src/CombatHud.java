@@ -22,10 +22,10 @@ final class CombatHud {
     private Traffic traffic;
     private final boolean[] held = new boolean[9];
     private String request, requestedRow, stateRow, wireRow;
-    private int leftCps, rightCps;
-    private boolean sprinting, blocking, sampled, leftFlash, rightFlash;
+    private final WireRate leftPress = new WireRate(), rightPress = new WireRate();
+    private boolean sprinting, blocking, sampled;
 
-    boolean enabled() { return layout.keys.mode != 0; }
+    boolean enabled() { return layout.keys.mode != 0 || layout.detail.mode != 0; }
 
     boolean toggleStats() {
         layout.stats.mode = layout.stats.mode == 0 ? 1 : 0;
@@ -35,24 +35,23 @@ final class CombatHud {
 
     void edit() {
         dimensions();
-        mc.displayGuiScreen(layout.editor(this::drawKeys, () -> drawStats(null)));
+        mc.displayGuiScreen(layout.editor(this::drawKeys, () -> drawStats(null), this::drawDetail));
     }
 
     String toggle(boolean diagnostics) {
-        int current = layout.keys.mode;
-        layout.keys.mode = diagnostics ? (current == 2 ? 1 : 2) : (current == 0 ? 1 : 0);
+        LocalHudLayout.Panel panel = diagnostics ? layout.detail : layout.keys;
+        panel.mode ^= 1;
         if (!enabled()) detach();
         layout.save();
-        return !enabled() ? "off" : layout.keys.mode == 1 ? "on" : "diagnostics";
+        return (diagnostics ? "diagnostics " : "keystrokes ") + (panel.mode == 0 ? "off" : "on");
     }
 
     void press(int bindingCode) {
-        Traffic current = traffic;
-        if (current == null || mc.currentScreen != null) return;
+        if (!enabled() || mc.currentScreen != null) return;
         long now = System.nanoTime();
         GameSettings keys = mc.gameSettings;
-        if (bindingCode == keys.keyBindAttack.getKeyCode()) current.leftPress.mark(now);
-        if (bindingCode == keys.keyBindUseItem.getKeyCode()) current.rightPress.mark(now);
+        if (bindingCode == keys.keyBindAttack.getKeyCode()) leftPress.mark(now);
+        if (bindingCode == keys.keyBindUseItem.getKeyCode()) rightPress.mark(now);
     }
 
     CombatHud(Minecraft mc) {
@@ -97,14 +96,10 @@ final class CombatHud {
         sprinting = me.isSprinting();
         blocking = me.isBlocking();
         long now = System.nanoTime();
-        leftCps = traffic.leftPress.count(now);
-        rightCps = traffic.rightPress.count(now);
-        leftFlash = traffic.leftPress.recent(now, PRESS_FLASH_NS);
-        rightFlash = traffic.rightPress.recent(now, PRESS_FLASH_NS);
-        if (layout.keys.mode == 2) {
-            stateRow = String.format(java.util.Locale.ROOT, "Applied F/strafe %.2f/%.2f  sneak %s",
+        if (layout.detail.mode != 0) {
+            stateRow = String.format(java.util.Locale.ROOT, "Axes %.2f/%.2f  Velocity %.3f %.3f %.3f",
                     me.movementInput.moveForward, me.movementInput.moveStrafe,
-                    me.movementInput.sneak ? "yes" : "no");
+                    me.motionX, me.motionY, me.motionZ);
             wireRow = "Wire/s  swings " + traffic.swing.count(now) + "   attacks " + traffic.attack.count(now)
                     + "   use " + traffic.use.count(now);
         }
@@ -114,36 +109,42 @@ final class CombatHud {
     void draw(RoundClient rounds) {
         if (rounds == null || !rounds.onLoopback() || mc.currentScreen != null || mc.gameSettings.hideGUI) return;
         dimensions();
-        if (enabled() && sampled) layout.draw(layout.keys, this::drawKeys);
+        if (layout.keys.mode != 0 && sampled) layout.draw(layout.keys, this::drawKeys);
+        if (layout.detail.mode != 0 && sampled) layout.draw(layout.detail, this::drawDetail);
         if (layout.stats.mode != 0) layout.draw(layout.stats, () -> drawStats(rounds.combatStats()));
     }
 
     private void dimensions() {
-        layout.keys.logicalWidth = layout.keys.mode == 2 ? 290 : 149;
-        layout.keys.logicalHeight = layout.keys.mode == 2 ? 178 : 124;
+        layout.keys.logicalWidth = 131;
+        layout.keys.logicalHeight = 88;
     }
 
     private void drawKeys() {
-        int x = 0, y = 0, step = 29;
-        tile(x + step, y, 27, "W", held[0]);
-        tile(x, y + 18, 27, "A", held[1]);
-        tile(x + step, y + 18, 27, "S", held[2]);
-        tile(x + 2 * step, y + 18, 27, "D", held[3]);
-        tile(x, y + 36, 85, "Space / Jump", held[4]);
-        tile(x, y + 54, 85, "Shift / Sneak", held[5]);
-        tile(x, y + 72, 85, "Sprint key", held[6]);
-        tile(x, y + 90, 85, "LMB  " + leftCps + " CPS", held[7] || leftFlash);
-        tile(x, y + 108, 85, "RMB  " + rightCps + " CPS", held[8] || rightFlash);
-        tile(x + 87, y + 72, 62, "Sprinting", sprinting);
-        tile(x + 87, y + 108, 62, "Blocking", blocking);
-        if (layout.keys.mode == 2 && stateRow != null) {
-            mc.fontRendererObj.drawStringWithShadow(requestedRow, x, y + 130, 0xFFFFFF);
-            String applied = "Bindings: " + keys(held[0], held[1], held[2], held[3], held[4], held[5], held[6])
-                    + "  LMB " + bit(held[7], "held") + "  RMB " + bit(held[8], "held");
-            mc.fontRendererObj.drawStringWithShadow(applied, x, y + 142, 0xD3E7FF);
-            mc.fontRendererObj.drawStringWithShadow(stateRow, x, y + 154, 0xB8F5D1);
-            mc.fontRendererObj.drawStringWithShadow(wireRow, x, y + 166, 0xD3E7FF);
+        tile(0, 44, 0, 43, "W", false);
+        tile(1, 0, 18, 43, "A", false);
+        tile(2, 44, 18, 43, "S", false);
+        tile(3, 88, 18, 43, "D", false);
+        tile(4, 0, 36, 131, "Space", false);
+        tile(5, 0, 54, 65, "Shift", false);
+        tile(6, 66, 54, 65, "Sprint", false);
+        long now = System.nanoTime();
+        tile(7, 0, 72, 65, "LMB " + leftPress.count(now) + " CPS", leftPress.recent(now, PRESS_FLASH_NS));
+        tile(8, 66, 72, 65, "RMB " + rightPress.count(now) + " CPS", rightPress.recent(now, PRESS_FLASH_NS));
+    }
+
+    private void drawDetail() {
+        Gui.drawRect(0, 0, layout.detail.logicalWidth, layout.detail.logicalHeight, 0xCC15191D);
+        if (!sampled || stateRow == null) {
+            mc.fontRendererObj.drawStringWithShadow("Combat input diagnostics", 5, 5, 0xFFFFFF);
+            return;
         }
+        String applied = "Bindings: " + keys(held[0], held[1], held[2], held[3], held[4], held[5], held[6])
+                + "   LMB " + bit(held[7], "held") + "  RMB " + bit(held[8], "held");
+        mc.fontRendererObj.drawStringWithShadow(requestedRow, 5, 5, 0xFFFFFF);
+        mc.fontRendererObj.drawStringWithShadow(applied, 5, 17, 0xD3E7FF);
+        mc.fontRendererObj.drawStringWithShadow("Sprinting " + sprinting + "   Blocking " + blocking, 5, 29, 0xFFFFFF);
+        mc.fontRendererObj.drawStringWithShadow(stateRow, 5, 41, 0xB8F5D1);
+        mc.fontRendererObj.drawStringWithShadow(wireRow, 5, 53, 0xD3E7FF);
     }
 
     private void drawStats(JsonObject data) {
@@ -172,7 +173,7 @@ final class CombatHud {
     }
 
     private void stat(int row, String text, int color) {
-        mc.fontRendererObj.drawStringWithShadow(text, 5, 5 + 12 * row, color);
+        if (layout.stats.visible(row)) mc.fontRendererObj.drawStringWithShadow(text, 5, 5 + 12 * row, color);
     }
 
     private static int number(JsonObject data, String key) {
@@ -183,8 +184,10 @@ final class CombatHud {
         return total == 0 ? "-" : Math.round(100.0 * count / total) + "%";
     }
 
-    private void tile(int x, int y, int width, String label, boolean on) {
-        Gui.drawRect(x, y, x + width, y + 16, on ? 0xCC375872 : 0xAA15191D);
+    private void tile(int index, int x, int y, int width, String label, boolean flash) {
+        if (!layout.keys.visible(index)) return;
+        boolean on = held[index];
+        Gui.drawRect(x, y, x + width, y + 16, on ? 0xCC375872 : flash ? 0xCC344453 : 0xAA15191D);
         mc.fontRendererObj.drawStringWithShadow(label, x + (width - mc.fontRendererObj.getStringWidth(label)) / 2,
                 y + 4, on ? 0xFFFFFF : 0xC6CDD5);
     }
@@ -209,7 +212,6 @@ final class CombatHud {
     }
 
     private static final class Traffic extends ChannelDuplexHandler {
-        final WireRate leftPress = new WireRate(), rightPress = new WireRate();
         final WireRate swing = new WireRate(), attack = new WireRate(), use = new WireRate();
 
         @Override public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {

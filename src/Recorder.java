@@ -49,6 +49,7 @@ import net.minecraft.entity.SharedMonsterAttributes;
 import net.minecraft.entity.ai.attributes.AttributeModifier;
 import net.minecraft.network.play.server.S19PacketEntityStatus;
 import net.minecraft.network.play.server.S27PacketExplosion;
+import net.minecraft.network.play.server.S2FPacketSetSlot;
 import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.MovingObjectPosition;
@@ -195,7 +196,7 @@ public class Recorder {
                     + ",\"own_sprint\":" + mc.thePlayer.isSprinting()
                     + ",\"own_sprint_timer\":" + mc.thePlayer.sprintingTicksLeft
                     + ",\"own_move_speed\":" + mc.thePlayer.getEntityAttribute(SharedMonsterAttributes.movementSpeed).getAttributeValue()
-                    + targetingSnapshot(false));
+                    + itemUseIdentity(mc.thePlayer) + targetingSnapshot(false));
             return;
         }
         try {
@@ -392,6 +393,12 @@ public class Recorder {
             try {
                 if (timing && msg instanceof S06PacketUpdateHealth) {
                     events.add("health_receive", ",\"health\":" + ((S06PacketUpdateHealth) msg).getHealth());
+                } else if (timing && msg instanceof S2FPacketSetSlot) {
+                    S2FPacketSetSlot slot = (S2FPacketSetSlot) msg;
+                    if (slot.func_149175_c() == 0 && slot.func_149173_d() >= 36 && slot.func_149173_d() <= 44) {
+                        events.add("hotbar_slot_receive", ",\"slot\":" + (slot.func_149173_d() - 36)
+                                + ",\"stack\":" + stackState(slot.func_149174_e()));
+                    }
                 } else if (msg instanceof S12PacketEntityVelocity) {
                     S12PacketEntityVelocity p = (S12PacketEntityVelocity) msg;
                     if (timing && p.getEntityID() == ownId) lastOwnVelocity = System.nanoTime();
@@ -492,7 +499,7 @@ public class Recorder {
             } else if (msg instanceof C09PacketHeldItemChange) {
                 events.add("slot_send", ",\"slot\":" + ((C09PacketHeldItemChange) msg).getSlotId());
             } else if (msg instanceof C08PacketPlayerBlockPlacement) {
-                events.add("use_send", "");
+                events.add("use_send", ",\"stack\":" + stackState(((C08PacketPlayerBlockPlacement) msg).getStack()));
             } else if (msg instanceof C07PacketPlayerDigging
                     && ((C07PacketPlayerDigging) msg).getStatus() == C07PacketPlayerDigging.Action.RELEASE_USE_ITEM) {
                 events.add("release_send", "");
@@ -511,6 +518,18 @@ public class Recorder {
         } finally {
             buffer.release();
         }
+    }
+
+    private static String stackState(ItemStack stack) {
+        return stack == null ? "null" : "{\"item\":" + Item.getIdFromItem(stack.getItem())
+                + ",\"damage\":" + stack.getItemDamage() + ",\"count\":" + stack.stackSize + "}";
+    }
+
+    private static String itemUseIdentity(EntityPlayerSP me) {
+        ItemStack held = me.getHeldItem(), active = me.getItemInUse();
+        return ",\"selected_slot\":" + me.inventory.currentItem
+                + ",\"held_stack\":" + stackState(held)
+                + ",\"active_stack_matches_held\":" + (active != null && held == active);
     }
 
     private void writeTick(EntityPlayerSP me) {
@@ -535,6 +554,7 @@ public class Recorder {
              .append(",\"jump\":").append(me.movementInput.jump)
              .append(",\"sneak\":").append(me.movementInput.sneak).append('}');
         }
+        if (timing) s.append(itemUseIdentity(me));
         s.append(",\"using_item\":").append(me.isUsingItem())
          .append(",\"item_use_ticks\":").append(me.getItemInUseCount())
          .append(",\"me\":").append(player(me))
