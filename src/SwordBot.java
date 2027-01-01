@@ -10,6 +10,7 @@ import net.minecraft.client.gui.GuiGameOver;
 import net.minecraft.client.gui.GuiButton;
 import net.minecraft.client.gui.GuiScreen;
 import net.minecraft.client.gui.GuiTextField;
+import net.minecraft.client.gui.GuiYesNo;
 import net.minecraft.client.gui.GuiIngameMenu;
 import net.minecraft.client.settings.GameSettings;
 import net.minecraft.client.settings.KeyBinding;
@@ -172,9 +173,17 @@ public class SwordBot {
                     case 4: changePrivateSetting(1, 0); break;
                     case 5:
                         try {
-                            settings.target = CompMcScope.authorizedTarget(target.getText());
-                            settings.save();
-                            notice = settings.target.isEmpty() ? "Use confirmed opponent" : "Target: " + settings.target;
+                            String name = CompMcScope.targetName(target.getText());
+                            if (!name.isEmpty() && !name.equalsIgnoreCase(settings.selectedTarget())
+                                    && !name.equals(CompMcScope.TARGET)) {
+                                mc.displayGuiScreen(new GuiYesNo((allowed, ignored) -> {
+                                    if (allowed) saveTarget(name);
+                                    mc.displayGuiScreen(this);
+                                }, "Private duels with " + name,
+                                   "Has a CompMC admin approved automated play against this player?", 5));
+                                return;
+                            }
+                            saveTarget(name);
                         } catch (IllegalArgumentException e) {
                             notice = e.getMessage();
                         }
@@ -189,6 +198,12 @@ public class SwordBot {
                     default: return;
                 }
                 initGui();
+            }
+
+            private void saveTarget(String name) {
+                settings.target = name;
+                settings.save();
+                notice = "Target: " + settings.selectedTarget();
             }
 
             @Override protected void mouseClicked(int x, int y, int button) throws IOException {

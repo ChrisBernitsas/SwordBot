@@ -16,7 +16,7 @@ public final class CompMcScopeTest {
         if (!"KDK0".equals(CompMcScope.TARGET)) throw new AssertionError("Unexpected duel permission scope");
         String own = "LocalPlayer", target = "kdk0";
         List<String> sharedArena = Arrays.asList("Spectator", own, "OtherFighter", "KDKO", target, "AnotherSpectator");
-        if (CompMcScope.findOpponent(sharedArena, own, Function.identity()) != target)
+        if (CompMcScope.findOpponent(sharedArena, own, Function.identity(), CompMcScope.TARGET) != target)
             throw new AssertionError("Loaded bystanders changed the pinned opponent");
         assertRefused(Arrays.asList(own, "KDKO", "Spectator"), own, "not loaded");
         assertRefused(Arrays.asList(own, target, "KDK0"), own, "More than one");
@@ -28,11 +28,15 @@ public final class CompMcScopeTest {
                 || CompMcScope.mayAttack(false, target, target)
                 || CompMcScope.mayAttack(true, new String(target), target))
             throw new AssertionError("Attack requires the current entity pick to be the pinned target");
-        if (!"KDK0".equals(CompMcScope.authorizedTarget(" kDk0 ")) || !CompMcScope.authorizedTarget("").isEmpty())
-            throw new AssertionError("Explicit and inferred opponent paths diverged");
+        if (!"KDK0".equals(CompMcScope.targetName(" kDk0 ")) || !CompMcScope.targetName("").isEmpty()
+                || !"TheRealAdbox".equals(CompMcScope.targetName(" TheRealAdbox ")))
+            throw new AssertionError("Target normalization");
+        String adbox = "theRealAdbox";
+        if (CompMcScope.findOpponent(Arrays.asList(target, adbox, own), own, Function.identity(), "TheRealAdbox") != adbox)
+            throw new AssertionError("Target must follow the configured username");
         try {
-            CompMcScope.authorizedTarget("OtherFighter");
-            throw new AssertionError("Settings must not extend the approved-player scope");
+            CompMcScope.targetName("Other Fighter");
+            throw new AssertionError("Invalid username should be rejected");
         } catch (IllegalArgumentException expected) { }
         checkMatch();
         System.out.println("ok  private duel scope, arming boundary, entity-only attack and mode-independent lifecycle");
@@ -77,11 +81,23 @@ public final class CompMcScopeTest {
         match.receive("Starting duel vs [Member] KDK0 on Antenna...", 15, lobby, own);
         match.receive(announcement, 46_000_000_000L, arena, own);
         if (match.active(arena)) throw new AssertionError("Expired private invitation");
+
+        match.receive("Starting duel vs KDK0 on Antenna...", 47_000_000_000L, lobby, own);
+        match.select("TheRealAdbox");
+        match.receive("Opponent: TheRealAdbox", 47_000_000_001L, arena, own);
+        if (match.active(arena)) throw new AssertionError("Target change reused another player's invitation");
+        match.receive("Starting duel vs [Member] TheRealAdbox on Antenna...", 48_000_000_000L, lobby, own);
+        match.receive("Opponent: therealadbox (20ms)", 48_000_000_001L, arena, own);
+        if (!match.active(arena)) throw new AssertionError("Configured opponent was not verified");
+        match.receive("TheRealAdbox was killed by LocalPlayer.", 48_000_000_002L, arena, own);
+        if (!match.recentDeath(48_000_000_002L)) throw new AssertionError("Configured opponent death was not detected");
+        match.select("KDK0");
+        if (match.active(arena)) throw new AssertionError("Target change retained match authorization");
     }
 
     private static void assertRefused(List<String> players, String own, String reason) {
         try {
-            CompMcScope.findOpponent(players, own, Function.identity());
+            CompMcScope.findOpponent(players, own, Function.identity(), CompMcScope.TARGET);
             throw new AssertionError("Expected activation failure");
         } catch (IllegalStateException error) {
             if (!error.getMessage().contains(reason)) throw new AssertionError(error);

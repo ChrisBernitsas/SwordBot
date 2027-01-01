@@ -7,10 +7,6 @@ final class CompMcMatch {
     private static final long TRANSFER_NS = 45_000_000_000L;
     private static final long RESPAWN_NS = 3_000_000_000L;
     private static final String RANK = "(?:\\[[^]\\r\\n]+\\]\\s+)*";
-    private static final String NAME = CompMcScope.TARGET;
-    private static final Pattern ACCEPTED = Pattern.compile(
-            "(?:" + RANK + NAME + " accepted! Starting duel on |Starting duel vs " + RANK + NAME + " on )[^:]+\\.\\.\\.");
-    private static final Pattern OPPONENT = Pattern.compile("Opponent:\\s+" + RANK + NAME + "(?:\\s*\\(\\d+\\s*ms\\))?");
     private static final Pattern RESULT = Pattern.compile("(?:VICTORY|DEFEAT|DRAW|DUEL (?:ENDED|OVER)|MATCH (?:ENDED|OVER))[.!]?",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern EXIT_COMMAND = Pattern.compile("/(?:lobby|hub|leave|spawn|l|play|queue)(?:\\s.*)?",
@@ -19,6 +15,21 @@ final class CompMcMatch {
     private long acceptedAt = Long.MIN_VALUE;
     private Object world;
     private long lastDeath = Long.MIN_VALUE, generation;
+    private String opponent;
+    private Pattern accepted, announcedOpponent;
+
+    CompMcMatch() { select(CompMcScope.TARGET); }
+
+    void select(String name) {
+        if (name.equalsIgnoreCase(opponent)) return;
+        clear();
+        opponent = name;
+        String exactName = "(?i:" + Pattern.quote(name) + ")";
+        accepted = Pattern.compile(
+                "(?:" + RANK + exactName + " accepted! Starting duel on |Starting duel vs "
+                + RANK + exactName + " on )[^:]+\\.\\.\\.");
+        announcedOpponent = Pattern.compile("Opponent:\\s+" + RANK + exactName + "(?:\\s*\\(\\d+\\s*ms\\))?");
+    }
 
     long generation() { return generation; }
 
@@ -27,7 +38,7 @@ final class CompMcMatch {
     void receive(String message, long now, Object currentWorld, String localName) {
         for (String raw : message.split("\\R")) {
             String line = plain(raw);
-            if (ACCEPTED.matcher(line).matches()) {
+            if (accepted.matcher(line).matches()) {
                 clear();
                 acceptedAt = now;
             } else if (RESULT.matcher(line).matches()) {
@@ -36,7 +47,7 @@ final class CompMcMatch {
                 lastDeath = now;
                 generation++;
             } else if (line.startsWith("Opponent:") && recent(acceptedAt, now, TRANSFER_NS)) {
-                boolean matched = OPPONENT.matcher(line).matches();
+                boolean matched = announcedOpponent.matcher(line).matches();
                 clear();
                 if (matched) world = currentWorld;
             }
@@ -67,12 +78,13 @@ final class CompMcMatch {
         world = null;
     }
 
-    private static boolean deathNotice(String line, String localName) {
-        return line.equals(localName + " fell into the void.") || line.equals(NAME + " fell into the void.")
-                || line.equals(localName + " was killed by " + NAME + ".")
-                || line.equals(NAME + " was killed by " + localName + ".")
-                || line.equals(localName + " was knocked into the void by " + NAME + ".")
-                || line.equals(NAME + " was knocked into the void by " + localName + ".");
+    private boolean deathNotice(String line, String localName) {
+        return line.equalsIgnoreCase(localName + " fell into the void.")
+                || line.equalsIgnoreCase(opponent + " fell into the void.")
+                || line.equalsIgnoreCase(localName + " was killed by " + opponent + ".")
+                || line.equalsIgnoreCase(opponent + " was killed by " + localName + ".")
+                || line.equalsIgnoreCase(localName + " was knocked into the void by " + opponent + ".")
+                || line.equalsIgnoreCase(opponent + " was knocked into the void by " + localName + ".");
     }
 
     private static boolean recent(long stamp, long now, long window) {

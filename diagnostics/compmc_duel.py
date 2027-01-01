@@ -43,7 +43,7 @@ def prepare():
                 target.writestr(entry, source.read(entry))
             for filename, model in entries.items():
                 target.writestr(filename, model)
-            target.writestr(MARKER, "KDK0\n")
+            target.writestr(MARKER, "configurable private-duel target\n")
         with ZipFile(staged) as jar:
             if jar.testzip() is not None or jar_kind(staged) != "private-duel":
                 raise RuntimeError("Invalid private duel artifact")

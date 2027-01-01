@@ -32,7 +32,7 @@ final class SwordBotSettings {
             localDifficulty = Math.max(0, Math.min(BotBrain.LEVELS.length,
                     Integer.parseInt(p.getProperty("localDifficulty", "1"))));
             sampled = Boolean.parseBoolean(p.getProperty("sampled", "false"));
-            target = CompMcScope.authorizedTarget(p.getProperty("target", ""));
+            target = CompMcScope.targetName(p.getProperty("target", ""));
         } catch (IOException | IllegalArgumentException e) {
             LogManager.getLogger("SwordBot").warn("SwordBot settings could not be read", e);
         }

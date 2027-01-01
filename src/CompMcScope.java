@@ -2,12 +2,14 @@ package com.example;
 
 import java.util.Locale;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
-/** Explicit scope of the current private-duel authorization. */
+/** Host, player name and entity boundaries for private duels. */
 final class CompMcScope {
     static final String TARGET = "KDK0";
     static final String HOST = "compmc.net";
     static final int ARM_RANGE = 100;
+    private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9_]{1,16}");
 
     static boolean withinArmRange(double distanceSquared) {
         return distanceSquared >= 0 && distanceSquared <= ARM_RANGE * ARM_RANGE;
@@ -23,26 +25,24 @@ final class CompMcScope {
         return HOST.equals(value) || (HOST + ":25565").equals(value);
     }
 
-    static String authorizedTarget(String requested) {
+    static String targetName(String requested) {
         String normalized = requested.trim();
-        if (normalized.isEmpty()) return "";
+        if (normalized.isEmpty()) return normalized;
         if (TARGET.equalsIgnoreCase(normalized)) return TARGET;
-        throw new IllegalArgumentException("Current private-duel permission covers " + TARGET + ".");
-    }
-
-    static <T> T findOpponent(Iterable<T> players, T own, Function<T, String> name) {
-        return findOpponent(players, own, name, TARGET);
+        if (!USERNAME.matcher(normalized).matches())
+            throw new IllegalArgumentException("Enter a Minecraft username (letters, numbers or underscore).");
+        return normalized;
     }
 
     static <T> T findOpponent(Iterable<T> players, T own, Function<T, String> name, String target) {
-        if (!TARGET.equals(target)) throw new IllegalArgumentException("Target is outside the private-duel scope.");
+        if (!USERNAME.matcher(target).matches()) throw new IllegalArgumentException("Invalid private-duel target.");
         T found = null;
         for (T player : players) {
             if (player == own || !target.equalsIgnoreCase(name.apply(player))) continue;
-            if (found != null) throw new IllegalStateException("More than one entity matches " + TARGET + ".");
+            if (found != null) throw new IllegalStateException("More than one entity matches " + target + ".");
             found = player;
         }
-        if (found == null) throw new IllegalStateException(TARGET + " is not loaded in your current world.");
+        if (found == null) throw new IllegalStateException(target + " is not loaded in your current world.");
         return found;
     }
 }

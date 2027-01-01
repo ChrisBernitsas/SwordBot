@@ -61,6 +61,7 @@ final class CompMcDuel {
     }
 
     void observeConnection() {
+        match.select(settings.selectedTarget());
         NetworkManager current = onServer() && mc.getNetHandler() != null
                 ? mc.getNetHandler().getNetworkManager() : null;
         if (current != observedConnection || observedSocket != null && !observedSocket.isActive()) {
@@ -106,6 +107,7 @@ final class CompMcDuel {
                 mc.addScheduledTask(() -> {
                     if (chatObserver == this && onServer()) {
                         EntityPlayerSP player = mc.thePlayer;
+                        match.select(settings.selectedTarget());
                         match.receive(text, now, mc.theWorld, player == null ? null : player.getName());
                     }
                 });

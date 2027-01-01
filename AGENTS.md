@@ -340,3 +340,8 @@ The [30M-decision continuation launcher](COMBAT-TERRAIN-CPS-CONTINUATION.md)
 restores the lower-CPS endpoints with A on Stage 1 and B independently on
 Stage 2 wide ledges. It keeps the longer P4 bouts and writes periodic
 checkpoints, lightweight timing samples, and an independent final review.
+
+The [CompMC private-duel menu](COMBAT-NEXT-MILESTONE.md#authorized-compmc-private-duels)
+keeps KDK0 as the default and supports selecting another administrator-approved
+opponent in F12. F8 remains manual and the guard requires server confirmation
+of that exact private-duel opponent.
