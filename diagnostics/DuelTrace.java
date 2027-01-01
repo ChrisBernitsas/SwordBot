@@ -103,6 +103,8 @@ public final class DuelTrace {
                 kind = "release";
             } else if (packet instanceof ja) {
                 kind = "use";
+                event.addProperty("face", ((ja) packet).b());
+                event.add("stack", stackFields(((ja) packet).c()));
             } else if (packet instanceof iv) {
                 kind = "slot";
                 event.addProperty("slot", ((iv) packet).a());
@@ -156,7 +158,7 @@ public final class DuelTrace {
     }
 
     public static void outbound(lm handler, ff<?> packet) {
-        if (!active() || !(packet instanceof hm || packet instanceof gi || packet instanceof hp)) return;
+        if (!active() || !(packet instanceof hm || packet instanceof gi || packet instanceof hp || packet instanceof gf)) return;
         try {
             JsonObject event = new JsonObject();
             if (packet instanceof hm) {
@@ -172,6 +174,12 @@ public final class DuelTrace {
             } else if (packet instanceof hp) {
                 event.addProperty("health", HEALTH.getFloat(packet));
                 capture("health_send", handler.b.F(), event);
+            } else if (packet instanceof gf) {
+                int slot = SLOT_INDEX.getInt(packet);
+                if (SLOT_WINDOW.getInt(packet) != 0 || slot < 36 || slot >= 45) return;
+                event.addProperty("slot", slot - 36);
+                event.add("stack", stackFields((zx) SLOT_STACK.get(packet)));
+                capture("hotbar_slot_send", handler.b.F(), event);
             } else if (STATUS_CODE.getByte(packet) == 2) {
                 event.addProperty("target", STATUS_ID.getInt(packet));
                 capture("hurt_send", handler.b.F(), event);
@@ -241,6 +249,15 @@ public final class DuelTrace {
         return state;
     }
 
+    private static JsonObject stackFields(zx stack) {
+        if (stack == null) return null;
+        JsonObject data = new JsonObject();
+        data.addProperty("id", zw.b(stack.b()));
+        data.addProperty("damage", stack.h());
+        data.addProperty("count", stack.b);
+        return data;
+    }
+
     private static JsonArray vec(double x, double y, double z) {
         JsonArray array = new JsonArray();
         array.add(new com.google.gson.JsonPrimitive(x));
@@ -264,6 +281,9 @@ public final class DuelTrace {
         }
     }
 
+    private static final Field SLOT_WINDOW = field(gf.class, "a");
+    private static final Field SLOT_INDEX = field(gf.class, "b");
+    private static final Field SLOT_STACK = field(gf.class, "c");
     private static final Field HEALTH = field(hp.class, "a");
     private static final Field HIT_ID = field(in.class, "a");
     private static final Field LAST_DAMAGE = field(pr.class, "aX");

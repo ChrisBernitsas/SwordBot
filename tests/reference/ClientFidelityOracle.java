@@ -75,9 +75,14 @@ public final class ClientFidelityOracle {
 
     private static final class ClientConnection extends NetHandlerPlayClient {
         EntityPlayerSP attacker;
+        int useDamage;
         final List<String> packets = new ArrayList<>();
         ClientConnection(Minecraft mc) { super(mc, null, null, profile(1)); }
         @Override public void addToSendQueue(Packet packet) {
+            if (packet instanceof net.minecraft.network.play.client.C08PacketPlayerBlockPlacement) {
+                ItemStack stack = ((net.minecraft.network.play.client.C08PacketPlayerBlockPlacement) packet).getStack();
+                useDamage = stack == null ? -1 : stack.getItemDamage();
+            }
             packets.add(packet.getClass().getSimpleName() + ":" + attacker.motionZ + ":" + attacker.isSprinting());
         }
     }
@@ -258,6 +263,29 @@ public final class ClientFidelityOracle {
         click.invoke(mc);
         checkWire(connection, "C0APacketAnimation", "C02PacketUseEntity",
                 "C0APacketAnimation", "C02PacketUseEntity");
+        // Feed the bindings just as the vanilla mouse poll does. The unmodified
+        // gameplay dispatch methods consume a left press before a right press.
+        client.inventory.mainInventory[client.inventory.currentItem] = new ItemStack(Items.wooden_sword);
+        GameSettings settings = mc.gameSettings = new GameSettings();
+        int left = settings.keyBindAttack.getKeyCode(), right = settings.keyBindUseItem.getKeyCode();
+        KeyBinding.onTick(left);
+        KeyBinding.setKeyBindState(right, true);
+        KeyBinding.onTick(right);
+        Method use = Minecraft.class.getDeclaredMethod("rightClickMouse");
+        use.setAccessible(true);
+        connection.packets.clear();
+        while (settings.keyBindAttack.isPressed()) click.invoke(mc);
+        // Aim at air for use so entity interaction cannot consume the right press.
+        mc.objectMouseOver = new MovingObjectPosition(MovingObjectPosition.MovingObjectType.MISS,
+                new Vec3(0, 5, 1), null, new BlockPos(0, 5, 1));
+        while (settings.keyBindUseItem.isPressed()) use.invoke(mc);
+        KeyBinding.setKeyBindState(right, false);
+        checkWire(connection, "C0APacketAnimation", "C02PacketUseEntity", "C08PacketPlayerBlockPlacement");
+        if (client.getHeldItem().getItemDamage() != 1 || connection.useDamage != 1 || !client.isBlocking()) {
+            throw new AssertionError("Predicted successful sword wear must precede C08");
+        }
+        controller.onStoppedUsingItem(client);
+        client.inventory.mainInventory[client.inventory.currentItem] = null;
         checkPick(renderer, mc, false);
         connection.packets.clear();
         click.invoke(mc);
@@ -373,7 +401,7 @@ public final class ClientFidelityOracle {
         local.setPosition(-443.576, 5.016, -619.791);
         ItemStack held = local.getHeldItem();
         local.setItemInUse(held, held.getMaxItemUseDuration());
-        connection.handleSetSlot(new S2FPacketSetSlot(0, 36, new ItemStack(Items.wooden_sword, 1, 1)));
+        connection.handleSetSlot(new S2FPacketSetSlot(0, 36, new ItemStack(Items.wooden_sword, 1, held.getItemDamage())));
         if (held == local.getHeldItem() || !local.isBlocking()) {
             throw new AssertionError("Expected the stock slot handler to replace the selected active stack");
         }

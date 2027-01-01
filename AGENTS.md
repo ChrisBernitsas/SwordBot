@@ -64,6 +64,8 @@ Use the private [ChrisBernitsas/SwordBot](https://github.com/ChrisBernitsas/Swor
 
 Run `bash test.sh` and the relevant targeted checks before committing. At meaningful milestones, commit independently tested components with their tests and documentation, push the validated branch, and verify the remote ref matches the local commit. Record the distinction between automated tests, mapped Java comparisons, and live evidence. Keep credentials, game account files, raw recordings, JARs, server worlds, generated dependencies and build output local. Keep [RESEARCH.md](RESEARCH.md) incremental and record verification status.
 
+The [sword-use audit](COMBAT-INTEGRITY-SWORD-USE.md) validates stock sword wear, hotbar correction and silent use clearing. Python and native event waves model these updates. Rebuild the native wave for ABI 11. Physical stock-client confirmation remains pending.
+
 ## 4. Environment
 - The current benchmark host reports Mac16,1, Apple M4 (4 performance and 6 efficiency cores), 24 GiB, macOS, arm64. The original handoff described an M4 Pro.
 - Java: Zulu 8 (x86_64, 1.8.0_502), an Oracle arm64 1.8 browser-plugin JRE (server.sh currently picks this one and

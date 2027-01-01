@@ -54,9 +54,18 @@ struct CombatSeed {
 struct LinkRandom {
     swordbot::OverlapRandom lane[2][3]; // outbound, inbound, swing
 };
+// One represented hotbar slot per weapon type, matching the Python reference.
+static constexpr std::array<int, 6> sword_durability{0, 59, 32, 131, 250, 1561};
+static int wear_sword(int slot, int damage) {
+    return slot == 0 || damage < 0 ? damage : (damage < sword_durability[slot] ? damage + 1 : -1);
+}
 struct CombatSide {
     swordbot::Damage damage;
     int selected, visible, active, own_weapon, sent_weapon, remote_weapon;
+    std::array<int, 6> local_wear{}, server_wear{};
+    unsigned dirty_slots = 0;
+    int held_local() const { return local_wear[own_weapon] < 0 ? 0 : own_weapon; }
+    int held_server() const { return server_wear[selected] < 0 ? 0 : selected; }
     double attribute, health, sent_health;
     int enchanted_weapon, sharpness;
     bool fall_velocity_pending = false;
@@ -631,9 +640,14 @@ public:
                 reach_squared = 9.;
         }
         const bool admitted = source_combat.damage.health > 0 && dx*dx + dy*dy + dz*dz < reach_squared;
-        const int sharpness = source_combat.selected == source_combat.enchanted_weapon ? source_combat.sharpness : 0;
+        const int sharpness = source_combat.held_server() == source_combat.enchanted_weapon ? source_combat.sharpness : 0;
         const auto hit = swordbot::damage(target_combat.damage, admitted, source_combat.attribute,
                                           source.sprinting, source.grounded, source.fall, a.plan.combat_rules, sharpness, &a.combat->protection);
+        if (hit.kind != swordbot::Rejected && source_combat.held_server()) {
+            const int slot = source_combat.selected;
+            source_combat.server_wear[slot] = wear_sword(slot, source_combat.server_wear[slot]);
+            source_combat.dirty_slots |= 1u << slot;
+        }
         const bool send_velocity = hit.kind == swordbot::Fresh ||
             (hit.kind != swordbot::Rejected && target_combat.fall_velocity_pending);
         Vec wire{};
@@ -690,12 +704,12 @@ public:
                 if (c && alive) {
                     c->server_arm.tick();
                     c->damage.hurt = std::max(0, c->damage.hurt - 1);
-                    if (c->active >= 0 && c->active != c->selected) {
+                    if (c->active >= 0 && c->active != c->held_server()) {
                         c->active = -1;
                         c->damage.blocking = false;
                     }
-                    c->visible = c->selected;
-                    c->attribute = swordbot::weapon_damage(c->selected);
+                    c->visible = c->held_server();
+                    c->attribute = swordbot::weapon_damage(c->held_server());
                     if (packet.grounded && fall_distance > 3. &&
                         swordbot::fall_landing(c->damage, fall_distance, a.combat->protection) == swordbot::Fresh) {
                         fresh_fall = c->fall_velocity_pending = true;
@@ -719,8 +733,8 @@ public:
                 else if (packet.type == Swing && c->server_arm.swing())
                     inbound(a, now, {.type=RemoteSwing, .player=other}, delays, log);
                 else if (packet.type == Select) c->selected = packet.flag;
-                else if (packet.type == SwordUse) {
-                    c->damage.blocking = packet.flag && c->selected;
+                else if (packet.type == SwordUse && (!packet.flag || c->held_server())) {
+                    c->damage.blocking = packet.flag;
                     c->active = c->damage.blocking ? c->selected : -1;
                 }
             }
@@ -742,6 +756,16 @@ public:
                 combat.outcome = a.plan.deadline_kind == 2 ? -3 : -1;
                 combat.end_reason = a.plan.deadline_kind == 2 ? 4 : 3;
             }
+        }
+        if (a.combat) for (const int player : {a.plan.first_player, 1 - a.plan.first_player}) {
+            auto& c = a.combat->side[player];
+            if (!c.dirty_slots) continue;
+            for (int slot = 1; slot < int(sword_durability.size()); ++slot) {
+                if (c.dirty_slots & (1u << slot))
+                    inbound(a, now, {.feet={double(c.server_wear[slot]), 0, 0},
+                                     .type=ReplaceStack, .player=player, .flag=slot}, delays, log);
+            }
+            c.dirty_slots = 0;
         }
         for (const int player : {a.plan.first_player, 1 - a.plan.first_player}) {
             if (a.plan.tracker) track_server(a, player, now, delays, log);
@@ -796,7 +820,10 @@ public:
                     c->remote_weapon = packet.flag >> 3;
                     c->pending_block = bool(packet.flag & 4);
                     break;
-                case ReplaceStack: c->replaced |= c->blocking; break;
+                case ReplaceStack:
+                    if (packet.flag) c->local_wear[packet.flag] = int(packet.feet[0]);
+                    if (!packet.flag || packet.flag == c->own_weapon) c->replaced |= c->blocking;
+                    break;
             }
         }
     }
@@ -885,6 +912,7 @@ public:
         const int weapon = cmd.selection < 0 ? c.own_weapon : cmd.selection;
         const bool continuing = c.blocking && weapon == c.own_weapon && !c.replaced;
         const bool active = c.blocking;
+        const bool sword = weapon != 0 && c.local_wear[weapon] >= 0;
         const auto packet = [&](int type, int flag = 0) { send(a, a.now, {.type=type, .player=player, .flag=flag}, delays, log); };
         const auto sync = [&](int slot) {
             if (slot != c.sent_weapon) {
@@ -898,7 +926,7 @@ public:
         int starts = 0;
         bool released = false;
         if (cmd.right_presses >= 0) {
-            const auto use = swordbot::use_input(c.right_delay, active, continuing, weapon != 0,
+            const auto use = swordbot::use_input(c.right_delay, active, continuing, sword,
                                                 cmd.right_presses, cmd.right_held);
             c.blocking = use.blocking;
             c.right_delay = use.delay;
@@ -908,7 +936,7 @@ public:
             c.right_delay = std::max(0, c.right_delay - 1);
             const bool hold = cmd.keys & Use;
             const bool release = cmd.release < 0 ? !hold : cmd.release;
-            c.blocking = active ? continuing && !release : weapon && hold;
+            c.blocking = active ? continuing && !release : sword && hold;
             starts = c.blocking && !active;
             released = active && release;
         }
@@ -922,6 +950,13 @@ public:
             if (i >= clicks.attacks) continue;
             sync(weapon);
             packet(Attack);
+            if (sword) {
+                c.local_wear[weapon] = wear_sword(weapon, c.local_wear[weapon]);
+                if (c.local_wear[weapon] < 0) {
+                    c.blocking = false;
+                    starts = 0;
+                }
+            }
             auto& m = a.state.local[player];
             if (m.sprinting()) {
                 m.velocity[0] *= .6;
@@ -1023,7 +1058,7 @@ public:
             legacy.push_back(sneak);
             legacy.push_back(block);
         };
-        gear(player, c.own_weapon, m.sneaking, c.blocking);
+        gear(player, c.held_local(), m.sneaking, c.blocking);
         gear(1-player, c.remote_weapon, view.sneaking, c.remote_blocking);
         legacy.insert(legacy.end(), history.expanded.begin(), history.expanded.end());
         legacy.insert(legacy.end(), history.older.begin(), history.older.end());
@@ -1083,7 +1118,7 @@ public:
                 for (int k = 0; k < 5; ++k) add(k == material);
             }
         };
-        equipment(player, c.own_weapon);
+        equipment(player, c.held_local());
         equipment(1 - player, c.remote_weapon);
         history.write_history(row, a.now);
 
@@ -1147,7 +1182,7 @@ public:
             const auto& c = a.combat->side[player];
             r.health = c.health;
             r.head = lane.yaw;
-            r.own_weapon = c.own_weapon;
+            r.own_weapon = c.held_local();
             r.remote_weapon = c.remote_weapon;
             r.own_hurt = c.own_hurt;
             r.remote_hurt = c.remote_hurt;
@@ -1187,7 +1222,7 @@ public:
 }
 
 extern "C" {
-int swordbot_wave_abi() { return 10; }
+int swordbot_wave_abi() { return 11; }
 
 // Isolated recorded-boundary probes. These call the same kernels as the
 // free-running wave and never feed observations into it.

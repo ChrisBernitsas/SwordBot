@@ -94,7 +94,7 @@ class OpponentTests(unittest.TestCase):
         self.assertNotEqual(old.left, now.left)
         self.assertTrue(far.forward)
 
-    def test_block_sends_use_then_release_and_reduces_real_damage(self):
+    def test_block_after_accepted_hit_starts_use_and_reduces_real_damage(self):
         control = SparringOpponent(SparringStyle(block_ticks=2, tap_interval=10), 1)
         sim = duel_at(2)
         frames = [sim.step_observed(lambda p, t, obs: control.act(obs) if p == 0
@@ -103,8 +103,11 @@ class OpponentTests(unittest.TestCase):
         self.assertLess(wires.index(AttackIntent(0, 1)), wires.index(SwordUse(True)))
         incoming = next(a.damage for a in frames[0].server.attacks if a.intent.target == 0)
         self.assertEqual(incoming.applied_damage, 4.)
-        self.assertIn(SwordUse(False), generated(frames[2], 0))
-        self.assertFalse(sim.duel.server[0].damage.blocking)
+        # The accepted opening sword hit schedules S2F. The local sword use
+        # is already gone when the scripted hold ends, so there is no C07.
+        self.assertNotIn(SwordUse(False), generated(frames[2], 0))
+        self.assertFalse(sim.duel.clients[0].blocking)
+        self.assertTrue(sim.duel.server[0].damage.blocking)
 
     def test_critical_opener_sprint_jump_and_hurt_jump_occur(self):
         control = SparringOpponent(SparringStyle(critical_opening=5.4), 1)

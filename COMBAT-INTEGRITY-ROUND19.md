@@ -1,5 +1,8 @@
 # Round 19 video and combat integrity
 
+Follow-up stock validation identified the normal container scan as the source of the hotbar correction, even with a matching C08. See [the sword-use and inventory audit](COMBAT-INTEGRITY-SWORD-USE.md) for live incidence and the simulator update.
+
+
 The lunge combines **ordinary stock sprint-jump movement** with **stale authoritative sword use**. The bot moved with RMB up and local use off. Lunar showed a raised sword because the server still advertised active use. That stale state saved the bot **0.96 HP** on one accepted hit before the approach. The jump itself matched the unmodified Minecraft 1.8.9 client and both simulators exactly.
 
 ## Evidence and alignment

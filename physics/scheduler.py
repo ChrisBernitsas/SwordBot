@@ -10,6 +10,7 @@ from typing import Callable, Optional, Tuple, Union
 from physics._math import Vec3, float32
 from physics.damage import Weapon
 from physics.client_feedback import ArmAnimation, ClientFeedback, Feedback, RemoteSwing
+from physics.item_use import wear_sword
 from physics.knockback import encode_velocity_packet, decode_velocity_packet
 from physics.duel import (
     AttackIntent, ClientState, Duel, DuelAction, MovementReport, Observation, OpponentView,
@@ -99,7 +100,9 @@ class HealthUpdate:
 
 @dataclass(frozen=True)
 class SelectedStackReplacement:
-    """An applied inventory update that replaces the actively selected stack."""
+    """Hotbar S2F payload; no slot denotes a diagnostic selected-stack replacement."""
+    slot: Weapon | None = None
+    damage: int = 0
 
 
 Payload = Union[
@@ -210,6 +213,11 @@ class DuelScheduler:
         self._sprint_speed_dirty = [False, False]
         self._sent_health = [state.damage.health for state in duel.server]
         self._sent_weapons = [state.weapon for state in duel.clients]
+        self._local_slots = self._sent_weapons.copy()
+        self._server_slots = self._sent_weapons.copy()
+        self._local_wear = [{}, {}]
+        self._server_wear = [{}, {}]
+        self._dirty_slots = [set(), set()]
         self._reporters = [WalkingReports(state.movement.position, (float32(state.yaw), float32(state.pitch)))
                            for state in duel.clients]
 
@@ -312,24 +320,35 @@ class DuelScheduler:
         prior = self.duel.clients[player]
         if prior.health <= 0:
             return
-        self._sync_weapon(player, prior.weapon, now)
+        slot = self._local_slots[player]
+        self._sync_weapon(player, slot, now)
+        if action.weapon is not None:
+            slot = self._local_slots[player] = action.weapon
+            if self._local_wear[player].get(slot) == -1:
+                action = replace(action, weapon=Weapon.EMPTY_HAND)
         prepared = self.duel._prepare_input(player, action, self.observe(player).opponent,
                                             mapped_client=self._mapped_client)
         click = prepared.attack
-        current = self.duel.clients[player]
         if prepared.use_released:
-            self._sync_weapon(player, current.weapon, now)
+            self._sync_weapon(player, slot, now)
             self._send(Packet(player, True, SwordUse(False)), now)
         for index in range(click.swing_calls if self._mapped_client else len(click.attempts)):
             if self._mapped_client:
                 self._send(Packet(player, True, ArmSwing()), now)
             if index < len(click.attempts):
-                self._sync_weapon(player, current.weapon, now)
+                self._sync_weapon(player, slot, now)
                 self._send(Packet(player, True, AttackIntent(player, click.attempts[index])), now)
                 if self._mapped_client:
                     self.duel._predict_client_attack(player)
-        for _ in range(prepared.use_starts):
-            self._sync_weapon(player, current.weapon, now)
+                    wear = wear_sword(slot, self._local_wear[player].get(slot, 0))
+                    if slot is not Weapon.EMPTY_HAND:
+                        self._local_wear[player][slot] = wear
+                    if wear == -1:
+                        # The local prediction can break the stack before right-click dispatch.
+                        self.duel._clients[player] = replace(self.duel.clients[player],
+                                                             weapon=Weapon.EMPTY_HAND, blocking=False)
+        for _ in range(prepared.use_starts if self.duel.clients[player].blocking else 0):
+            self._sync_weapon(player, slot, now)
             self._send(Packet(player, True, SwordUse(True)), now)
         report = self.duel._move_client(player, action.movement)
         if report.sprint_change is not None:
@@ -354,6 +373,13 @@ class DuelScheduler:
             if isinstance(payload, AttackIntent):
                 attack = self.duel._resolve_attack(payload)
                 ordered.append(attack)
+                if self._mapped_client and attack.damage.accepted and state.weapon is not Weapon.EMPTY_HAND:
+                    slot = self._server_slots[player]
+                    wear = wear_sword(slot, self._server_wear[player].get(slot, 0))
+                    self._server_wear[player][slot] = wear
+                    self._dirty_slots[player].add(slot)
+                    if wear == -1:
+                        self.duel._select_weapon(player, Weapon.EMPTY_HAND)
                 if attack.damage.base_knockback:
                     self._send(Packet(payload.target, False, HurtUpdate(attack.damage.target.hurt_time)), now)
                     if self._mapped_client:
@@ -387,10 +413,13 @@ class DuelScheduler:
                     if self._arm_server[player].swing():
                         self._send(Packet(1 - player, False, RemoteSwing()), now)
                 elif isinstance(payload, SelectWeapon):
-                    self.duel._select_weapon(player, payload.weapon)
+                    self._server_slots[player] = payload.weapon
+                    held = (Weapon.EMPTY_HAND if self._server_wear[player].get(payload.weapon) == -1
+                            else payload.weapon)
+                    self.duel._select_weapon(player, held)
                 elif isinstance(payload, SwordUse):
-                    self.duel._set_server_block(player, payload.active and state.weapon is not Weapon.EMPTY_HAND,
-                                                mapped_client=self._mapped_client)
+                    if not payload.active or state.weapon is not Weapon.EMPTY_HAND:
+                        self.duel._set_server_block(player, payload.active, mapped_client=self._mapped_client)
                 elif isinstance(payload, SprintAction):
                     self.duel._server[player] = replace(state, sprinting=payload.active)
                 elif isinstance(payload, SneakAction):
@@ -402,6 +431,16 @@ class DuelScheduler:
             metadata_dirty[player] |= sprint_changed or after.sneaking != state.sneaking
 
         result = self.duel._finish_tick(ordered)
+        # The normal player tick scans changed container slots after the queued handlers.
+        for player in self._client_order:
+            dirty = self._dirty_slots[player]
+            if not dirty:
+                continue
+            for slot in Weapon:
+                if slot in dirty:
+                    self._send(Packet(player, False, SelectedStackReplacement(
+                        slot, self._server_wear[player][slot])), now)
+            dirty.clear()
         for player in self._client_order:
             if self._trackers is not None:
                 state = self.duel.server[player]
@@ -473,8 +512,12 @@ class DuelScheduler:
             elif isinstance(payload, SelectedStackReplacement):
                 # EntityPlayer.onUpdate notices a different object after click dispatch.
                 state = self.duel.clients[player]
-                if state.blocking:
-                    self.duel._clients[player] = replace(state, use_stack_replaced=True)
+                if payload.slot is not None:
+                    self._local_wear[player][payload.slot] = payload.damage
+                if payload.slot is None or payload.slot is self._local_slots[player]:
+                    held = state.weapon if payload.slot is None else (
+                        Weapon.EMPTY_HAND if payload.damage == -1 else payload.slot)
+                    self.duel._clients[player] = replace(state, weapon=held, use_stack_replaced=state.blocking)
             elif isinstance(payload, OpponentView):
                 self._views[player] = payload
             elif isinstance(payload, RemotePose):

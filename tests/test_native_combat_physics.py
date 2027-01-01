@@ -17,7 +17,7 @@ from physics.movement import ClientMovement, FlatGround, MovementInput, step_mov
 from physics.native_combat_replay import Probes
 from physics.native_event_wave import Command, Deadline, EventWave, Fixture, PacketKind, WaveInputs, WaveStage, build
 from physics.scheduler import (ArmSwing, DuelScheduler, HealthUpdate, HurtUpdate, RemoteHurt,
-                               SelectWeapon, Stage, SwordUse)
+                               SelectedStackReplacement, SelectWeapon, Stage, SwordUse)
 from physics.tracking import RemoteFlags
 from test_native_tracking_physics import received, sent
 
@@ -34,6 +34,8 @@ def packet_reference(packet):
         return PacketKind.VELOCITY, packet.wire
     if isinstance(packet, SelectWeapon):
         return PacketKind.SELECT, WEAPONS.index(packet.weapon)
+    if isinstance(packet, SelectedStackReplacement):
+        return PacketKind.REPLACE_STACK, WEAPONS.index(packet.slot) if packet.slot is not None else 0, packet.damage
     if isinstance(packet, SwordUse):
         return PacketKind.SWORD_USE, packet.active
     if isinstance(packet, (AttackIntent, ArmSwing, RemoteSwing)):
@@ -54,6 +56,8 @@ def packet_native(p):
         return p.kind,
     if p.kind == PacketKind.VELOCITY:
         return p.kind, tuple(map(int, p.feet))
+    if p.kind == PacketKind.REPLACE_STACK:
+        return p.kind, p.flag, int(p.feet[0]) if p.flag else 0
     if p.kind == PacketKind.HEALTH:
         return p.kind, p.feet[0]
     return received(p)
@@ -291,6 +295,76 @@ class CombatParityTest(unittest.TestCase):
                 native_applied = [e.packet.kind for e in traces if e.stage == WaveStage.APPLIED
                                   and e.packet.kind in (PacketKind.OWN_SPRINT_FLAG, PacketKind.OWN_SPRINT_SPEED)]
                 self.assertEqual(native_applied, [] if delay else [PacketKind.OWN_SPRINT_FLAG, PacketKind.OWN_SPRINT_SPEED])
+
+    def test_accepted_sword_hit_corrects_equal_damage_stack_in_both_backends(self):
+        players = (
+            PlayerSetup(ClientMovement((0., 4., 0.), (0., -.0784, 0.), True),
+                        PlayerDamageState(armor_points=13), Weapon.WOOD_SWORD),
+            PlayerSetup(ClientMovement((0., 4., 2.), (0., -.0784, 0.), True),
+                        weapon=Weapon.WOOD_SWORD, yaw=180.))
+        strike = DuelAction(yaw=180., pitch=0., attack_presses=1)
+        for held, presses in ((True, 1), (True, 2), (False, 1)):
+            with self.subTest(held=held, presses=presses):
+                opening = DuelAction(yaw=0., pitch=0., attack_presses=presses, right_click=RightClick(1, True))
+                follow = DuelAction(yaw=0., pitch=0., right_click=RightClick(held=held))
+                release = DuelAction(yaw=0., pitch=0., right_click=RightClick())
+                idle = DuelAction(yaw=180., pitch=0.)
+                frames = (((10*MS, (opening,)), (60*MS, (follow,)), (110*MS, (release,))),
+                          ((20*MS, (idle,)), (120*MS, (strike,))))
+                fixture = Fixture.fight(players,
+                    tuple(tuple((time, tuple(map(Command.combat, actions))) for time, actions in lane) for lane in frames),
+                    (50*MS, 100*MS, 150*MS))
+                scheduler = scheduler_for(fixture, players, 0)
+                actions = ((opening, follow, release), (idle, strike))
+                streams = tuple(iter(lane) for lane in actions)
+                action = lambda p, _: next(streams[p])
+                first = scheduler.step(action)
+                self.assertEqual(scheduler._local_wear[0][Weapon.WOOD_SWORD], presses)
+                self.assertEqual([hit.damage.accepted for hit in first.server.attacks], [True] + [False] * (presses - 1))
+                ticks = [first, scheduler.step(action), scheduler.step(action)]
+                self.assertEqual(scheduler._server_wear[0][Weapon.WOOD_SWORD], 1)
+                self.assertEqual(scheduler._local_wear[0][Weapon.WOOD_SWORD], 1)
+                self.assertFalse(scheduler.duel.clients[0].blocking)
+                self.assertEqual(scheduler.duel.server[0].damage.blocking, held)
+                self.assertAlmostEqual(ticks[2].server.attacks[0].damage.applied_damage,
+                                       1.44 if held else 2.40, places=5)
+                self.assertEqual([e.packet.payload for e in ticks[1].packets if e.stage is Stage.APPLIED and
+                                  isinstance(e.packet.payload, SelectedStackReplacement)],
+                                 [SelectedStackReplacement(Weapon.WOOD_SWORD, 1)])
+                self.assertEqual([e.packet.payload for e in ticks[1].packets if e.stage is Stage.GENERATED and
+                                  isinstance(e.packet.payload, SwordUse)], [] if held else [SwordUse(False)])
+                with EventWave(self.library, WaveInputs((fixture,))) as wave:
+                    wave.advance(3, trace=True)
+                    trace = wave.trace()
+                py_events = [(e.time_ns, STAGES[e.stage], e.sequence, e.packet.player, packet_reference(e.packet.payload))
+                             for tick in ticks for e in tick.packets]
+                native = [(e.time, e.stage, e.sequence, e.packet.player, packet_native(e.packet))
+                          for e in trace if e.stage <= WaveStage.APPLIED]
+                self.assertEqual(native, py_events)
+
+    def test_exhausted_sword_sends_empty_slot_correction(self):
+        players = (
+            PlayerSetup(ClientMovement((0., 4., 0.), (0., -.0784, 0.), True), weapon=Weapon.GOLD_SWORD),
+            PlayerSetup(ClientMovement((0., 4., 2.), (0., -.0784, 0.), True),
+                        PlayerDamageState(1000., 1000.)))
+        swing = DuelAction(yaw=0., pitch=0., attack_presses=1)
+        frames = (tuple(((10 + 600*t)*MS, (swing,)) for t in range(34)), ())
+        deadlines = tuple(i*50*MS for i in range(1, 400))
+        fixture = Fixture.fight(players,
+            (tuple((time, (Command.combat(swing),)) for time, _ in frames[0]), ()), deadlines)
+        scheduler, events, hits = reference(fixture, players, 0, frames)
+        self.assertEqual(len(hits), 34)
+        self.assertEqual(hits[-1][6], 1.)
+        self.assertEqual(scheduler.duel.clients[0].weapon, Weapon.EMPTY_HAND)
+        self.assertEqual(scheduler.duel.server[0].weapon, Weapon.EMPTY_HAND)
+        expected = [event[-1] for event in events
+                    if event[1] == WaveStage.GENERATED and event[-1][0] == PacketKind.REPLACE_STACK]
+        self.assertEqual([event[2] for event in expected], list(range(1, 33)) + [-1])
+        with EventWave(self.library, WaveInputs((fixture,))) as wave:
+            wave.advance(len(deadlines), trace=True)
+            trace = wave.trace()
+        self.assertEqual([packet_native(e.packet) for e in trace
+                          if e.stage == WaveStage.GENERATED and e.packet.kind == PacketKind.REPLACE_STACK], expected)
 
     def test_observed_stack_replacement_and_jump_application(self):
         players = (

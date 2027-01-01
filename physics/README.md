@@ -281,3 +281,7 @@ the next local attack prediction independently of the local sprint timer and
 last C0B report. Neither packet sets velocity. The legacy immediate duel
 interface retains its synchronous mechanics scope. See the
 [sprint packet controls and matched validation](../SPRINT-METADATA-VALIDATION.md).
+
+### Sword durability and local use identity
+
+The mapped scheduler and native event wave wear swords independently on dispatch and on server acceptance. The server's player-tick inventory scan coalesces changed slots and delivers them as ordinary inbound updates. An applied selected-slot replacement invalidates active use at the local player update, after the click and release branch. The server keeps its independently active stack until vanilla ends use. See the [stock controls and live incidence](../COMBAT-INTEGRITY-SWORD-USE.md). The wave library must be rebuilt for ABI 11.

@@ -2,6 +2,21 @@
 
 from dataclasses import dataclass
 
+from physics.damage import Weapon
+
+
+# A modeled hotbar has at most one stack per weapon type. -1 denotes a broken stack.
+SWORD_DURABILITY = {
+    Weapon.WOOD_SWORD: 59, Weapon.GOLD_SWORD: 32, Weapon.STONE_SWORD: 131,
+    Weapon.IRON_SWORD: 250, Weapon.DIAMOND_SWORD: 1561,
+}
+
+
+def wear_sword(slot: Weapon, damage: int) -> int:
+    if slot is Weapon.EMPTY_HAND or damage < 0:
+        return damage
+    return damage + 1 if damage < SWORD_DURABILITY[slot] else -1
+
 
 @dataclass(frozen=True)
 class RightClick:
