@@ -23,10 +23,22 @@ final class CompMcScope {
         return HOST.equals(value) || (HOST + ":25565").equals(value);
     }
 
+    static String authorizedTarget(String requested) {
+        String normalized = requested.trim();
+        if (normalized.isEmpty()) return "";
+        if (TARGET.equalsIgnoreCase(normalized)) return TARGET;
+        throw new IllegalArgumentException("Current private-duel permission covers " + TARGET + ".");
+    }
+
     static <T> T findOpponent(Iterable<T> players, T own, Function<T, String> name) {
+        return findOpponent(players, own, name, TARGET);
+    }
+
+    static <T> T findOpponent(Iterable<T> players, T own, Function<T, String> name, String target) {
+        if (!TARGET.equals(target)) throw new IllegalArgumentException("Target is outside the private-duel scope.");
         T found = null;
         for (T player : players) {
-            if (player == own || !TARGET.equalsIgnoreCase(name.apply(player))) continue;
+            if (player == own || !target.equalsIgnoreCase(name.apply(player))) continue;
             if (found != null) throw new IllegalStateException("More than one entity matches " + TARGET + ".");
             found = player;
         }

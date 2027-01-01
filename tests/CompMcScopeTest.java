@@ -28,6 +28,12 @@ public final class CompMcScopeTest {
                 || CompMcScope.mayAttack(false, target, target)
                 || CompMcScope.mayAttack(true, new String(target), target))
             throw new AssertionError("Attack requires the current entity pick to be the pinned target");
+        if (!"KDK0".equals(CompMcScope.authorizedTarget(" kDk0 ")) || !CompMcScope.authorizedTarget("").isEmpty())
+            throw new AssertionError("Explicit and inferred opponent paths diverged");
+        try {
+            CompMcScope.authorizedTarget("OtherFighter");
+            throw new AssertionError("Settings must not extend the approved-player scope");
+        } catch (IllegalArgumentException expected) { }
         checkMatch();
         System.out.println("ok  private duel scope, arming boundary, entity-only attack and mode-independent lifecycle");
     }
@@ -55,6 +61,8 @@ public final class CompMcScopeTest {
         match.receive("LocalPlayer was knocked into the void by KDK0.", 9, arena, own);
         if (!match.active(arena) || !match.recentDeath(9) || match.generation() == beforeDeath)
             throw new AssertionError("Death should invalidate the active controller while keeping the match");
+        if (match.recentDeath(3_000_000_010L) || !match.active(arena))
+            throw new AssertionError("A same-world round pause must expire without losing match confirmation");
         match.receiveTitle("§cDEFEAT!");
         if (match.active(arena)) throw new AssertionError("A result title should end match permission");
 

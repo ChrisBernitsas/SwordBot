@@ -13,7 +13,7 @@ mkdir -p "$SRC" out
 build() { (cd template && ./gradlew clean build); cp template/build/libs/examplemod-1.0.0.jar "$1"; }
 
 LICENSE=template/src/main/resources/META-INF/PracticeHacker-MIT.txt
-rm -f "$LICENSE" "$SRC/PracticeHacker.java" "$SRC/SwordBot.java" "$SRC/BotBrain.java" "$SRC/LocalLab.java" "$SRC/TrainedPolicy.java" "$SRC/RollingClicks.java" "$SRC/V2Policy.java" "$SRC/V2LiveInput.java" "$SRC/CompMcDuel.java" "$SRC/CompMcMatch.java" "$SRC/CombatHud.java" "$SRC/LocalHudLayout.java" "$SRC/WireRate.java"
+rm -f "$LICENSE" "$SRC/PracticeHacker.java" "$SRC/SwordBot.java" "$SRC/BotBrain.java" "$SRC/LocalLab.java" "$SRC/TrainedPolicy.java" "$SRC/RollingClicks.java" "$SRC/V2Policy.java" "$SRC/V2LiveInput.java" "$SRC/CompMcDuel.java" "$SRC/CompMcMatch.java" "$SRC/CombatHud.java" "$SRC/LocalHudLayout.java" "$SRC/WireRate.java" "$SRC/SwordBotSettings.java"
 cp src/Recorder.java src/RecordingEvents.java src/RoundClient.java src/CompMcScope.java "$SRC/"
 if [ "${1:-}" = "--lab" ]; then
   cp diagnostics/LocalLab.java "$SRC/"

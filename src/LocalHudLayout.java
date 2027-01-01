@@ -73,7 +73,7 @@ final class LocalHudLayout {
         }
     }
 
-    GuiScreen editor(Runnable drawKeys, Runnable drawStats, Runnable drawDetail) {
+    GuiScreen editor(Runnable drawKeys, Runnable drawStats, Runnable drawDetail, GuiScreen parent) {
         return new GuiScreen() {
             private Panel selected;
             private int startX, startY, panelX, panelY;
@@ -114,7 +114,7 @@ final class LocalHudLayout {
 
             @Override public void drawScreen(int x, int y, float partial) {
                 drawDefaultBackground();
-                drawCenteredString(fontRendererObj, "Drag either HUD. Drag its corner to resize. Esc saves.", width / 2, 4, 0xFFFFFF);
+                drawCenteredString(fontRendererObj, "Drag a HUD or its resize handle. Esc returns to settings.", width / 2, 4, 0xFFFFFF);
                 if (!settings) {
                     draw(keys, drawKeys);
                     draw(stats, drawStats);
@@ -159,6 +159,10 @@ final class LocalHudLayout {
             }
 
             @Override protected void mouseReleased(int x, int y, int button) { selected = null; }
+            @Override protected void keyTyped(char character, int key) throws IOException {
+                if (key == org.lwjgl.input.Keyboard.KEY_ESCAPE) mc.displayGuiScreen(parent);
+                else super.keyTyped(character, key);
+            }
             @Override public void onGuiClosed() { save(); }
             @Override public boolean doesGuiPauseGame() { return false; }
         };

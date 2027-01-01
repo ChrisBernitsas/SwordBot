@@ -1,4 +1,4 @@
-"""Build the four frozen models into a private-duel JAR and optionally install on OneClient."""
+"""Build six frozen models into a private-duel JAR and optionally install on OneClient."""
 import argparse
 import fcntl
 import json
@@ -16,8 +16,10 @@ from diagnostics.sustained_policy import export
 MODELS = {
     "V2A": "../SwordBot-rollout-mp/out/sustained-v2-20261229-152403/v2-164113-039002826.pt",
     "V2B": "../SwordBot-rollout-mp/out/sustained-v2-20261229-152403/v2-168307-039999733.pt",
-    "A223": "out/resident-league-review-models/A223.pt",
-    "B223": "out/resident-league-review-models/B223.pt",
+    "A223": "../SwordBot-native-tracker/out/resident-league-review-models/A223.pt",
+    "B223": "../SwordBot-native-tracker/out/resident-league-review-models/B223.pt",
+    "A-q2": "out/overnight-independent-confirm/A-q2.pt",
+    "B-final": "out/overnight-independent-confirm/B-final.pt",
 }
 MARKER = "assets/swordbot/compmc-private-duel"
 

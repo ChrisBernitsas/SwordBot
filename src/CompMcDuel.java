@@ -1,9 +1,5 @@
 package com.example;
 
-import java.io.InputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Properties;
 import java.util.function.Consumer;
 
 import io.netty.channel.Channel;
@@ -31,21 +27,17 @@ import org.apache.logging.log4j.Logger;
 final class CompMcDuel {
     static final String RESOURCE = "/assets/swordbot/compmc-private-duel";
     private static final Logger LOG = LogManager.getLogger("SwordBot");
-    private static final String[] MODELS = {"V2A", "V2B", "A223", "B223"};
-    private static final String[] MODEL_LABELS = {"V2A (39M)", "V2B (40M)", "A223", "B223"};
-    private static final int[] CAPS = {4, 6, 8, 10, 12, 15, 20, 30};
     private final Minecraft mc;
     private final Consumer<String> say;
+    private final SwordBotSettings settings;
+    private String status = "";
     private final CompMcMatch match = new CompMcMatch();
     private NetworkManager observedConnection;
     private Channel observedSocket;
     private ChatObserver chatObserver;
     private EntityPlayerSP observedPlayer;
     private double observedX, observedY, observedZ;
-    private long armedGeneration;
-    private int model = MODELS.length - 1, cap = CAPS.length - 1;
-    private boolean sampled;
-    private String name = CompMcScope.TARGET;
+    private long boundGeneration;
     private EntityPlayer target;
     private EntityPlayerSP own;
     private WorldClient world;
@@ -56,9 +48,10 @@ final class CompMcDuel {
     private long lastDisarm;
     private double ownX, ownY, ownZ, targetX, targetY, targetZ;
 
-    CompMcDuel(Minecraft mc, Consumer<String> say) {
+    CompMcDuel(Minecraft mc, Consumer<String> say, SwordBotSettings settings) {
         this.mc = mc;
         this.say = say;
+        this.settings = settings;
     }
 
     boolean active() { return policy != null; }
@@ -145,69 +138,24 @@ final class CompMcDuel {
         }
     }
 
-    void configure(int key) {
-        if (!onServer()) return;
-        if (active()) {
-            say.accept("Press F8 to disarm before changing settings.");
-            return;
-        }
-        if (key == 0) cap = (cap + 1) % CAPS.length;
-        if (key == 1) model = (model + 1) % MODELS.length;
-        if (key == 2) sampled = !sampled;
-        say.accept(settings());
-    }
-
-    private String settings() {
-        return MODEL_LABELS[model] + (sampled ? " sampled" : " greedy") + " | " + CAPS[cap] + " CPS | " + name;
-    }
-
     void arm() {
         try {
             if (!onServer()) throw new IllegalStateException("Connect to " + CompMcScope.HOST + " first.");
-            if (mc.theWorld == null || mc.thePlayer == null || mc.playerController == null)
-                throw new IllegalStateException("The local player or world is still loading.");
-            if (mc.getNetHandler() == null) throw new IllegalStateException("The game connection is still loading.");
-            if (observedSocket == null) throw new IllegalStateException("Private duel verification is unavailable on this connection.");
-            if (!match.active(mc.theWorld))
-                throw new IllegalStateException("Wait for a confirmed private duel with " + CompMcScope.TARGET + ".");
-            String focus = focusProblem();
-            if (focus != null) throw new IllegalStateException(focus);
+            if (mc.theWorld == null || mc.thePlayer == null || mc.playerController == null
+                    || mc.getNetHandler() == null || observedSocket == null || !observedSocket.isActive())
+                throw new IllegalStateException("The world or private duel verification is still loading.");
             if (lastDisarm != 0 && System.nanoTime() - lastDisarm < RollingClicks.SECOND)
                 throw new IllegalStateException("Wait one second after disarming before starting again.");
-            Path configuration = mc.mcDataDir.toPath().resolve("swordbot-private-duel.properties");
-            Properties properties = new Properties();
-            if (Files.isRegularFile(configuration)) {
-                try (InputStream stream = Files.newInputStream(configuration)) { properties.load(stream); }
-            }
-            name = properties.getProperty("opponent", CompMcScope.TARGET).trim();
-            if (!CompMcScope.TARGET.equalsIgnoreCase(name))
-                throw new IllegalArgumentException("Current permission is scoped to " + CompMcScope.TARGET);
-            own = mc.thePlayer;
             world = mc.theWorld;
-            target = CompMcScope.findOpponent(world.playerEntities, own, EntityPlayer::getName);
-            if (!CompMcScope.withinArmRange(own.getDistanceSqToEntity(target)))
-                throw new IllegalStateException(name + " must be within " + CompMcScope.ARM_RANGE + " blocks to arm.");
-            String problem = participantProblem();
-            if (problem != null) throw new IllegalStateException(problem);
             connection = mc.getNetHandler().getNetworkManager();
-            socket = Recorder.findChannel(connection);
-            if (!socket.isActive()) throw new IllegalStateException("No active duel connection.");
-            V2Policy selected = V2Policy.load(CompMcDuel.class.getResourceAsStream(
-                    "/assets/swordbot/policies/" + MODELS[model] + ".bin"), CAPS[cap]);
-            feedback = new V2LiveInput(mc, socket, target);
-            if (!feedback.hasCounters())
-                throw new IllegalStateException("Unavailable V2 client counters: " + feedback.missingCounters() + ".");
-            rememberPosition();
-            armedGeneration = match.generation();
-            chatObserver.attackTarget = target.getEntityId();
-            policy = selected;
-            say.accept("Private duel armed | " + settings() + " | F8 disarms");
+            socket = observedSocket;
+            policy = V2Policy.load(CompMcDuel.class.getResourceAsStream(
+                    "/assets/swordbot/policies/" + SwordBotSettings.MODELS[settings.model] + ".bin"), settings.cps);
+            say.accept("Private duel enabled | " + settings.description() + " | " + settings.selectedTarget());
         } catch (Exception error) {
             close();
-            String detail = error.getMessage();
-            if (detail == null || detail.isEmpty()) detail = error.getClass().getSimpleName();
-            LOG.warn("Private duel could not arm: {}", detail);
-            say.accept("Could not arm: " + detail);
+            LOG.warn("Private duel could not enable", error);
+            say.accept("Could not enable: " + error.getMessage());
         }
     }
 
@@ -225,13 +173,13 @@ final class CompMcDuel {
         if (!own.isEntityAlive()) return "Your player is dead.";
         GameType ownMode = mc.playerController.getCurrentGameType();
         if (own.isSpectator() || !combatMode(ownMode)) return "Your game mode is " + ownMode + "; use Survival or Adventure.";
-        if (!target.isEntityAlive()) return name + " is dead.";
-        if (target.isInvisible()) return name + " is currently invisible.";
-        if (target.isSpectator()) return name + " is a spectator.";
+        if (!target.isEntityAlive()) return settings.selectedTarget() + " is dead.";
+        if (target.isInvisible()) return settings.selectedTarget() + " is currently invisible.";
+        if (target.isSpectator()) return settings.selectedTarget() + " is a spectator.";
         NetworkPlayerInfo info = mc.getNetHandler().getPlayerInfo(target.getUniqueID());
         GameType mode = info == null ? null : info.getGameType();
         if (mode != null && mode != GameType.NOT_SET && !combatMode(mode))
-            return name + "'s advertised game mode is " + mode + ".";
+            return settings.selectedTarget() + "'s advertised game mode is " + mode + ".";
         return null;
     }
 
@@ -242,23 +190,42 @@ final class CompMcDuel {
 
     String endReason() {
         if (!onServer() || mc.getNetHandler() == null || connection != mc.getNetHandler().getNetworkManager()
-                || !socket.isActive() || mc.theWorld != world || mc.thePlayer != own) return "connection or world changed";
-        if (!match.active(world)) return "the private duel is no longer confirmed";
-        if (armedGeneration != match.generation()) return "a duel participant died";
-        if (mc.playerController == null) return "player controller changed";
+                || !socket.isActive() || mc.theWorld != world) return "connection or world changed";
+        return null;
+    }
+
+    private String prepareRound() {
+        if (!match.active(world)) return "Waiting for confirmed private duel with " + settings.selectedTarget();
+        if (match.recentDeath(System.nanoTime())) return "Waiting for the next round";
+        String focus = focusProblem();
+        if (focus != null) return focus;
+        if (mc.playerController == null || mc.thePlayer == null) return "Waiting for the local player";
+        EntityPlayer opponent;
         try {
-            if (CompMcScope.findOpponent(world.playerEntities, own, EntityPlayer::getName) != target)
-                return name + "'s entity changed";
+            opponent = CompMcScope.findOpponent(world.playerEntities, mc.thePlayer, EntityPlayer::getName, settings.selectedTarget());
         } catch (IllegalStateException error) {
             return error.getMessage();
         }
+        if (!CompMcScope.withinArmRange(mc.thePlayer.getDistanceSqToEntity(opponent)))
+            return "Waiting for " + settings.selectedTarget() + " within 100 blocks";
+        if (feedback != null && (own != mc.thePlayer || target != opponent || boundGeneration != match.generation()
+                || own.getDistanceSq(ownX, ownY, ownZ) > 64 || target.getDistanceSq(targetX, targetY, targetZ) > 64)) {
+            return "Waiting for the new round position";
+        }
+        own = mc.thePlayer;
+        target = opponent;
         String problem = participantProblem();
         if (problem != null) return problem;
-        if (mc.currentScreen != null || !mc.inGameHasFocus) return "menu opened or window lost focus";
-        if (own.getDistanceSq(ownX, ownY, ownZ) > 64 || target.getDistanceSq(targetX, targetY, targetZ) > 64)
-            return "player position jumped";
+        if (feedback == null) {
+            feedback = new V2LiveInput(mc, socket, target);
+            if (!feedback.hasCounters())
+                throw new IllegalStateException("Unavailable V2 client counters: " + feedback.missingCounters());
+            policy.resetHistory();
+            boundGeneration = match.generation();
+            chatObserver.attackTarget = target.getEntityId();
+        }
         rememberPosition();
-        return null;
+        return "";
     }
 
     boolean canAttack() {
@@ -274,17 +241,32 @@ final class CompMcDuel {
     }
 
     void tick(SwordBot bot) {
-        bot.playV2(own, target, null, policy, feedback, sampled, this);
+        String wait = prepareRound();
+        if (!wait.equals(status)) {
+            say.accept(wait.isEmpty() ? "Fighting " + settings.selectedTarget() : wait);
+            status = wait;
+        }
+        if (!wait.isEmpty()) {
+            if (feedback != null) bot.releaseAll();
+            suspend();
+            return;
+        }
+        bot.playV2(own, target, null, policy, feedback, settings.sampled, this);
     }
 
-    void close() {
-        if (active()) lastDisarm = System.nanoTime();
+    private void suspend() {
         if (chatObserver != null) chatObserver.attackTarget = null;
-        policy = null;
         if (feedback != null) feedback.close();
         feedback = null;
         target = null;
         own = null;
+    }
+
+    void close() {
+        if (active()) lastDisarm = System.nanoTime();
+        suspend();
+        policy = null;
+        status = "";
         world = null;
         connection = null;
         socket = null;

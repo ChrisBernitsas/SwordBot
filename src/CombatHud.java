@@ -33,9 +33,9 @@ final class CombatHud {
         return layout.stats.mode != 0;
     }
 
-    void edit() {
+    void edit(net.minecraft.client.gui.GuiScreen parent) {
         dimensions();
-        mc.displayGuiScreen(layout.editor(this::drawKeys, () -> drawStats(null), this::drawDetail));
+        mc.displayGuiScreen(layout.editor(this::drawKeys, () -> drawStats(null), this::drawDetail, parent));
     }
 
     String toggle(boolean diagnostics) {
@@ -66,20 +66,23 @@ final class CombatHud {
                 + "  LMB " + action[6] + "  RMB " + right(action[8]);
     }
 
-    void sample(Channel scoped) {
+    void sample(boolean allowed, Channel scoped) {
         EntityPlayerSP me = mc.thePlayer;
-        if (!enabled() || me == null || me.movementInput == null || mc.currentScreen != null || scoped == null || !scoped.isActive()) {
+        if (!enabled() || me == null || me.movementInput == null || mc.currentScreen != null || !allowed) {
             detach();
             return;
         }
+        if (scoped != null && !scoped.isActive()) scoped = null;
         if (channel != scoped) {
             String pending = request;
             detach();
             request = pending;
-            traffic = new Traffic();
             channel = scoped;
             // Observe outbound traffic on the verified loopback play connection only.
-            channel.pipeline().addBefore("packet_handler", "swordbot_input_hud", traffic);
+            if (channel != null) {
+                traffic = new Traffic();
+                channel.pipeline().addBefore("packet_handler", "swordbot_input_hud", traffic);
+            }
         }
         GameSettings k = mc.gameSettings;
         requestedRow = "Policy: " + (request != null ? request : "—");
@@ -100,18 +103,18 @@ final class CombatHud {
             stateRow = String.format(java.util.Locale.ROOT, "Axes %.2f/%.2f  Velocity %.3f %.3f %.3f",
                     me.movementInput.moveForward, me.movementInput.moveStrafe,
                     me.motionX, me.motionY, me.motionZ);
-            wireRow = "Wire/s  swings " + traffic.swing.count(now) + "   attacks " + traffic.attack.count(now)
+            wireRow = traffic == null ? "Wire rates unavailable" : "Wire/s  swings " + traffic.swing.count(now) + "   attacks " + traffic.attack.count(now)
                     + "   use " + traffic.use.count(now);
         }
         sampled = true;
     }
 
     void draw(RoundClient rounds) {
-        if (rounds == null || !rounds.onLoopback() || mc.currentScreen != null || mc.gameSettings.hideGUI) return;
+        if (mc.currentScreen != null || mc.gameSettings.hideGUI) return;
         dimensions();
         if (layout.keys.mode != 0 && sampled) layout.draw(layout.keys, this::drawKeys);
         if (layout.detail.mode != 0 && sampled) layout.draw(layout.detail, this::drawDetail);
-        if (layout.stats.mode != 0) layout.draw(layout.stats, () -> drawStats(rounds.combatStats()));
+        if (layout.stats.mode != 0) layout.draw(layout.stats, () -> drawStats(rounds == null || !rounds.onLoopback() ? null : rounds.combatStats()));
     }
 
     private void dimensions() {

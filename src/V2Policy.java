@@ -84,6 +84,10 @@ final class V2Policy {
 
     void reset() {
         clicks.clear();
+        resetHistory();
+    }
+
+    void resetHistory() {
         history.clear();
         features = null;
     }
