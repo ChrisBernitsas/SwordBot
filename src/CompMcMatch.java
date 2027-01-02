@@ -16,6 +16,7 @@ final class CompMcMatch {
     private Object world;
     private long lastDeath = Long.MIN_VALUE, generation;
     private String opponent;
+    private String observedOutcome;
     private Pattern accepted, announcedOpponent;
 
     CompMcMatch() { select(CompMcScope.TARGET); }
@@ -31,6 +32,16 @@ final class CompMcMatch {
         announcedOpponent = Pattern.compile("Opponent:\\s+" + RANK + exactName + "(?:\\s*\\(\\d+\\s*ms\\))?");
     }
 
+    String outcome() { return observedOutcome; }
+
+    private void result(String announcement) {
+        clear();
+        String upper = announcement.toUpperCase(java.util.Locale.ROOT);
+        if (upper.startsWith("VICTORY")) observedOutcome = "win";
+        else if (upper.startsWith("DEFEAT")) observedOutcome = "loss";
+        else if (upper.startsWith("DRAW")) observedOutcome = "draw";
+    }
+
     long generation() { return generation; }
 
     boolean recentDeath(long now) { return recent(lastDeath, now, RESPAWN_NS); }
@@ -42,9 +53,12 @@ final class CompMcMatch {
                 clear();
                 acceptedAt = now;
             } else if (RESULT.matcher(line).matches()) {
-                clear();
+                if (active(currentWorld)) result(line);
+                else clear();
             } else if (active(currentWorld) && localName != null && deathNotice(line, localName)) {
                 lastDeath = now;
+                observedOutcome = line.regionMatches(true, 0, localName + " ", 0, localName.length() + 1)
+                        ? "loss" : "win";
                 generation++;
             } else if (line.startsWith("Opponent:") && recent(acceptedAt, now, TRANSFER_NS)) {
                 boolean matched = announcedOpponent.matcher(line).matches();
@@ -55,7 +69,11 @@ final class CompMcMatch {
     }
 
     void receiveTitle(String title) {
-        if (RESULT.matcher(plain(title)).matches()) clear();
+        String line = plain(title);
+        if (RESULT.matcher(line).matches()) {
+            if (world != null) result(line);
+            else clear();
+        }
     }
 
     private static String plain(String text) {
@@ -76,6 +94,7 @@ final class CompMcMatch {
         if (world != null) generation++;
         acceptedAt = lastDeath = Long.MIN_VALUE;
         world = null;
+        observedOutcome = null;
     }
 
     private boolean deathNotice(String line, String localName) {

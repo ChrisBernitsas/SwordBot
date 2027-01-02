@@ -34,17 +34,18 @@ MODELS = {
     "B-cont611": ("30M lower-CPS continuation", "out/terrain-cps-continuation-30m/development/B-next-end.pt", "B / ledge exposure it. 611"),
 }
 CATALOG = "assets/swordbot/compmc-models.tsv"
+MANIFEST = "assets/swordbot/checkpoint-hashes.properties"
 MARKER = "assets/swordbot/compmc-private-duel"
 
 
-def prepare():
+def prepare(checkpoint_root=ROOT):
     import torch
 
     entries = {}
     checksums = {}
     rows = []
     for label, (category, filename, description) in MODELS.items():
-        path = ROOT / filename
+        path = checkpoint_root / filename
         entries[f"assets/swordbot/policies/{label}.bin"] = export(path)
         checksums[label] = digest(path)
         if category in ("Terrain overnight", "Contested edge, original CPS",
@@ -53,6 +54,7 @@ def prepare():
             description += f" ({ticks / 1e6:,.0f}M ticks)"
         rows.append("\t".join((label, category, description)))
     entries[CATALOG] = ("\n".join(rows) + "\n").encode()
+    entries[MANIFEST] = "".join(f"{name}={sha}\n" for name, sha in checksums.items()).encode()
     artifact = OUT / COMP_MC_NAME
     with tempfile.TemporaryDirectory(dir=OUT) as staging:
         base = Path(staging) / "base.jar"
@@ -77,18 +79,26 @@ def prepare():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install", action="store_true", help="back up the existing OneClient mod and install the private duel JAR")
+    parser.add_argument("--install-built", action="store_true", help="install the existing recorder-enabled private-duel JAR")
+    parser.add_argument("--checkpoint-root", type=Path, default=ROOT, help="read checkpoint files from an existing SwordBot worktree")
     args = parser.parse_args()
+    if args.install and args.install_built:
+        parser.error("choose --install or --install-built")
     OUT.mkdir(exist_ok=True)
     with (OUT / "recorder-lab-deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if args.install:
+        if args.install or args.install_built:
             if any(re.search(r"/Polyfrost/OneClient/.+/bin/java$", path)
                    for path in call("ps", "-ax", "-o", "comm=").splitlines()):
                 raise RuntimeError("Close the running OneClient game before installation")
             cli = oneclient_cli()
             mods = detect_oneclient(cli, Path.home())
-        artifact = prepare()
-        if args.install:
+        artifact = OUT / COMP_MC_NAME if args.install_built else prepare(args.checkpoint_root)
+        if args.install_built:
+            with ZipFile(artifact) as jar:
+                if jar.testzip() is not None or MANIFEST not in jar.namelist() or jar_kind(artifact) != "private-duel":
+                    raise RuntimeError("Expected the built recorder-enabled private-duel JAR")
+        if args.install or args.install_built:
             install_oneclient(cli, mods, artifact, OUT / "recorder-lab-backups" / "oneclient")
 
 

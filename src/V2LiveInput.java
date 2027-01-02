@@ -29,7 +29,7 @@ final class V2LiveInput extends ChannelInboundHandlerAdapter {
     private final Field jumpTicks = field(EntityLivingBase.class, "jumpTicks", "field_70773_bE", "f_72766308");
     private final Field miss = field(Minecraft.class, "leftClickCounter", "field_71429_W", "f_12143847");
     private final Field useRetry = field(Minecraft.class, "rightClickDelayTimer", "field_71467_ac", "f_98934656");
-    private boolean closed, headSeen, previous;
+    private boolean closed, headSeen, previous, firstDecision;
     private double tx, ty, tz, lastY;
     private float fall;
     private boolean fallKnown;
@@ -158,7 +158,10 @@ final class V2LiveInput extends ChannelInboundHandlerAdapter {
         }
     }
 
+    boolean firstDecision() { return firstDecision; }
+
     float[] observe(V2Policy policy, long now, EntityPlayerSP own, EntityPlayer remote) {
+        firstDecision = !previous;
         double dx = remote.posX - own.posX, dy = remote.posY - own.posY, dz = remote.posZ - own.posZ;
         double[] pose = {dx, dy, dz, own.motionX, own.motionY, own.motionZ,
                 previous ? remote.posX - tx : 0, previous ? remote.posY - ty : 0,

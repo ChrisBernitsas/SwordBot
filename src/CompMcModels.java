@@ -22,6 +22,20 @@ final class CompMcModels {
 
     static final List<Row> ROWS = load();
 
+    private static final java.util.Properties HASHES = checkpointHashes();
+
+    private static java.util.Properties checkpointHashes() {
+        java.util.Properties hashes = new java.util.Properties();
+        try (InputStream input = CompMcModels.class.getResourceAsStream("/assets/swordbot/checkpoint-hashes.properties")) {
+            if (input != null) hashes.load(input);
+        } catch (IOException error) {
+            throw new IllegalStateException("Cannot read bundled checkpoint hashes", error);
+        }
+        return hashes;
+    }
+
+    static String checkpointHash(String model) { return HASHES.getProperty(model); }
+
     static Row find(String id) {
         for (Row row : ROWS) if (id.equals(row.id)) return row;
         return null;

@@ -28,6 +28,14 @@ import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.network.Packet;
+import net.minecraft.network.EnumConnectionState;
+import net.minecraft.network.EnumPacketDirection;
+import net.minecraft.network.play.server.S21PacketChunkData;
+import net.minecraft.network.play.server.S22PacketMultiBlockChange;
+import net.minecraft.network.play.server.S23PacketBlockChange;
+import net.minecraft.network.play.server.S26PacketMapChunkBulk;
+import net.minecraftforge.client.event.RenderGameOverlayEvent;
+import net.minecraftforge.event.entity.living.LivingEvent.LivingJumpEvent;
 import net.minecraft.network.PacketBuffer;
 import net.minecraft.network.play.client.C02PacketUseEntity;
 import net.minecraft.network.play.client.C03PacketPlayer;
@@ -65,7 +73,7 @@ import org.lwjgl.input.Keyboard;
 import org.lwjgl.input.Mouse;
 
 /** Read-only: writes what the client sees to a file. It never presses keys or sends packets. */
-@Mod(modid = "combatrecorder", version = "0.2", clientSideOnly = true)
+@Mod(modid = "combatrecorder", version = "0.3", clientSideOnly = true)
 public class Recorder {
 
     private static final String HANDLER = "combatrecorder";
@@ -74,6 +82,12 @@ public class Recorder {
     private final KeyBinding key = new KeyBinding("Start/stop recording", Keyboard.KEY_J, "CombatRecorder");
     private RecordingEvents events;
     private Writer out;
+    private CompressedRecording compressed;
+    private UnifiedCapture unified;
+    private WorldClient privateMatchWorld;
+    private JsonObject privateRound;
+    private boolean privateRecording;
+    private long privateGeneration;
     private Channel channel;
     private WorldClient world;
     private int playerId;
@@ -93,7 +107,7 @@ public class Recorder {
     @SubscribeEvent
     public void onKey(InputEvent.KeyInputEvent event) {
         if (key.isPressed()) {
-            if (out == null) start(); else stop("manual", "Recording saved");
+            if (!recording()) start(); else stop("manual", "Recording stopped");
         } else {
             recordInput(Keyboard.getEventKey(), Keyboard.getEventKeyState(), "keyboard", "");
         }
@@ -177,7 +191,16 @@ public class Recorder {
     @SubscribeEvent
     public void onTick(TickEvent.ClientTickEvent event) {
         if (event.phase == TickEvent.Phase.START) rounds.tick(mc, this);
-        if (out == null || (event.phase == TickEvent.Phase.START && !timing)) return;
+        if (compressed != null && compressed.done() && !recording()) {
+            say(compressed.failure == null ? "Saved " + compressed.file.getName()
+                    : "Incomplete recording: " + compressed.failure);
+            compressed = null;
+        }
+        if (!recording() || (event.phase == TickEvent.Phase.START && !timing)) return;
+        if (events.finished()) {
+            stop("capture_finished", null);
+            return;
+        }
         if (mc.thePlayer == null || mc.thePlayer.getEntityId() != playerId
                 || mc.theWorld != world || mc.getNetHandler() == null || !channel.isOpen()) {
             stop("player_or_connection_changed", null);
@@ -203,15 +226,19 @@ public class Recorder {
             if (roundInput != null) roundInput.sample(mc.thePlayer, mc.gameSettings, tick,
                     tap == null ? Long.MIN_VALUE : tap.lastOwnVelocity);
             writeTick(mc.thePlayer);
-            events.drainTo(out);
+            if (unified != null) unified.tick(mc, tick);
+            if (out != null) events.drainTo(out);
             tick++;
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
+            if (events != null) events.add("capture_gap", ",\"reason\":\"snapshot_failed\"");
             stop("write_error", "Recording failed: " + e.getMessage());
         }
     }
 
     void roundMarker(String type, JsonObject state) {
-        if (events != null) events.add(type, ",\"tick\":" + tick + ",\"round\":" + state);
+        if (events != null) events.add(type, ",\"tick\":" + tick
+                + (unifiedRecording() ? ",\"source\":\"" + (privateRecording ? "client_inferred" : "localhost_round_marker") + "\"" : "")
+                + ",\"round\":" + state);
     }
 
     void roundInputMarker(String type, JsonObject state) {
@@ -247,9 +274,73 @@ public class Recorder {
                 + (draws == null ? "" : ",\"draws\":" + java.util.Arrays.toString(draws)));
     }
 
+    void modelInput(String name, String checkpoint, boolean sampled, long at, int terrainWidth,
+                    float[] features, int[] requested, int[] submitted, float yaw, float pitch, int targetId) {
+        if (!unifiedRecording()) return;
+        events.add("policy_inputs_submitted", ",\"tick\":" + tick + ",\"policy\":" + new JsonPrimitive(name)
+                + (checkpoint == null ? "" : ",\"checkpoint_sha256\":" + new JsonPrimitive(checkpoint))
+                + ",\"sampled\":" + sampled + ",\"target_id\":" + targetId
+                + ",\"decision_elapsed_ns\":" + events.elapsedAt(at)
+                + ",\"requested\":" + java.util.Arrays.toString(requested)
+                + ",\"submitted\":" + java.util.Arrays.toString(submitted)
+                + ",\"yaw\":" + yaw + ",\"pitch\":" + pitch
+                + ",\"available_cps_before\":" + (int) features[59] + ",\"cps_limit\":" + (int) features[61]
+                + ",\"tick_press_ceiling\":" + (int) features[62]
+                + ",\"remaining_after_submission\":" + ((int) features[59] - submitted[6])
+                + ",\"terrain_feature_width\":" + terrainWidth
+                + ",\"terrain_features_from\":" + (features.length - terrainWidth));
+    }
+
+    @SubscribeEvent
+    public void onJump(LivingJumpEvent event) {
+        if (unifiedRecording() && event.entityLiving == mc.thePlayer) {
+            EntityPlayerSP player = mc.thePlayer;
+            events.add("local_jump_observed", ",\"tick\":" + tick + ",\"sprinting\":" + player.isSprinting()
+                    + ",\"motion\":" + exactVector(new Vec3(player.motionX, player.motionY, player.motionZ)));
+        }
+    }
+
     static Recorder instance() { return instance; }
 
-    boolean recording() { return out != null; }
+    boolean recording() { return events != null; }
+
+    boolean unifiedRecording() { return recording() && unified != null; }
+
+    @SubscribeEvent
+    public void recordingHud(RenderGameOverlayEvent.Post event) {
+        if (event.type != RenderGameOverlayEvent.ElementType.ALL) return;
+        String label = recording() ? "REC" : compressed == null ? null
+                : compressed.failure == null ? "REC saving" : "REC incomplete";
+        if (label != null) {
+            int x = event.resolution.getScaledWidth() - mc.fontRendererObj.getStringWidth(label) - 5;
+            mc.fontRendererObj.drawStringWithShadow(label, x, 5, 0xff6060);
+        }
+    }
+
+    void privateMatch(WorldClient activeWorld, long generation, boolean transition, JsonObject state, String outcome) {
+        if (privateRecording && activeWorld != privateMatchWorld) {
+            privateRoundEnd(outcome, "duel_scope_ended");
+            stop("private_duel_ended", null);
+        }
+        if (activeWorld == null) privateRound = null;
+        else if (privateRecording && generation != privateGeneration) {
+            if (transition) privateRoundEnd(outcome, "announced_death");
+        } else if (privateRecording && !transition && privateRound == null) {
+            roundMarker("round_start", state);
+        }
+        privateGeneration = generation;
+        privateMatchWorld = activeWorld;
+        privateRound = transition ? null : state;
+    }
+
+    private void privateRoundEnd(String outcome, String boundary) {
+        if (privateRound == null) return;
+        JsonObject end = new com.google.gson.JsonParser().parse(privateRound.toString()).getAsJsonObject();
+        end.addProperty("boundary", boundary);
+        if (outcome != null) end.addProperty("outcome", outcome);
+        roundMarker("round_end", end);
+        privateRound = null;
+    }
 
     void flushRecording() throws IOException {
         if (out == null) throw new IllegalStateException("No active recorder to flush");
@@ -259,26 +350,50 @@ public class Recorder {
 
     void start() {
         if (mc.thePlayer == null || mc.theWorld == null || mc.getNetHandler() == null) return;
-        if (mc.getCurrentServerData() != null && CompMcScope.server(mc.getCurrentServerData().serverIP)) {
-            say("Recording is disabled on CompMC.net pending separate permission.");
+        if (recording()) return;
+        if (compressed != null) {
+            say("Wait for the previous recording to finish saving");
+            return;
+        }
+        boolean compmc = mc.getCurrentServerData() != null && CompMcScope.server(mc.getCurrentServerData().serverIP);
+        if (compmc && (mc.theWorld != privateMatchWorld || privateRound == null)) {
+            say("Enter the confirmed authorized private duel before pressing J");
             return;
         }
         try {
             channel = findChannel(mc.getNetHandler().getNetworkManager());
             File dir = new File(mc.mcDataDir, "combat-recordings");
             dir.mkdirs();
-            File file = File.createTempFile(System.currentTimeMillis() + "-", ".jsonl", dir);
-            out = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(file), "UTF-8"));
-            events = new RecordingEvents();
+            boolean local = mc.isSingleplayer() || isLoopback(channel);
+            boolean extended = compmc || local && (Boolean.getBoolean("swordbot.recorder.unified")
+                    || Recorder.class.getResource("/assets/swordbot/unified-recorder") != null
+                    || Recorder.class.getResource("/assets/swordbot/compmc-private-duel") != null);
             world = mc.theWorld;
+            privateRecording = compmc;
+            events = extended ? new RecordingEvents(8 * 1024 * 1024) : new RecordingEvents();
+            File file;
+            if (extended) {
+                unified = new UnifiedCapture(world, events);
+                compressed = new CompressedRecording(dir, events);
+                file = compressed.file;
+            } else {
+                file = File.createTempFile(System.currentTimeMillis() + "-", ".jsonl", dir);
+                out = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(file), "UTF-8"));
+            }
             playerId = mc.thePlayer.getEntityId();
             tick = 0;
             String server = mc.getCurrentServerData() == null ? "singleplayer" : mc.getCurrentServerData().serverIP;
             if (isManagedRoundSocket(channel)) server = "127.0.0.1:" + ((InetSocketAddress) channel.remoteAddress()).getPort();
-            timing = server.matches("(?i)(localhost|127[.]0[.]0[.]1)(:[0-9]+)?");
-            events.add("start", ",\"schema\":2,\"me\":" + playerId + ",\"server\":" + new JsonPrimitive(server)
+            timing = extended || server.matches("(?i)(localhost|127[.]0[.]0[.]1)(:[0-9]+)?");
+            events.add("start", ",\"schema\":" + (extended ? 3 : 2) + ",\"me\":" + playerId
+                    + ",\"server\":" + new JsonPrimitive(server)
+                    + (extended ? ",\"source\":\"client_observation\",\"scope\":\""
+                            + (compmc ? "authorized_private_duel" : "local") + "\"" : "")
                     + (timing ? ",\"timing\":true,\"aim_samples\":true,\"aim_cache_at_start\":true" : ""));
-            channel.pipeline().addBefore("packet_handler", HANDLER, tap = new Tap(events, timing, playerId));
+            if (privateRecording) roundMarker("round_resume", privateRound);
+            String before = compmc && channel.pipeline().get("swordbot_compmc_match") != null
+                    ? "swordbot_compmc_match" : "packet_handler";
+            channel.pipeline().addBefore(before, HANDLER, tap = new Tap(events, timing, playerId, unified, mc));
             say("Recording to " + file.getName());
         } catch (Exception e) {
             stop("start_error", "Could not start: " + e);
@@ -287,6 +402,9 @@ public class Recorder {
 
     void stop(String reason, String message) {
         if (events != null) events.finish(reason);
+        if (unified != null) unified.close();
+        unified = null;
+        privateRecording = false;
         try (Writer writer = out) {
             if (writer != null && events != null) events.drainTo(writer);
         } catch (IOException e) {
@@ -304,6 +422,12 @@ public class Recorder {
         channel = null;
         world = null;
         if (message != null) say(message);
+    }
+
+    private static boolean isLoopback(Channel channel) {
+        if (channel == null || !(channel.remoteAddress() instanceof InetSocketAddress)) return false;
+        InetSocketAddress address = (InetSocketAddress) channel.remoteAddress();
+        return address.getAddress() != null && address.getAddress().isLoopbackAddress();
     }
 
     static boolean isLabSocket(Channel channel) {
@@ -380,17 +504,22 @@ public class Recorder {
         private final boolean timing;
 
         private final int ownId;
+        private final UnifiedCapture capture;
+        private final Minecraft mc;
         volatile long lastOwnVelocity = Long.MIN_VALUE;
 
-        Tap(RecordingEvents events, boolean timing, int playerId) {
+        Tap(RecordingEvents events, boolean timing, int playerId, UnifiedCapture capture, Minecraft mc) {
             this.events = events;
             this.timing = timing;
             this.ownId = playerId;
+            this.capture = capture;
+            this.mc = mc;
         }
 
         @Override
         public void channelRead(ChannelHandlerContext ctx, Object msg) throws Exception {
             try {
+                if (capture != null) packet(msg, EnumPacketDirection.CLIENTBOUND);
                 if (timing && msg instanceof S06PacketUpdateHealth) {
                     events.add("health_receive", ",\"health\":" + ((S06PacketUpdateHealth) msg).getHealth());
                 } else if (timing && msg instanceof S2FPacketSetSlot) {
@@ -422,11 +551,22 @@ public class Recorder {
                 events.add("capture_error", ",\"direction\":\"inbound\"");
             }
             super.channelRead(ctx, msg);
+            if (capture == null || events.finished()) return;
+            if (msg instanceof S21PacketChunkData) {
+                S21PacketChunkData chunk = (S21PacketChunkData) msg;
+                mc.addScheduledTask(() -> capture.refreshChunk(chunk.getChunkX(), chunk.getChunkZ()));
+            } else if (msg instanceof S26PacketMapChunkBulk) {
+                S26PacketMapChunkBulk bulk = (S26PacketMapChunkBulk) msg;
+                mc.addScheduledTask(() -> {
+                    for (int i = 0; i < bulk.getChunkCount(); i++) capture.refreshChunk(bulk.getChunkX(i), bulk.getChunkZ(i));
+                });
+            }
         }
 
         @Override
         public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) throws Exception {
             try {
+                if (capture != null) packet(msg, EnumPacketDirection.SERVERBOUND);
                 if (msg instanceof C02PacketUseEntity) {
                     C02PacketUseEntity p = (C02PacketUseEntity) msg;
                     if (p.getAction() == C02PacketUseEntity.Action.ATTACK) {
@@ -442,6 +582,31 @@ public class Recorder {
             }
             super.write(ctx, msg, promise);
         }
+        private void packet(Object msg, EnumPacketDirection direction) {
+            if (!(msg instanceof Packet)) return;
+            Integer id = EnumConnectionState.PLAY.getPacketId(direction, (Packet<?>) msg);
+            if (id == null) return;
+            String fields = ",\"direction\":\"" + direction + "\",\"protocol_id\":" + id;
+            if (msg instanceof S21PacketChunkData) {
+                S21PacketChunkData chunk = (S21PacketChunkData) msg;
+                fields += ",\"chunk_x\":" + chunk.getChunkX() + ",\"chunk_z\":" + chunk.getChunkZ()
+                        + ",\"sections_mask\":" + chunk.getExtractedSize() + ",\"full\":" + chunk.func_149274_i();
+            } else if (msg instanceof S26PacketMapChunkBulk) {
+                fields += ",\"chunk_count\":" + ((S26PacketMapChunkBulk) msg).getChunkCount();
+            } else if (msg instanceof S22PacketMultiBlockChange) {
+                fields += ",\"block_count\":" + ((S22PacketMultiBlockChange) msg).getChangedBlocks().length;
+            } else if (msg instanceof S23PacketBlockChange) {
+                fields += UnifiedCapture.position(((S23PacketBlockChange) msg).getBlockPosition());
+            } else if (msg instanceof C07PacketPlayerDigging) {
+                C07PacketPlayerDigging dig = (C07PacketPlayerDigging) msg;
+                fields += ",\"dig_action\":\"" + dig.getStatus() + "\"" + UnifiedCapture.position(dig.getPosition());
+            } else if (msg instanceof C08PacketPlayerBlockPlacement) {
+                C08PacketPlayerBlockPlacement use = (C08PacketPlayerBlockPlacement) msg;
+                fields += UnifiedCapture.position(use.getPosition()) + ",\"face\":" + use.getPlacedBlockDirection();
+            }
+            events.add("packet_observed", fields);
+        }
+
         private void recordTrackingPacket(Object msg) throws IOException {
             if (msg instanceof S0BPacketAnimation) {
                 S0BPacketAnimation p = (S0BPacketAnimation) msg;

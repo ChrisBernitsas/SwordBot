@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Summarises the knockback and explosion values in recordings. Usage: python3 knockback.py FOLDER_OR_FILES"""
+import gzip
 import glob, json, math, os, statistics, sys
 
 
 def load(path):
     rows = []
-    with open(path, encoding="utf-8") as f:
+    opener = gzip.open if os.fspath(path).endswith(".gz") else open
+    with opener(path, "rt", encoding="utf-8") as f:
         for line in f:
             try:
                 rows.append(json.loads(line))
@@ -40,7 +42,11 @@ def samples(rows):
 def main(args):
     files = []
     for a in args:
-        files += glob.glob(os.path.join(a, "*.jsonl")) if os.path.isdir(a) else [a]
+        if os.path.isdir(a):
+            files.extend(glob.glob(os.path.join(a, "*.jsonl")))
+            files.extend(glob.glob(os.path.join(a, "*.jsonl.gz")))
+        else:
+            files.append(a)
     groups = {}
     for path in files:
         rows = load(path)

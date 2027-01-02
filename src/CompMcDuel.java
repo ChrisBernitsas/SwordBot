@@ -23,7 +23,7 @@ import net.minecraft.world.WorldSettings.GameType;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-/** Opt-in private duel session. No round markers, matchmaking or packet injection. */
+/** Opt-in private duel session with passive round annotations from client observations. */
 final class CompMcDuel {
     static final String RESOURCE = "/assets/swordbot/compmc-private-duel";
     private static final Logger LOG = LogManager.getLogger("SwordBot");
@@ -59,6 +59,24 @@ final class CompMcDuel {
     boolean onServer() {
         return mc.getCurrentServerData() != null && CompMcScope.server(mc.getCurrentServerData().serverIP);
     }
+
+    void recordMatch(Recorder recorder) {
+        if (recorder == null) return;
+        boolean verified = match.active(mc.theWorld);
+        com.google.gson.JsonObject state = new com.google.gson.JsonObject();
+        state.addProperty("source", "client_inferred");
+        state.addProperty("duel_generation", match.generation());
+        state.addProperty("model", settings.model);
+        state.addProperty("checkpoint_sha256", CompMcModels.checkpointHash(settings.model));
+        state.addProperty("sampled", settings.sampled);
+        state.addProperty("cps", settings.cps);
+        EntityPlayer opponent = verified ? mc.theWorld.getPlayerEntityByName(settings.selectedTarget()) : null;
+        if (opponent != null) state.addProperty("target_id", opponent.getEntityId());
+        recorder.privateMatch(verified ? mc.theWorld : null, match.generation(),
+                verified && match.recentDeath(System.nanoTime()), state, match.outcome());
+    }
+
+    String modelName() { return settings.model; }
 
     void observeConnection() {
         match.select(settings.selectedTarget());
@@ -253,7 +271,7 @@ final class CompMcDuel {
             suspend();
             return;
         }
-        bot.playV2(own, target, null, policy, feedback, settings.sampled, this);
+        bot.playV2(own, target, Recorder.instance(), policy, feedback, settings.sampled, this);
     }
 
     private void suspend() {
