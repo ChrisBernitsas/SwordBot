@@ -37,18 +37,24 @@ CATALOG = "assets/swordbot/compmc-models.tsv"
 MARKER = "assets/swordbot/compmc-private-duel"
 
 
-def prepare():
+def prepare(model_root=ROOT, extra=()):
     import torch
 
     entries = {}
     checksums = {}
     rows = []
-    for label, (category, filename, description) in MODELS.items():
-        path = ROOT / filename
+    catalog = {label: (category, model_root / filename, description)
+               for label, (category, filename, description) in MODELS.items()}
+    for label, filename, description in extra:
+        if (not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", label) or label in catalog
+                or not description.strip() or any(c in description for c in "\r\n\t")):
+            raise ValueError(f"Invalid or duplicate extra policy label {label}")
+        catalog[label] = ("Multiscale terrain", Path(filename).resolve(), description)
+    for label, (category, path, description) in catalog.items():
         entries[f"assets/swordbot/policies/{label}.bin"] = export(path)
         checksums[label] = digest(path)
         if category in ("Terrain overnight", "Contested edge, original CPS",
-                        "Lower-CPS terrain", "30M lower-CPS continuation"):
+                        "Lower-CPS terrain", "30M lower-CPS continuation", "Multiscale terrain"):
             ticks = torch.load(path, map_location="cpu", weights_only=True)["ticks"]
             description += f" ({ticks / 1e6:,.0f}M ticks)"
         rows.append("\t".join((label, category, description)))
@@ -77,6 +83,9 @@ def prepare():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install", action="store_true", help="back up the existing OneClient mod and install the private duel JAR")
+    parser.add_argument("--model-root", type=Path, default=ROOT, help="worktree containing the existing catalog exports")
+    parser.add_argument("--extra-model", action="append", nargs=3, metavar=("LABEL", "CHECKPOINT", "DESCRIPTION"),
+                        default=[], help="add a local frozen actor to the multiscale catalog")
     args = parser.parse_args()
     OUT.mkdir(exist_ok=True)
     with (OUT / "recorder-lab-deploy.lock").open("a") as lock:
@@ -87,7 +96,7 @@ def main():
                 raise RuntimeError("Close the running OneClient game before installation")
             cli = oneclient_cli()
             mods = detect_oneclient(cli, Path.home())
-        artifact = prepare()
+        artifact = prepare(args.model_root.resolve(), args.extra_model)
         if args.install:
             install_oneclient(cli, mods, artifact, OUT / "recorder-lab-backups" / "oneclient")
 

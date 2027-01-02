@@ -72,6 +72,8 @@ The [long-start checkpoint and terrain audit](CHECKPOINT-BEHAVIOR-AND-TERRAIN.md
 
 The [opt-in multiscale terrain upgrade](MULTISCALE-TERRAIN.md) preserves the radius-two grid, adds client-visible near and far support around both players, and migrates A-low245/B-low245 with neutral initial logits. The matched working pilot and independently gated overnight launcher are separate from the original radius-two launcher.
 
+The [multiscale overnight review](MULTISCALE-OVERNIGHT-REVIEW.md) compares the Low245 references, early cuts and endpoints on fresh matched banks. The original radius-two grid drives the clearest safety benefit. The appended inputs change decisions, but the ablations show little consistent competitive benefit on the tested courses. Use the measured bridge gains and the contested-edge recovery limits to plan the next bounded pilot.
+
 ## 4. Environment
 - The current benchmark host reports Mac16,1, Apple M4 (4 performance and 6 efficiency cores), 24 GiB, macOS, arm64. The original handoff described an M4 Pro.
 - Java: Zulu 8 (x86_64, 1.8.0_502), an Oracle arm64 1.8 browser-plugin JRE (server.sh currently picks this one and

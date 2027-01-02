@@ -87,7 +87,7 @@ def pressure(task):
     return [dict(label=label,course=course,cap=cap,**bout.row) for bout in play_cohort(games)]
 
 
-def cps_fight(task):
+def cps_fight(task, *, game_type=EdgePressureGame, edge_spawns=contested_spawns):
     label, rival, course, (own_cap, other_cap), start, count, seed = task
     actor, other = baseline.ACTORS[label], baseline.ACTORS.get(rival)
     baseline.set_cap(actor, own_cap)
@@ -108,7 +108,7 @@ def cps_fight(task):
             world, spawns, outward = None, None, None
             if course == "edge":
                 world, _, _ = platform(i)
-                spawns, axis, sign = contested_spawns(world, i, seat)
+                spawns, axis, sign = edge_spawns(world, i, seat)
                 outward = axis, sign
             elif course in ("wide-bridge","wide-ledge"):
                 geometry = wide_ledge if course == "wide-ledge" else wide_bridge
@@ -124,7 +124,7 @@ def cps_fight(task):
                 world, spawns, _ = platform(i)
                 if seat:
                     spawns = spawns[::-1]
-            games.append(EdgePressureGame(job, actor, baseline.FROZEN, other=other, sampled=True,
+            games.append(game_type(job, actor, baseline.FROZEN, other=other, sampled=True,
                                           loadouts=options, reference_cps=other_cap,
                                           combat_rules=baseline.RULES, outward=outward,
                                           terrain=world, terrain_spawns=spawns))
