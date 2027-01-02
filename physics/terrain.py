@@ -143,3 +143,27 @@ def bridge_arena(*, height=4, width=1, length=8, room=5, void_y=-64.) -> Terrain
     return Terrain(height, (Platform(left, -room, left+room, 0),
                             Platform(bridge_left, 0, bridge_left+width, length),
                             Platform(left, length, left+room, length+room)), void_y=void_y)
+
+
+def elongated_platform(*, width=12, length=60, height=64, fall_depth=2.,
+                       distance=20., edge_margins=(6., 6.), reflected=False, rotated=False):
+    """Prepare a flat elevated course with independently placed edge starts.
+
+    The arena adjudicates a fall below its configured plane. It retains
+    ordinary Minecraft movement, sneaking, and collision above that plane.
+    """
+    if (type(width) is not int or type(length) is not int or width < 2 or length < 4
+            or not isfinite(fall_depth) or fall_depth <= 1
+            or not isfinite(distance) or not 0 < distance < length-1
+            or len(edge_margins) != 2
+            or any(not isfinite(m) or not .3 <= m <= width/2 for m in edge_margins)):
+        raise ValueError("invalid platform size, fall plane, spawn distance or edge margins")
+    left, near = -(width//2), -(length//2)
+    center = near+length/2
+    cross = tuple(left+width-m if reflected else left+m for m in edge_margins)
+    spawns = ((cross[0],float(height),center-distance/2),(cross[1],float(height),center+distance/2))
+    footprint = Platform(left,near,left+width,near+length)
+    if rotated:
+        footprint = Platform(near,left,near+length,left+width)
+        spawns = tuple((z,y,x) for x,y,z in spawns)
+    return Terrain(height,(footprint,),void_y=height-fall_depth), spawns

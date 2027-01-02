@@ -4,12 +4,16 @@ from argparse import ArgumentParser
 from dataclasses import asdict
 import json
 
-from physics.terrain import BlockVolume, Platform, Terrain, bridge_arena
+from physics.terrain import BlockVolume, Platform, Terrain, bridge_arena, elongated_platform
 
 X, Z = -443, -620
 
 
 def arena(layout="bridge"):
+    if layout == "elongated-platform":
+        world, _ = elongated_platform()
+        return Terrain(height=world.height,void_y=world.void_y,platforms=tuple(
+            Platform(p.x_min+X,p.z_min+Z,p.x_max+X,p.z_max+Z) for p in world.platforms))
     if layout == "managed-platform":
         return Terrain(platforms=(Platform(-452,-623,-436,-605),))
     if layout == "managed-wide-bridge":
@@ -44,8 +48,16 @@ def setup_commands(world):
     low_x, high_x = min(p.x_min for p in world.platforms), max(p.x_max for p in world.platforms)
     low_z, high_z = min(p.z_min for p in world.platforms), max(p.z_max for p in world.platforms)
     yield "gamerule naturalRegeneration false"
-    yield f"fill {low_x-12} 0 {low_z-12} {high_x+11} {world.height} {high_z+11} air"
-    yield f"fill {low_x} {world.height} {low_z} {high_x-1} {max([7,*[b.maximum[1] for b in world.blocks]])-1} {high_z-1} air"
+    span = (high_x-low_x+24)*(high_z-low_z+24)
+    if span > 32768:
+        raise ValueError("clearing footprint exceeds the vanilla fill limit")
+    slice_height = 32768//span
+    for bottom in range(0,world.height+1,slice_height):
+        top = min(world.height,bottom+slice_height-1)
+        yield f"fill {low_x-12} {bottom} {low_z-12} {high_x+11} {top} {high_z+11} air"
+    ceiling = max([7,*[b.maximum[1] for b in world.blocks]])
+    if ceiling > world.height:
+        yield f"fill {low_x} {world.height} {low_z} {high_x-1} {ceiling-1} {high_z-1} air"
     for b in world.blocks:
         x,y,z = b.minimum
         a,h,c = b.maximum
@@ -58,7 +70,7 @@ def setup_commands(world):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("format", choices=("commands", "layout"))
-    parser.add_argument("--layout",choices=("bridge","ledge","wall","drop","irregular","managed-platform","managed-wide-bridge"),default="bridge")
+    parser.add_argument("--layout",choices=("bridge","ledge","wall","drop","irregular","managed-platform","managed-wide-bridge","elongated-platform"),default="bridge")
     args = parser.parse_args()
     world = arena(args.layout)
     if args.format == "commands":

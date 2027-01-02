@@ -68,6 +68,8 @@ The [sword-use audit](COMBAT-INTEGRITY-SWORD-USE.md) validates stock sword wear,
 
 The [CompMC terrain checkpoint comparison](COMPMC-TERRAIN-CHECKPOINTS.md) documents the private-duel model catalog, matched offline cross-play and corrected 30M continuation report. Keep the exact-target and manual-arming guards in place.
 
+The [long-start checkpoint and terrain audit](CHECKPOINT-BEHAVIOR-AND-TERRAIN.md) records matched 6–20-block approaches, sprint reset evidence, an elongated course with Python/native cutoff parity, recorder interoperability and the next multiscale observation plan.
+
 ## 4. Environment
 - The current benchmark host reports Mac16,1, Apple M4 (4 performance and 6 efficiency cores), 24 GiB, macOS, arm64. The original handoff described an M4 Pro.
 - Java: Zulu 8 (x86_64, 1.8.0_502), an Oracle arm64 1.8 browser-plugin JRE (server.sh currently picks this one and

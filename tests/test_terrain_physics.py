@@ -14,7 +14,7 @@ from physics.geometry import player_bounds
 from physics.movement import ClientMovement, MovementInput, step_movement
 from physics.native_event_wave import Command, Deadline, EventWave, NativeEnd, PacketKind, WaveInputs, WaveStage, Fixture, build
 from physics.targeting import ClientTarget, ClientView, PickKind, pick_player
-from physics.terrain import BlockVolume, Platform, Terrain, bridge_arena
+from physics.terrain import BlockVolume, Platform, Terrain, bridge_arena, elongated_platform
 from physics.terrain_observation import floor_patch
 from test_native_combat_physics import reference, packet_native
 
@@ -183,6 +183,22 @@ class NativeTerrainTest(unittest.TestCase):
                        for r in log if r.stage == WaveStage.HIT_RESULT]
         self.assertEqual(native_hits, hits)
         return expected, hits
+
+    def test_elevated_platform_fall_plane(self):
+        for rotated in (False,True):
+            arena, feet = elongated_platform(edge_margins=(.55,5.5), reflected=True, rotated=rotated)
+            footprint = arena.platforms[0]
+            self.assertEqual((footprint.x_max-footprint.x_min, footprint.z_max-footprint.z_min),
+                             (60,12) if rotated else (12,60))
+            self.assertTrue(all(arena.move(p,(0.,-.08,0.)).clipped_y for p in feet))
+            x,y,z = feet[0]
+            # Already airborne beyond the side edge. Finish by crossing the
+            # short arena cutoff, high above Minecraft's ordinary void plane.
+            outside = (x,y-1.9,7.) if rotated else (7.,y-1.9,z)
+            players = spawn(*feet[1]), spawn(*outside,velocity=(0.,-.2,0.),ground=False)
+            frames = tuple(tuple((i*50*MS+(p+1)*MS,(DuelAction(yaw=0.,pitch=0.),)) for i in range(8)) for p in (0,1))
+            end, _ = self.compare(arena,players,frames,8)
+            self.assertEqual((end.reason,end.winner),(EndReason.VOID,0))
 
     def test_upward_knockback_can_carry_both_stances_off_edge(self):
         arena = Terrain(4, (Platform(0, 0, 5, 5),), void_y=-3.)
