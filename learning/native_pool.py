@@ -18,7 +18,6 @@ from physics.native_event_wave import (CombatSeed, Command, EventWave, Int, LEGA
                                        Deadline, PolicySpec, RandomState, Request, Span, State, Tile, Time, initial_state)
 from physics.movement import FlatGround
 from physics.terrain import Terrain
-from physics.terrain_observation import voxel_width
 from physics.timing import ClientFrameClock
 
 BYTE = c.c_uint8
@@ -251,6 +250,7 @@ class FragmentCollector:
         self.sampled, self.fast_sample, self.native_history = sampled, fast_sample, native_history
         self.batch_multinomial = batch_multinomial
         self.terrain_radius = getattr(actor, "terrain_radius", None)
+        self.multiscale = getattr(actor, "multiscale", None) is not None
         self.profile = defaultdict(float) if profile is None else profile
         self.games = [None] * width
         self.draws = [[None, None] for _ in range(width)]
@@ -274,6 +274,8 @@ class FragmentCollector:
             for client in g.players.values():
                 if getattr(client.actor, "terrain_radius", self.terrain_radius) != self.terrain_radius:
                     raise ValueError("terrain actors in a pool must share the learner's voxel radius")
+                if getattr(client.actor, "multiscale", None) is not None and not self.multiscale:
+                    raise ValueError("multiscale opponents require multiscale pool observations")
             other = 1 - g.player
             self.reference_budgets[slot] = (
                 ClickBudget(replace(self.spec, clicks_per_second=assignment.caps[other]))
@@ -325,7 +327,7 @@ class FragmentCollector:
         feature_width = LEGACY_WIDTH + self.spec.features + self.spec.sizes[6]
         combat_width = feature_width
         if self.terrain_radius is not None:
-            feature_width += voxel_width(self.terrain_radius)
+            feature_width += self.actor.voxels
         def buffer(name, dimensions, dtype=torch.float32, *, clear=False):
             target = torch.empty(dimensions, dtype=dtype) if output is None else output[name]
             if target.shape != dimensions or target.dtype != dtype:
@@ -354,7 +356,12 @@ class FragmentCollector:
             self.profile["native_s"] += perf_counter() - start
             if frontier is not None and self.terrain_radius is not None:
                 routes, rows, extras = frontier
-                frontier = routes, torch.cat((rows, torch.from_numpy(wave.voxels(self.terrain_radius))),-1), extras
+                start = perf_counter()
+                terrain = [torch.from_numpy(wave.voxels(self.terrain_radius))]
+                if self.multiscale:
+                    terrain.append(torch.from_numpy(wave.multiscale()))
+                frontier = routes, torch.cat((rows, *terrain), -1), extras
+                self.profile["terrain_encode_s"] += perf_counter() - start
             ticks, outcomes = wave.status()
             resets = np.flatnonzero(running & (outcomes != -2))
             if len(resets):
@@ -442,7 +449,7 @@ class FragmentCollector:
                 self.profile["sampling_inputs_s"] += perf_counter() - start
                 start = perf_counter()
                 terrain = hasattr(actor, "terrain_radius")
-                inputs = rows[ids] if terrain else rows[ids,:combat_width]
+                inputs = rows[ids, :combat_width + getattr(actor, "voxels", 0)]
                 if self.fast_sample and actor.arm == "D" and not terrain:
                     sizes = self.spec.sizes
                     logits = actor.policy.output(actor.policy.encoder(inputs[:, LEGACY_WIDTH:-sizes[6]]))

@@ -17,7 +17,9 @@ final class V2Policy {
     private final Deque<History> history = new ArrayDeque<>();
     final int[] yaw, pitch, sizes;
     final int cap, depth, terrainRadius, terrainWidth;
-    private final Layer first, second, output, terrainHidden, terrainOutput;
+    final boolean multiscale;
+    private final int localWidth;
+    private final Layer first, second, output, terrainHidden, terrainOutput, supportHidden, supportOutput;
     private long now;
     private int remaining;
     private float[] features;
@@ -70,17 +72,25 @@ final class V2Policy {
         int extension = in.read();
         if (extension == -1) {
             terrainRadius = -1;
-            terrainWidth = 0;
+            terrainWidth = localWidth = 0;
+            multiscale = false;
+            supportHidden = supportOutput = null;
             terrainHidden = terrainOutput = null;
         } else {
-            if (extension != 'T' || in.readUnsignedByte() != 'R' || in.readUnsignedByte() != 'N'
-                    || in.readUnsignedByte() != '1') throw new IOException("Unknown sustained V2 policy extension");
+            if (extension != 'T' || in.readUnsignedByte() != 'R' || in.readUnsignedByte() != 'N') throw new IOException("Unknown sustained V2 policy extension");
+            int version = in.readUnsignedByte();
+            if (version != '1' && version != '2') throw new IOException("Unknown terrain version");
+            multiscale = version == '2';
             terrainRadius = in.readInt();
             if (terrainRadius < 0 || terrainRadius > 8) throw new IOException("Invalid terrain radius");
             int side = 2 * terrainRadius + 1;
-            terrainWidth = 3 + 10 * side * side;
-            terrainHidden = new Layer(in, terrainWidth, 32);
+            if (multiscale && terrainRadius != 2) throw new IOException("Invalid multiscale radius");
+            localWidth = 3 + 10 * side * side;
+            terrainWidth = localWidth + (multiscale ? TerrainSupport.WIDTH : 0);
+            terrainHidden = new Layer(in, localWidth, 32);
             terrainOutput = new Layer(in, 32, Arrays.stream(sizes).sum());
+            supportHidden = multiscale ? new Layer(in, TerrainSupport.WIDTH, 32) : null;
+            supportOutput = multiscale ? new Layer(in, 32, Arrays.stream(sizes).sum()) : null;
             if (in.read() != -1) throw new IOException("Trailing sustained V2 policy data");
         }
     }
@@ -164,6 +174,11 @@ final class V2Policy {
         return patch;
     }
 
+    void encodeSupport(float[] patch, double x, double y, double z, double[] opponent,
+                       TerrainSupport.Columns columns) {
+        if (multiscale) TerrainSupport.encode(patch, localWidth, x, y, z, opponent, columns);
+    }
+
     float[] withTerrain(float[] base, float[] patch) {
         if (patch.length != terrainWidth) throw new IllegalArgumentException("Incorrect terrain patch size");
         float[] values = Arrays.copyOf(base, base.length + patch.length);
@@ -176,7 +191,12 @@ final class V2Policy {
         if (terrainWidth > 0) {
             int base = CURRENT + HISTORY * depth;
             if (values.length != base + terrainWidth) throw new IllegalArgumentException("Missing terrain patch");
-            float[] residual = terrainOutput.apply(terrainHidden.apply(Arrays.copyOfRange(values, base, values.length), true), false);
+            float[] residual = terrainOutput.apply(terrainHidden.apply(Arrays.copyOfRange(values, base, base + localWidth), true), false);
+            if (multiscale) {
+                float[] support = supportOutput.apply(supportHidden.apply(
+                        Arrays.copyOfRange(values, base + localWidth, values.length), true), false);
+                for (int i = 0; i < residual.length; i++) residual[i] += support[i];
+            }
             for (int i = 0; i < logits.length; i++) logits[i] += residual[i];
         }
         int attack = 0;

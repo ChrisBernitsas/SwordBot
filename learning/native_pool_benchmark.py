@@ -24,7 +24,8 @@ from physics.combat_rules import VANILLA
 def run(args):
     resume = read_resume(args.source)
     cut = torch.load(args.resident_bundle,weights_only=True,map_location="cpu") if args.resident_bundle else None
-    initial, peer = cut["lineages"] if cut else resume.states[:2]
+    lineages = cut["lineages"] if cut else resume.states[:2]
+    initial, peer = lineages[args.lineage], lineages[1-args.lineage]
     archives = {k:Path(v) for k,v in cut["published"].items()} if cut else {}
     from learning.native_pool_league import hydrate_weights
 
@@ -35,16 +36,25 @@ def run(args):
         return
     frozen = {label: load_snapshot(data) for label, data in references().items()}
     learner = Lineage(initial["seed"], spec, initial["critic"], 1, 1, 1)
+    from learning.terrain_actor import attach_multiscale, attach_terrain
+    from physics.terrain_observation import MULTISCALE_SCHEMA
+
+    terrain = initial.get("terrain")
+    if terrain:
+        attach_terrain(learner, terrain["radius"])
+        if terrain["schema"] == MULTISCALE_SCHEMA:
+            attach_multiscale(learner)
     learner.restore(initial)
     opponent = hydrate_weights(peer,spec)
     configure = None
     if args.curriculum_stage is not None:
         from learning.bedwars_terrain_curriculum import TerrainCurriculum
-        from learning.terrain_actor import attach_terrain
-
-        attach_terrain(learner,args.terrain_radius)
-        configure = TerrainCurriculum(args.curriculum_stage,enchants=args.enchanted_kits,
-                                       p4_script_weight=args.p4_script_weight)
+        if not terrain:
+            attach_terrain(learner,args.terrain_radius)
+        configure = TerrainCurriculum(args.curriculum_stage, enchants=args.enchanted_kits,
+                                      p4_script_weight=args.p4_script_weight, elongated=args.elongated)
+    if args.multiscale_terrain and learner.actor.multiscale is None:
+        attach_multiscale(learner)
     if args.backend == "parity":
         check_shards(args,resume,learner,opponent,frozen)
         return
@@ -55,7 +65,7 @@ def run(args):
                     unbreakable_equipment=args.unbreakable_equipment)
     schedule = PoolLeague(learner.actor, frozen, opponents, width=args.width, seed=409141, peer=opponent,
                           world_for=bridge_world if args.world == "bridge" else None, mixed=args.league_mix,
-                          configure=configure,combat_rules=rules)
+                          configure=configure,combat_rules=rules,cps_profile=args.cps_profile)
     pool = (FragmentCollector(args.library, learner.actor, args.width, schedule, profile=profile, fast_sample=not args.torch_sampling, native_history=not args.python_history,
                               batch_multinomial=not args.scalar_multinomial)
             if args.backend == "pool" else None)
@@ -68,7 +78,8 @@ def run(args):
                                    native_history=not args.python_history, worker_threads=args.worker_threads,
                                    direct=not args.copy_output, batch_multinomial=not args.scalar_multinomial,
                                    mixed=args.league_mix, peer=opponent if args.resident_bundle else None,
-                                   configure=configure, initial_archives=archives, combat_rules=rules)
+                                   configure=configure, initial_archives=archives, combat_rules=rules,
+                                   cps_profile=args.cps_profile, lineage=args.lineage)
         profile["initialization_s"] = perf_counter()-started
     first_setup = profile.get("initialization_s", 0.)
     profile.clear()
@@ -110,7 +121,9 @@ def run(args):
             print(json.dumps(dict(backend=args.backend, repeat=step, width=args.width, threads=args.threads,
                                   world=args.world, curriculum_stage=args.curriculum_stage, workers=args.workers if sharded else 1,
                                   ticks=ticks, completed=len(completed), collection_s=collection, ppo_s=ppo,
-                                  ticks_per_s=ticks/(collection+ppo), profile=profile, rss_mib=peak_mib(),
+                                  ticks_per_s=ticks/(collection+ppo),
+                                  decisions_per_s=(args.width*args.length)/(collection+ppo) if pool or sharded else None,
+                                  profile=profile, rss_mib=peak_mib(),
                                   cache_loads=opponents.loads, active_archives=len(selected),
                                   cold_pool_setup_s=first_setup if not step else None,
                                   wins=sum(b["win"] for b in completed),
@@ -227,6 +240,10 @@ def main():
     p.add_argument("--artifact-root",type=Path,help="directory containing shared local frozen references")
     p.add_argument("--resident-bundle",type=Path,help="use the actor, critic and optimizer state from a resident cut")
     p.add_argument("--curriculum-stage",type=int,choices=range(4))
+    p.add_argument("--multiscale-terrain",action="store_true")
+    p.add_argument("--elongated",action="store_true")
+    p.add_argument("--cps-profile",choices=("legacy","wide"))
+    p.add_argument("--lineage",type=int,choices=(0,1),default=0)
     p.add_argument("--unbreakable-equipment",action="store_true")
     p.add_argument("--synchronize-blocking",action="store_true")
     p.add_argument("--enchanted-kits",action="store_true")
@@ -243,6 +260,8 @@ def main():
         p.error("kit and P4 overrides require a terrain curriculum and a positive weight")
     if (args.unbreakable_equipment or args.synchronize_blocking) and args.backend not in ("pool","shards"):
         p.error("equipment-rule benchmarking requires the resident collector")
+    if (args.multiscale_terrain or args.elongated) and args.curriculum_stage is None:
+        p.error("multiscale and elongated benchmarks require a terrain curriculum")
     if args.resident_bundle and args.backend == "parity":
         p.error("the legacy parity mode uses the source bundle")
     if args.artifact_root:

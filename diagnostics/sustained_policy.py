@@ -31,18 +31,22 @@ def export(checkpoint):
                 raise ValueError(f"Invalid sustained V2 tensor {layer}.{suffix}")
             parts.append(struct.pack(f">{value.numel()}f", *value.flatten().tolist()))
     if terrain := data.get("terrain"):
-        from physics.terrain_observation import VOXEL_SCHEMA, voxel_width
+        from physics.terrain_observation import MULTISCALE_SCHEMA, MULTISCALE_WIDTH, VOXEL_SCHEMA, voxel_width
 
         radius = terrain["radius"]
-        if terrain["schema"] != VOXEL_SCHEMA:
+        multiscale = terrain["schema"] == MULTISCALE_SCHEMA
+        if terrain["schema"] not in (VOXEL_SCHEMA, MULTISCALE_SCHEMA) or (multiscale and radius != 2):
             raise ValueError("Unsupported managed terrain observation schema")
-        parts.append(struct.pack(">4si", b"TRN1", radius))
-        for name, shape in (("0.weight", (32,voxel_width(radius))), ("0.bias", (32,)),
-                            ("2.weight", (sum(spec.sizes),32)), ("2.bias", (sum(spec.sizes),))):
-            value = state[f"residual.{name}"]
-            if value.shape != shape or value.dtype != torch.float32 or not torch.isfinite(value).all():
-                raise ValueError(f"Invalid terrain residual tensor {name}")
-            parts.append(struct.pack(f">{value.numel()}f", *value.flatten().tolist()))
+        parts.append(struct.pack(">4si", b"TRN2" if multiscale else b"TRN1", radius))
+        for branch, width in (("residual", voxel_width(radius)), ("multiscale", MULTISCALE_WIDTH)):
+            if branch == "multiscale" and not multiscale:
+                break
+            for name, shape in (("0.weight", (32, width)), ("0.bias", (32,)),
+                                ("2.weight", (sum(spec.sizes), 32)), ("2.bias", (sum(spec.sizes),))):
+                value = state[f"{branch}.{name}"]
+                if value.shape != shape or value.dtype != torch.float32 or not torch.isfinite(value).all():
+                    raise ValueError(f"Invalid terrain residual tensor {branch}.{name}")
+                parts.append(struct.pack(f">{value.numel()}f", *value.flatten().tolist()))
     elif any(key.startswith("residual.") for key in state):
         raise ValueError("Terrain residual requires an observation manifest")
     return b"".join(parts)

@@ -19,7 +19,8 @@ def main():
     run = args.run
     if not (run/"config.json").is_file():
         parser.exit(1,f"No run configuration at {run}. Check {run}.launch.log.\n")
-    if not json.loads((run/"config.json").read_text()).get("elongated_overnight"):
+    config = json.loads((run/"config.json").read_text())
+    if not config.get("elongated_overnight"):
         parser.exit(1,f"{run} is not an elongated terrain run.\n")
     recent = deque(maxlen=50)
     gates, latest, updates = [], {}, {}
@@ -54,7 +55,7 @@ def main():
     if recent:
         elapsed = (finished or recent[-1])["seconds"]
         rate = median(r["decisions_per_second"] for r in recent)
-        print(f"Update {recent[-1]['iteration']:,} | {elapsed/3600:.2f}/8 h | {rate:,.0f} recent decisions/s")
+        print(f"Update {recent[-1]['iteration']:,} | {elapsed/3600:.2f}/{config['seconds']/3600:g} h | {rate:,.0f} recent decisions/s")
     for label in "AB":
         if label in updates:
             row = updates[label]

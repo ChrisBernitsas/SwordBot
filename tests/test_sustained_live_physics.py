@@ -54,7 +54,13 @@ class LiveSustainedParityTests(unittest.TestCase):
                 check_parity(cps=cps)
 
 
+    def test_export_multiscale_residual(self):
+        self.terrain_parity(multiscale=True)
+
     def test_export_terrain_residual(self):
+        self.terrain_parity(multiscale=False)
+
+    def terrain_parity(self, *, multiscale):
         import torch
         from learning.combat_space import CombatSpec
         from learning.sustained_v2 import new_actor
@@ -63,10 +69,13 @@ class LiveSustainedParityTests(unittest.TestCase):
         spec = CombatSpec(3,30,10)
         with torch.random.fork_rng(devices=[]), TemporaryDirectory() as directory:
             torch.manual_seed(2501)
-            actor = TerrainActor(new_actor(spec),2)
+            actor = TerrainActor(new_actor(spec), 2, multiscale=multiscale)
             with torch.no_grad():
                 actor.residual[-1].weight.uniform_(-.1,.1)
                 actor.residual[-1].bias.uniform_(-.1,.1)
+                if multiscale:
+                    actor.multiscale[-1].weight.uniform_(-.1,.1)
+                    actor.multiscale[-1].bias.uniform_(-.1,.1)
             checkpoint = Path(directory)/"terrain-test.pt"
             torch.save(terrain_manifest(dict(schema=spec.manifest(),actor=actor.state_dict()),actor),checkpoint)
             check_parity(checkpoint,cps=12)
@@ -150,6 +159,12 @@ def check_parity(checkpoint=None, *, cps=30):
                     for cz in range(z-radius, z+radius+1)
                     for cy in range(y-2, y+3))
                 data[-1] += struct.pack(">3d", *feet) + cells
+                if model.multiscale is not None:
+                    boxes = (((-30000, -30000, -30000, 30000, world.height, 30000),)
+                             if isinstance(world, FlatGround) else
+                             tuple((*box.minimum, *box.maximum) for box in world.solids))
+                    data[-1] += struct.pack(">3di", *remote.feet, len(boxes))
+                    data[-1] += b"".join(struct.pack(">6i", *box) for box in boxes)
                 combat = torch.cat((combat,patch))
             expected.append((combat,logits,choices))
             game.submit(player, obs, client, features, tuple(choices), 0.)

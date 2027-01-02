@@ -70,6 +70,8 @@ The [CompMC terrain checkpoint comparison](COMPMC-TERRAIN-CHECKPOINTS.md) docume
 
 The [long-start checkpoint and terrain audit](CHECKPOINT-BEHAVIOR-AND-TERRAIN.md) records matched 6–20-block approaches, sprint reset evidence, an elongated course with Python/native cutoff parity, recorder interoperability and the next multiscale observation plan.
 
+The [opt-in multiscale terrain upgrade](MULTISCALE-TERRAIN.md) preserves the radius-two grid, adds client-visible near and far support around both players, and migrates A-low245/B-low245 with neutral initial logits. The matched working pilot and independently gated overnight launcher are separate from the original radius-two launcher.
+
 ## 4. Environment
 - The current benchmark host reports Mac16,1, Apple M4 (4 performance and 6 efficiency cores), 24 GiB, macOS, arm64. The original handoff described an M4 Pro.
 - Java: Zulu 8 (x86_64, 1.8.0_502), an Oracle arm64 1.8 browser-plugin JRE (server.sh currently picks this one and

@@ -90,3 +90,50 @@ inline ClippedMove move(const Terrain& terrain, const Vec& p, Vec request, bool 
     return result;
 }
 }
+
+namespace swordbot {
+constexpr int MULTISCALE_WIDTH = 536;
+
+inline float* support_anchor(const Terrain& terrain, const Vec& feet, float* row) {
+    constexpr int directions[8][2] = {{0,-1},{1,-1},{1,0},{1,1},{0,1},{-1,1},{-1,0},{-1,-1}};
+    const int x = std::floor(feet[0]), y = std::floor(feet[1]), z = std::floor(feet[2]);
+    // Simulator terrain is fully loaded static geometry.
+    const auto top = [&](int cx, int cz) {
+        if (!terrain.enabled) return std::min(y + 4, static_cast<int>(std::ceil(terrain.height)));
+        int highest = y - 8;
+        for (const auto& p : terrain.platforms)
+            if (p.x_min <= cx && cx < p.x_max && p.z_min <= cz && cz < p.z_max && p.y_min < y+4)
+                highest = std::max(highest, std::min(y+4, p.y_max));
+        return highest;
+    };
+    const auto point = [&](int surface) {
+        *row++ = 1.f;
+        *row++ = surface > y-8;
+        *row++ = surface > y-8 ? (surface-y)*.125f : 0.f;
+    };
+    *row++ = 1.f;
+    point(top(x, z));
+    for (const auto& direction : directions) {
+        auto* edge = row;
+        *row++ = 1.f;
+        *row++ = 0.f;
+        *row++ = 0.f;
+        const auto sample = [&](int step) {
+            const int stride = direction[0] && direction[1] ? (181*step+128)/256 : step;
+            return top(x+direction[0]*stride, z+direction[1]*stride);
+        };
+        for (int step=1; step<=16; ++step) {
+            const bool keep = step==2 || step==4 || step==6 || step==8 || step==12 || step==16;
+            if (!keep && edge[1]) continue;
+            const int surface = sample(step);
+            if (keep) point(surface);
+            if (!edge[1] && surface < y-1) {
+                edge[0] = step * .0625f;
+                edge[1] = 1.f;
+            }
+        }
+        for (int step : {24,32,48,64}) point(sample(step));
+    }
+    return row;
+}
+}

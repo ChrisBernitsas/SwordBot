@@ -34,6 +34,12 @@ class NativePoolTest(unittest.TestCase):
         return job
 
     def test_reset_and_parked_fragment_match_complete_python_games(self):
+        self.compare_fragments(multiscale=False)
+
+    def test_multiscale_fragment_matches_python_trajectory(self):
+        self.compare_fragments(multiscale=True)
+
+    def compare_fragments(self, *, multiscale):
         from learning.combat_space import CombatSpec
         from learning.native_pool import ArenaAssignment, FragmentCollector
         from learning.nextgen_rollout import Game, play_cohort
@@ -49,9 +55,21 @@ class NativePoolTest(unittest.TestCase):
             job = replace(job_fn(i, episode), rtt=((7, 96), (56, 143)))
             caps = ((6, 12, 30)[(i + episode) % 3], (4, 10, 20)[(i + 2*episode) % 3])
             rules = EXPERIMENTAL_HYPIXEL if (i + episode) % 2 else VANILLA
-            return Game(job, actor, {}, other=actor, training=True, measure=False, combat_rules=rules), caps
+            terrain = {}
+            if multiscale:
+                from physics.terrain import elongated_platform
+                world, spawns = elongated_platform(distance=4, edge_margins=(1.2, 1.8),
+                                                   rotated=(i + episode) % 2 == 0)
+                terrain = dict(terrain=world, terrain_spawns=spawns)
+            return Game(job, actor, {}, other=actor, training=True, measure=False, combat_rules=rules, **terrain), caps
 
         actor = new_actor(CombatSpec(3, 30, history=10))
+        if multiscale:
+            from learning.terrain_actor import TerrainActor
+
+            actor = TerrainActor(actor, 2, multiscale=True)
+            with torch.no_grad():
+                actor.multiscale[-1].weight.uniform_(-.1, .1)
 
         def assignment(i, episode):
             g, caps = game(i, episode)

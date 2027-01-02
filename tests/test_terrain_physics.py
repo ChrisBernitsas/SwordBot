@@ -15,7 +15,7 @@ from physics.movement import ClientMovement, MovementInput, step_movement
 from physics.native_event_wave import Command, Deadline, EventWave, NativeEnd, PacketKind, WaveInputs, WaveStage, Fixture, build
 from physics.targeting import ClientTarget, ClientView, PickKind, pick_player
 from physics.terrain import BlockVolume, Platform, Terrain, bridge_arena, elongated_platform
-from physics.terrain_observation import floor_patch
+from physics.terrain_observation import floor_patch, multiscale_support
 from test_native_combat_physics import reference, packet_native
 
 MS = 1_000_000
@@ -318,7 +318,10 @@ class NativeTerrainTest(unittest.TestCase):
             except ModuleNotFoundError:
                 rows = None
             if rows is not None:
-                self.assertEqual(rows[0].tolist(), list(floor_patch(arena, tuple(requests[0].local.position), 2).values))
+                own = tuple(requests[0].local.position)
+                remote = tuple(requests[0].remote.feet)
+                self.assertEqual(rows[0].tolist(), list(floor_patch(arena, own, 2).values))
+                self.assertEqual(wave.multiscale()[0].tolist(), list(multiscale_support(arena, own, remote)))
             wave.submit((Command * 1)(command))
             n, _ = wave.ready(1)
             self.assertEqual(n, 1)

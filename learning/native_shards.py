@@ -16,7 +16,7 @@ from learning.nextgen_pilot import references
 from learning.sustained_resume import read_resume
 from physics.combat_rules import VANILLA
 from physics.native_event_wave import LEGACY_WIDTH
-from physics.terrain_observation import voxel_width
+from physics.terrain_observation import MULTISCALE_SCHEMA
 
 TIME_TENSORS = frozenset(("features","critic_inputs","choices","log_probs","rewards","terminal"))
 TENSORS = tuple(f.name for f in fields(Fragment) if f.name not in ("ticks","completed","truncations"))
@@ -25,7 +25,7 @@ TENSORS = tuple(f.name for f in fields(Fragment) if f.name not in ("ticks","comp
 def storage(actor, width, length, workers):
     size = LEGACY_WIDTH + actor.spec.features + actor.spec.sizes[6]
     if hasattr(actor, "terrain_radius"):
-        size += voxel_width(actor.terrain_radius)
+        size += actor.voxels
     batch = (width//workers, length)
     forms = ((batch+(size,), torch.float32), (batch+(3,), torch.float32),
              (batch+(len(actor.spec.sizes),),torch.int64), (batch,torch.float32),
@@ -35,19 +35,21 @@ def storage(actor, width, length, workers):
             for name,(shape,dtype) in zip(TENSORS,forms,strict=True)}
 
 
-def worker(link, source, library, width, shard, shards, learner_state, buffers, native_history, threads, direct, lineage, seed, mixed, peer_state, batch_multinomial, initial_archives, combat_rules, configure, learner_radius, peer_radius, cps_profile):
+def worker(link, source, library, width, shard, shards, learner_state, buffers, native_history, threads, direct, lineage, seed, mixed, peer_state, batch_multinomial, initial_archives, combat_rules, configure, learner_terrain, peer_terrain, cps_profile):
     try:
         torch.set_num_threads(threads)
         run = read_resume(source)
         own, other = run.states[lineage],run.states[1-lineage]
         _, actor = load_actor(source/f'v2-{own["seed"]}-{own["ticks"]:09d}.pt', None)
         _, peer = load_actor(source/f'v2-{other["seed"]}-{other["ticks"]:09d}.pt', actor.spec)
-        if learner_radius is not None or peer_radius is not None:
-            from learning.terrain_actor import TerrainActor
-            if learner_radius is not None:
-                actor = TerrainActor(actor, learner_radius)
-            if peer_radius is not None:
-                peer = TerrainActor(peer, peer_radius)
+        from learning.terrain_actor import TerrainActor
+
+        if learner_terrain is not None:
+            actor = TerrainActor(actor, learner_terrain["radius"],
+                                 multiscale=learner_terrain["schema"] == MULTISCALE_SCHEMA)
+        if peer_terrain is not None:
+            peer = TerrainActor(peer, peer_terrain["radius"],
+                                multiscale=peer_terrain["schema"] == MULTISCALE_SCHEMA)
         frozen = {k:load_snapshot(v) for k,v in references().items()}
         archive = ActiveArchive({**run.archive, **initial_archives}, actor.spec, 40819)
         archive.rotate()
@@ -115,7 +117,10 @@ class ShardedCollector:
                 process = context.Process(target=worker,args=(child,source,library,width//workers,i,
                                           workers,self.state,local,native_history,worker_threads,direct,
                                           lineage,seed,mixed,self.peer_state,batch_multinomial,initial_archives or {},combat_rules,
-                                          configure,getattr(actor,"terrain_radius",None),getattr(peer,"terrain_radius",None),cps_profile))
+                                          configure,
+                                          actor.terrain_manifest() if hasattr(actor, "terrain_radius") else None,
+                                          peer.terrain_manifest() if hasattr(peer, "terrain_radius") else None,
+                                          cps_profile))
                 process.start()
                 child.close()
                 self.processes.append((process,parent))

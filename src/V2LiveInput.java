@@ -19,6 +19,7 @@ import net.minecraft.network.play.server.S14PacketEntity;
 import net.minecraft.network.play.server.S18PacketEntityTeleport;
 import net.minecraft.network.play.server.S19PacketEntityHeadLook;
 import net.minecraft.util.BlockPos;
+import net.minecraft.world.chunk.Chunk;
 
 /** Observe only the bot's client. Packet feedback follows the ordinary handler on its task queue. */
 final class V2LiveInput extends ChannelInboundHandlerAdapter {
@@ -220,9 +221,26 @@ final class V2LiveInput extends ChannelInboundHandlerAdapter {
         if (policy.terrainWidth == 0) return combat;
         float[] patch = policy.terrainPatch(own.posX, own.posY, own.posZ, (x, y, z) -> {
             BlockPos pos = new BlockPos(x, y, z);
+            if (policy.multiscale) {
+                if (y < 0 || y >= 256) return 1;
+                Chunk chunk = mc.theWorld.getChunkFromChunkCoords(x >> 4, z >> 4);
+                if (chunk.isEmpty()) return 0;
+                return chunk.getBlock(x & 15, y, z & 15).isFullCube() ? 2 : 1;
+            }
             if (!mc.theWorld.isBlockLoaded(pos)) return 0;
             return mc.theWorld.getBlockState(pos).getBlock().isFullCube() ? 2 : 1;
         });
+        if (policy.multiscale) {
+            policy.encodeSupport(patch, own.posX, own.posY, own.posZ,
+                    new double[] {remote.posX, remote.posY, remote.posZ}, (x, z, minY, maxY) -> {
+                // The 1.8.9 client provider reports chunkExists even for its EmptyChunk sentinel.
+                Chunk chunk = mc.theWorld.getChunkFromChunkCoords(x >> 4, z >> 4);
+                if (chunk.isEmpty()) return TerrainSupport.UNKNOWN;
+                for (int y = Math.min(255, maxY); y >= Math.max(0, minY); y--)
+                    if (chunk.getBlock(x & 15, y, z & 15).isFullCube()) return y + 1;
+                return minY;
+            });
+        }
         return policy.withTerrain(combat, patch);
     }
 }

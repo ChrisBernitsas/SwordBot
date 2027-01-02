@@ -27,6 +27,20 @@ public final class V2PolicyFixture {
                     data.readFully(world);
                     float[] voxels = policy.terrainPatch(x, y, z, (cx, cy, cz) ->
                             world[((cx - bx + radius) * width + cz - bz + radius) * 5 + cy - by + 2]);
+                    if (policy.multiscale) {
+                        double[] remote = {data.readDouble(), data.readDouble(), data.readDouble()};
+                        int[][] boxes = new int[data.readInt()][6];
+                        for (int[] box : boxes)
+                            for (int i = 0; i < box.length; i++) box[i] = data.readInt();
+                        policy.encodeSupport(voxels, x, y, z, remote, (cx, cz, minY, maxY) -> {
+                            int highest = minY;
+                            for (int cy = minY; cy <= maxY; cy++)
+                                for (int[] box : boxes)
+                                    if (box[0] <= cx && cx < box[3] && box[1] <= cy
+                                            && cy < box[4] && box[2] <= cz && cz < box[5]) highest = cy+1;
+                            return highest;
+                        });
+                    }
                     encoded = policy.withTerrain(encoded, voxels);
                 }
                 float[] logits = policy.logits(encoded);

@@ -22,7 +22,8 @@ from learning.nextgen_pilot import evaluation_jobs, references
 from learning.nextgen_rollout import play_cohort
 from learning.bedwars_terrain_curriculum import TerrainCurriculum
 from learning import elongated_overnight as elongated
-from learning.terrain_actor import attach_terrain, terrain_manifest
+from learning.terrain_actor import attach_multiscale, attach_terrain, terrain_manifest
+from physics.terrain_observation import MULTISCALE_SCHEMA
 from learning.terrain_overnight import GATE_SEED, GateState, OvernightReviews
 from learning.sustained_overnight import AuditGame
 from learning.sustained_resume import digest, read_resume
@@ -157,6 +158,8 @@ def main():
     p.add_argument("--cps-profile", choices=("legacy", "wide"),
                    help="compare independent rolling cap distributions, including on reference opponents")
     p.add_argument("--terrain-radius",type=int,default=2)
+    p.add_argument("--multiscale-terrain", action="store_true",
+                   help="append client-visible support and elevation to a radius-two actor")
     p.add_argument("--terrain-limit",type=int,default=1800)
     p.add_argument("--p4-script-weight",type=int,default=1)
     p.add_argument("--enchanted-kits",action="store_true")
@@ -200,13 +203,15 @@ def main():
         p.error("use a positive P4 weight and an explicit terrain curriculum stage for overrides")
     if a.enchanted_kits and a.terrain_stage is None:
         p.error("enchanted kits require an explicit terrain curriculum stage")
-    pilot_decisions = 30_001_152
+    overnight_pilot = 30_001_152
+    pilot_decisions = a.decisions if a.elongated_overnight and a.decisions is not None else overnight_pilot
     if a.elongated_overnight and (
             a.terrain_stage != 1 or a.terrain_stage_b is not None or a.stage_gate_references or a.terrain_panel
             or a.edge_mix or a.edge_mix_b or a.profile != "vanilla" or a.cps_profile != "wide"
             or not a.synchronize_blocking or not a.unbreakable_equipment or not a.resident_source
-            or a.width != 1536 or a.length != 32 or a.decisions is not None
-            or a.seconds > 28_800 or a.iterations*a.width*a.length <= pilot_decisions):
+            or a.width != 1536 or a.length != 32
+            or not a.width <= pilot_decisions <= overnight_pilot
+            or a.seconds > 28_800 or (a.decisions is None and a.iterations*a.width*a.length <= pilot_decisions)):
         p.error("elongated overnight mode requires the vanilla terrain pilot configuration and an 8 h maximum")
     configure = (None if a.terrain_stage is None else
                  TerrainCurriculum(a.terrain_stage,a.terrain_limit,a.enchanted_kits,a.p4_script_weight,edge_mix=a.edge_mix,
@@ -227,7 +232,10 @@ def main():
     if a.output.exists():
         p.error("use a new output directory")
     torch.set_num_threads(a.threads)
-    validate_library(a.library)
+    library = validate_library(a.library)
+    if a.multiscale_terrain and (configure is None or a.terrain_radius != 2
+                                 or not hasattr(library, "swordbot_wave_multiscale")):
+        p.error("multiscale requires stage terrain, radius two, and a rebuilt native library")
     resume = read_resume(a.source)
     prior_archive = {}
     if a.resident_source is None:
@@ -254,6 +262,8 @@ def main():
             p.error("resident and sustained lineage seeds differ")
         weights = [(s, hydrate_weights(s, None)) for s in states]
     for state,_ in weights:
+        if state.get("terrain", {}).get("schema") == MULTISCALE_SCHEMA and not a.multiscale_terrain:
+            p.error("multiscale checkpoints require --multiscale-terrain")
         if "terrain" in state and (configure is None or state["terrain"]["radius"] != a.terrain_radius):
             p.error("terrain continuations require an explicit stage and the checkpoint's observation radius")
     if a.decisions is not None and (a.decisions < a.width or a.decisions % a.width):
@@ -272,9 +282,9 @@ def main():
         prior = torch.load(cuts[0],map_location="cpu",weights_only=True)
         resumed = prior["elongated_overnight"]
         previous = json.loads((a.elongated_resume/"config.json").read_text())
-        for key in ("seed","width","length","workers","threads","seconds","iterations","terrain_radius",
-                    "p4_script_weight","terrain_limit","enchanted_kits","checkpoint_every","cps_profile"):
-            if previous[key] != getattr(a,key):
+        for key in ("seed","width","length","workers","threads","seconds","iterations","decisions","terrain_radius",
+                    "p4_script_weight","terrain_limit","enchanted_kits","checkpoint_every","cps_profile","multiscale_terrain"):
+            if previous.get(key, False if key == "multiscale_terrain" else None) != getattr(a,key):
                 p.error(f"resume configuration changed: {key}")
         independent = [elongated.Progress(**state) for state in resumed["lineages"]]
         if resumed["elapsed"] >= a.seconds or not any(s.active for s in independent):
@@ -339,12 +349,17 @@ def main():
         learner = Lineage(state["seed"],actor.spec,state["critic"],1,1,1)
         if "terrain" in state:
             attach_terrain(learner,a.terrain_radius)
+        restored_multiscale = state.get("terrain", {}).get("schema") == MULTISCALE_SCHEMA
+        if restored_multiscale:
+            attach_multiscale(learner)
         learner.restore(state)
         if configure is not None and "terrain" not in state:
             # The new residual has an independent initialization per lineage.
             with torch.random.fork_rng(devices=[]):
                 torch.manual_seed(state["seed"])
                 attach_terrain(learner,a.terrain_radius)
+        if a.multiscale_terrain and not restored_multiscale:
+            attach_multiscale(learner)
         learners.append(learner)
         if a.resident_source and not resumed:
             name = f"{label}223" if int(state["ticks"] / 1e6 + .5) == 223 else f"{label}-source"
@@ -448,7 +463,7 @@ def main():
                     if decision == "advance" or not independent[i].active:
                         pools[i].close()
                         pools[i] = None
-                        if independent[i].active and not stopping():
+                        if independent[i].active and max(counters) < target and not stopping():
                             line_seeds[i] = (arena_seed << 64) + (iteration << 2) + i
                             pools[i] = open_pool(i)
             directory = a.output/"gates"/f"round-{iteration:05d}"

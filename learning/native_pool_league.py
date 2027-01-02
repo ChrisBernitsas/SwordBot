@@ -191,7 +191,9 @@ def hydrate_actor_state(weights, spec, terrain=None):
     if terrain is not None:
         from learning.terrain_actor import TerrainActor
 
-        actor = TerrainActor(actor, terrain["radius"])
+        from physics.terrain_observation import MULTISCALE_SCHEMA
+
+        actor = TerrainActor(actor, terrain["radius"], multiscale=terrain["schema"] == MULTISCALE_SCHEMA)
         if actor.terrain_manifest() != terrain:
             raise ValueError("unsupported terrain checkpoint observation schema")
     actor.load_state_dict(weights)

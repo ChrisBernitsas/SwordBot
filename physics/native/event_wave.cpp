@@ -1521,6 +1521,16 @@ int swordbot_wave_voxels(const Wave* wave, int radius, float* output, std::size_
     return 1;
 }
 
+int swordbot_wave_multiscale(const Wave* wave, float* output, std::size_t count) {
+    if (count != wave->requests.size()) return 0;
+    for (const auto& r : wave->requests) {
+        const auto& world = wave->arenas[r.arena].terrain;
+        output = swordbot::support_anchor(world, r.local.position, output);
+        output = swordbot::support_anchor(world, r.remote.feet, output);
+    }
+    return 1;
+}
+
 void swordbot_wave_end_reasons(const Wave* wave, int* output) {
     for (const auto& a : wave->arenas) *output++ = a.combat ? a.combat->end_reason : 0;
 }

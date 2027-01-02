@@ -473,6 +473,9 @@ class EventWave:
         lib.swordbot_wave_floor_patch.restype = Int
         lib.swordbot_wave_voxels.argtypes = lib.swordbot_wave_floor_patch.argtypes
         lib.swordbot_wave_voxels.restype = Int
+        if hasattr(lib, "swordbot_wave_multiscale"):
+            lib.swordbot_wave_multiscale.argtypes = [c.c_void_p, c.POINTER(c.c_float), c.c_size_t]
+            lib.swordbot_wave_multiscale.restype = Int
         lib.swordbot_wave_end_reasons.argtypes = [c.c_void_p, c.POINTER(Int)]
         lib.swordbot_wave_end_reasons.restype = None
         lib.swordbot_wave_ticks.argtypes = [c.c_void_p, c.POINTER(Int)]
@@ -626,6 +629,16 @@ class EventWave:
         if not self.lib.swordbot_wave_voxels(self.handle, radius,
                 rows.ctypes.data_as(c.POINTER(c.c_float)), len(rows)):
             raise RuntimeError("could not encode terrain voxels")
+        return rows
+
+    def multiscale(self):
+        import numpy as np
+        from physics.terrain_observation import MULTISCALE_WIDTH
+
+        rows = np.empty((self._request_count, MULTISCALE_WIDTH), dtype=np.float32)
+        if not self.lib.swordbot_wave_multiscale(self.handle,
+                rows.ctypes.data_as(c.POINTER(c.c_float)), len(rows)):
+            raise RuntimeError("could not encode multiscale terrain")
         return rows
 
     def floor_patches(self, radius):

@@ -92,10 +92,13 @@ class DecisionClient:
         # D's actor never reads legacy features. The common critic still uses that lane.
         values = (*legacy, *frame.values, *frame.attack_mask)
         if hasattr(self.actor, "terrain_radius"):
-            from physics.terrain_observation import voxel_patch
+            from physics.terrain_observation import multiscale_support, voxel_patch
 
-            return (*values, *voxel_patch(self.world, observation.own.movement.position,
-                                          self.actor.terrain_radius))
+            own = observation.own.movement.position
+            local = voxel_patch(self.world, own, self.actor.terrain_radius)
+            if self.actor.multiscale is not None:
+                return (*values, *local, *multiscale_support(self.world, own, observation.opponent.feet))
+            return (*values, *local)
         return values
 
     def action(self, observation, choices):
