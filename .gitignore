@@ -50,3 +50,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 .DS_Store
+
+# Passive recorder archives and incomplete gzip segments
+*.jsonl.gz
+*.jsonl.gz.partial

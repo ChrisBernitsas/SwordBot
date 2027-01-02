@@ -10,6 +10,16 @@ public final class RecordingEvents {
     private final long started = System.nanoTime();
     private long sequence;
     private boolean finished;
+    private int pendingChars;
+    private final int limit;
+
+    public RecordingEvents() { this(Integer.MAX_VALUE); }
+
+    RecordingEvents(int limit) { this.limit = limit; }
+
+    synchronized boolean finishedAndEmpty() { return finished && rows.isEmpty(); }
+
+    synchronized boolean finished() { return finished; }
 
     long elapsedAt(long stamp) {
         return stamp - started;
@@ -17,18 +27,36 @@ public final class RecordingEvents {
 
     public synchronized void add(String type, String fields) {
         if (finished) return;
-        rows.add("{\"type\":\"" + type + "\",\"seq\":" + sequence++
+        if (pendingChars > limit - fields.length() - 256) {
+            append("capture_gap", ",\"reason\":\"queue_limit\"");
+            finish("queue_limit");
+            return;
+        }
+        append(type, fields);
+    }
+
+    private void append(String type, String fields) {
+        String row = "{\"type\":\"" + type + "\",\"seq\":" + sequence++
                 + ",\"elapsed_ns\":" + elapsedAt(System.nanoTime())
-                + ",\"ms\":" + System.currentTimeMillis() + fields + "}\n");
+                + ",\"ms\":" + System.currentTimeMillis() + fields + "}\n";
+        rows.add(row);
+        pendingChars += row.length();
     }
 
     public synchronized void finish(String reason) {
-        add("end", ",\"reason\":\"" + reason + "\"");
+        if (finished) return;
+        append("end", ",\"reason\":\"" + reason + "\"");
         finished = true;
     }
 
     public void drainTo(Writer out) throws IOException {
         String row;
-        while ((row = rows.poll()) != null) out.write(row);
+        while ((row = poll()) != null) out.write(row);
+    }
+
+    private synchronized String poll() {
+        String row = rows.poll();
+        if (row != null) pendingChars -= row.length();
+        return row;
     }
 }

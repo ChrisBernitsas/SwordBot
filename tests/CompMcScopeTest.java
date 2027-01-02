@@ -68,7 +68,8 @@ public final class CompMcScopeTest {
         if (match.recentDeath(3_000_000_010L) || !match.active(arena))
             throw new AssertionError("A same-world round pause must expire without losing match confirmation");
         match.receiveTitle("§cDEFEAT!");
-        if (match.active(arena)) throw new AssertionError("A result title should end match permission");
+        if (match.active(arena) || !"loss".equals(match.outcome()))
+            throw new AssertionError("A result title should end match permission and preserve outcome");
 
         match.receive("Starting duel vs [Member] KDK0 on Antenna...", 11, lobby, own);
         match.receive(announcement, 12, arena, own);
@@ -90,7 +91,7 @@ public final class CompMcScopeTest {
         match.receive("Opponent: therealadbox (20ms)", 48_000_000_001L, arena, own);
         if (!match.active(arena)) throw new AssertionError("Configured opponent was not verified");
         match.receive("TheRealAdbox was killed by LocalPlayer.", 48_000_000_002L, arena, own);
-        if (!match.recentDeath(48_000_000_002L)) throw new AssertionError("Configured opponent death was not detected");
+        if (!match.recentDeath(48_000_000_002L) || !"win".equals(match.outcome())) throw new AssertionError("Configured opponent death was not detected");
         match.select("KDK0");
         if (match.active(arena)) throw new AssertionError("Target change retained match authorization");
     }

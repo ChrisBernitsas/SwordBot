@@ -270,7 +270,10 @@ public class SwordBot {
             }
             return;
         }
-        if (privateDuel != null) privateDuel.observeConnection();
+        if (privateDuel != null) {
+            privateDuel.observeConnection();
+            privateDuel.recordMatch(Recorder.instance());
+        }
         if (privateDuel != null && privateDuel.active()) {
             try {
                 String reason = privateDuel.endReason();
@@ -456,6 +459,7 @@ public class SwordBot {
         }
         int[] a = model.choose(model.logits(features), draws);
         hud.request(a);
+        int[] requested = recorder != null && recorder.unifiedRecording() ? a.clone() : null;
         float pitch = own.rotationPitch;
         own.setAngles(model.yaw[a[0]], -model.pitch[a[1]]);
         if (duel != null && (a[6] > 0 || a[8] != 0)) {
@@ -466,8 +470,13 @@ public class SwordBot {
         }
         model.remember(a, pitch, own.rotationPitch);
         if (recorder != null) {
-            recorder.policyDecision(policyName, v2Reset, new double[0], features, draws, a, now);
-            v2Reset = false;
+            String name = duel == null ? policyName : duel.modelName();
+            recorder.policyDecision(name, duel == null ? v2Reset : input.firstDecision(),
+                    new double[0], features, draws, a, now);
+            if (requested != null) recorder.modelInput(name, duel == null ? null : CompMcModels.checkpointHash(name),
+                    sampling, now, model.terrainWidth, features, requested, a,
+                    own.rotationYaw, own.rotationPitch, target.getEntityId());
+            if (duel == null) v2Reset = false;
         }
         GameSettings keys = mc.gameSettings;
         hold(keys.keyBindForward, a[2] == 1);

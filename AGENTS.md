@@ -74,6 +74,8 @@ The [opt-in multiscale terrain upgrade](MULTISCALE-TERRAIN.md) preserves the rad
 
 The [multiscale overnight review](MULTISCALE-OVERNIGHT-REVIEW.md) compares the Low245 references, early cuts and endpoints on fresh matched banks. The original radius-two grid drives the clearest safety benefit. The appended inputs change decisions, but the ablations show little consistent competitive benefit on the tested courses. Use the measured bridge gains and the contested-edge recovery limits to plan the next bounded pilot.
 
+The [unified passive recorder](UNIFIED-PASSIVE-RECORDER.md) adds opt-in compressed client terrain, entity, inventory, protocol and policy evidence. Keep CompMC recording scoped to confirmed authorized private duels. Use the localhost fixture and provenance rules before interpreting captures.
+
 ## 4. Environment
 - The current benchmark host reports Mac16,1, Apple M4 (4 performance and 6 efficiency cores), 24 GiB, macOS, arm64. The original handoff described an M4 Pro.
 - Java: Zulu 8 (x86_64, 1.8.0_502), an Oracle arm64 1.8 browser-plugin JRE (server.sh currently picks this one and

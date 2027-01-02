@@ -12,10 +12,16 @@ mkdir -p "$SRC" out
 
 build() { (cd template && ./gradlew clean build); cp template/build/libs/examplemod-1.0.0.jar "$1"; }
 
+UNIFIED=template/src/main/resources/assets/swordbot/unified-recorder
 LICENSE=template/src/main/resources/META-INF/PracticeHacker-MIT.txt
-rm -f "$LICENSE" "$SRC/PracticeHacker.java" "$SRC/SwordBot.java" "$SRC/BotBrain.java" "$SRC/LocalLab.java" "$SRC/TrainedPolicy.java" "$SRC/RollingClicks.java" "$SRC/TerrainSupport.java" "$SRC/V2Policy.java" "$SRC/V2LiveInput.java" "$SRC/CompMcDuel.java" "$SRC/CompMcMatch.java" "$SRC/CompMcModels.java" "$SRC/CombatHud.java" "$SRC/LocalHudLayout.java" "$SRC/WireRate.java" "$SRC/SwordBotSettings.java"
-cp src/Recorder.java src/RecordingEvents.java src/RoundClient.java src/CompMcScope.java "$SRC/"
-if [ "${1:-}" = "--lab" ]; then
+rm -f "$UNIFIED" "$LICENSE" "$SRC/PracticeHacker.java" "$SRC/SwordBot.java" "$SRC/BotBrain.java" "$SRC/LocalLab.java" "$SRC/TrainedPolicy.java" "$SRC/RollingClicks.java" "$SRC/TerrainSupport.java" "$SRC/V2Policy.java" "$SRC/V2LiveInput.java" "$SRC/CompMcDuel.java" "$SRC/CompMcMatch.java" "$SRC/CompMcModels.java" "$SRC/CombatHud.java" "$SRC/LocalHudLayout.java" "$SRC/WireRate.java" "$SRC/SwordBotSettings.java"
+cp src/Recorder.java src/RecordingEvents.java src/UnifiedCapture.java src/CompressedRecording.java src/TerrainSectionEncoding.java src/RoundClient.java src/CompMcScope.java "$SRC/"
+if [ "${1:-}" = "--unified-recorder" ]; then
+  mkdir -p "$(dirname "$UNIFIED")"
+  touch "$UNIFIED"
+  trap 'rm -f "$UNIFIED"' EXIT
+  build out/swordbot-unified-recorder.jar
+elif [ "${1:-}" = "--lab" ]; then
   cp diagnostics/LocalLab.java "$SRC/"
   trap 'rm -f "$SRC/LocalLab.java"' EXIT
   build out/recorder-lab.jar
