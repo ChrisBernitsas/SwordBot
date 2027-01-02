@@ -26,7 +26,7 @@ class KnockbackRedirect:
             return (-forward*sine+lateral*cosine)/norm, (forward*cosine+lateral*sine)/norm
 
         def support(dx, dz):
-            return self.supported(x+dx, y, z+dz)
+            return max(abs(dx), abs(dz)) <= 4 and self.supported(x+dx, y, z+dz)
 
         # The stationary baseline uses the same guard and base fighter.
         dx, dz = direction(*original)

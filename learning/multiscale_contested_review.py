@@ -15,6 +15,9 @@ import torch
 from learning import combat_stage0_review as base
 from learning.bedwars_terrain_curriculum import varied_contested_spawns
 from learning.elongated_overnight import chase
+from learning.combat_stage1_review import edge
+from learning.nextgen_rollout import opponent_for
+from physics.movement import FlatGround
 from learning.knockback_redirect import KnockbackRedirect
 from learning.multiscale_review import ExchangeGame
 from learning.sustained_resume import digest
@@ -26,6 +29,23 @@ COURSES = ("flat", "elongated", "edge", "wide-bridge", "wide-ledge")
 RIVALS = ("A-start", "B-start", "Redirect", "Guard", "HumanReentryLive")
 
 
+def support_query(world):
+    def support(x, y, z):
+        if isinstance(world, FlatGround):
+            return True
+        return any(world.solid_cell(floor(x), floor(y)-depth, floor(z)) for depth in (1, 2))
+    return support
+
+
+def diagnostic_probe(task):
+    def controller(label, seed, world):
+        if label not in ("Redirect", "Guard"):
+            return None
+        return KnockbackRedirect(opponent_for("P4", seed, {}, True), support_query(world),
+                                 redirect=label=="Redirect").act
+    return edge(task, controller_factory=controller)
+
+
 class RecoveryGame(ExchangeGame):
     def __init__(self, job, *args, **kwargs):
         if kwargs.get("outward") is not None:
@@ -35,15 +55,7 @@ class RecoveryGame(ExchangeGame):
         diagnostic = job.rival in ("Redirect", "Guard")
         super().__init__(replace(job, rival="P4") if diagnostic else job, *args, **kwargs)
         if diagnostic:
-            world = self.scheduler.duel._world
-            from physics.movement import FlatGround
-
-            def support(x, y, z):
-                if isinstance(world, FlatGround):
-                    return True
-                return any(world.solid_cell(floor(x), floor(y)-depth, floor(z))
-                           for depth in (1, 2))
-
+            support = support_query(self.scheduler.duel._world)
             self.rival = KnockbackRedirect(self.rival, support, redirect=job.rival=="Redirect").act
             self.job = job
 
@@ -97,11 +109,14 @@ def main():
             if label != rival and (rival not in ("Redirect","Guard") or course in ("edge","elongated"))]
     pursuits = [(label,"sampled",cap,SEED+1000+i,seat,style)
                 for label,cap,i,seat,style in product(models,(6,30),range(6),(0,1),STYLES)]
+    probes = list(product(("Redirect", "Guard", "idle", "inward"), range(192,264), (0,1),
+                          (SEED+3000,), (True,), (False,True)))
     (out/"plan.json").write_text(json.dumps(dict(seed=SEED,pairs=a.pairs,models=models,sha256=hashes,
-        duel_count=sum(2*r[-2] for r in jobs),pursuit_count=len(pursuits)),indent=2)+"\n")
+        duel_count=sum(2*r[-2] for r in jobs),pursuit_count=len(pursuits),probe_count=len(probes)),indent=2)+"\n")
     with ProcessPoolExecutor(a.workers,mp_context=get_context("spawn"),initializer=base.initialize,
         initargs=(models,cfg["artifact_root"],cfg["combat_profiles"]["vanilla"])) as pool:
-        for name, fn, tasks, is_batch in (("duels",fight,jobs,True),("pursuit",chase,pursuits,False)):
+        for name, fn, tasks, is_batch in (("duels",fight,jobs,True),("pursuit",chase,pursuits,False),
+                                             ("diagnostic",diagnostic_probe,probes,False)):
             count = 0
             with (out/f"{name}.jsonl").open("x", buffering=1) as stream:
                 for result in pool.map(fn,tasks,chunksize=1 if is_batch else 8):

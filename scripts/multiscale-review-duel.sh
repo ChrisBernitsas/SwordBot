@@ -15,6 +15,13 @@ case "${1:-}" in
     [[ $# == 1 ]] || exit 2
     flags=()
     if [[ $1 == compmc-install ]]; then flags+=(--install); fi
+    pilot=${SWORDBOT_MULTISCALE_PILOT_MODELS:-out/multiscale-contested-fresh}
+    if [[ -f "$pilot/plan.json" && -f "$pilot/diagnostic.jsonl" ]]; then
+      flags+=(--extra-model A-ms-pilot-control "$pilot/A-control.pt" "A / multiscale pilot, control +12M decisions"
+              --extra-model A-ms-pilot-edge "$pilot/A-contested.pt" "A / multiscale pilot, contested +12M decisions"
+              --extra-model B-ms-pilot-control "$pilot/B-control.pt" "B / multiscale pilot, control +12M decisions"
+              --extra-model B-ms-pilot-edge "$pilot/B-contested.pt" "B / multiscale pilot, contested +12M decisions")
+    fi
     exec "$python" -B -m diagnostics.compmc_duel ${flags[@]+"${flags[@]}"} --model-root ../SwordBot-terrain-fall \
       --extra-model A-ms611 "$models/A-611.pt" "A / multiscale working-best, +30M decisions" \
       --extra-model A-ms2147 "$models/A-2147.pt" "A / multiscale intermediate, +105.5M decisions" \

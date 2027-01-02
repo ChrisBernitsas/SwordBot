@@ -127,7 +127,7 @@ def edge_geometry(i, side, varied=False):
 
 
 @torch.no_grad()
-def edge(task):
+def edge(task, *, controller_factory=None):
     label, i, side, seed, varied, repeat = task
     world, layout, feet, opponent, yaw, raw, axis, direction, distance = edge_geometry(i, side, varied)
     start_yaw = yaw + ((0.,90.,-90.,180.)[(i//2)%4] if varied else 0.)
@@ -143,7 +143,8 @@ def edge(task):
     clock._events = []
     clock._send(Packet(side,False,VelocityUpdate(side,raw)),0)
     client = None
-    if label not in ("idle", "inward"):
+    controller = controller_factory(label, seed+i, world) if controller_factory else None
+    if controller is None and label not in ("idle", "inward"):
         actor = baseline.ACTORS[label]
         baseline.set_cap(actor, 12)
         client = DecisionClient(actor, seed+i, world)
@@ -163,6 +164,8 @@ def edge(task):
             margin = distance - direction*(movement.position[2*axis]-feet[2*axis])
             forward = not varied or not movement.on_ground or margin < 3.
             return DuelAction(MovementInput(forward=forward,sprint=varied and forward),yaw,0.)
+        if controller is not None:
+            return replace(controller(obs), attack_presses=0, attack_held=False)
         values = client.encode(obs,clock.feedback(side))
         choices, _ = sample_actions(client.actor,torch.tensor([values]),[client],True)
         # The opponent is idle. Suppress taps in this isolated recovery probe

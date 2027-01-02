@@ -10,6 +10,7 @@ from statistics import mean, median
 
 from learning.multiscale_review_report import SCORE, records, table
 from learning.terrain_pilot_report import duel_metrics
+from learning.terrain_overnight import recovery_check
 
 
 def recovery(rows):
@@ -23,7 +24,7 @@ def recovery(rows):
                 continue
             if "stable_return_tick" in impulse:
                 stable += 1
-            elif row["stats"].get("own_void") and impulse["observed_ticks"] < 35:
+            elif row["stats"].get("own_void") and row["ticks"] - impulse["tick"] <= 35:
                 void_before_return += 1
             elif impulse["observed_ticks"] == 35:
                 complete += 1
@@ -78,13 +79,17 @@ def main():
     rows=records(a.bank/"duels.jsonl")
     pursuits=records(a.bank/"pursuit.jsonl")
     plan=json.loads((a.bank/"plan.json").read_text())
-    if len(rows)!=plan["duel_count"] or len(pursuits)!=plan["pursuit_count"]:
+    probes=records(a.bank/"diagnostic.jsonl")
+    if len(rows)!=plan["duel_count"] or len(pursuits)!=plan["pursuit_count"] or len(probes)!=plan["probe_count"]:
         raise ValueError("incomplete matched panel")
     ids={(r["label"],r["rival"],r["course"],r["cap"],r["seed"],r["side"]) for r in rows}
     if len(ids)!=len(rows):
         raise ValueError("duplicate matchup")
     a.output.mkdir()
     duel_tables(rows,a.output)
+    table(a.output/"diagnostic.csv",
+          (dict(label=label, repeated=repeated, **recovery_check(probes,label,repeated))
+           for label in ("Redirect","Guard") for repeated in (False,True)))
     with (a.output/"pursuit.csv").open("x") as stream:
         writer=csv.writer(stream)
         writer.writerow(("label","style","n","reach","server_reach","hit","median_reach_ticks","mean_sprint_takeoff"))
