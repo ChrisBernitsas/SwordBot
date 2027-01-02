@@ -21,6 +21,7 @@ from learning.native_shards import ShardedCollector
 from learning.nextgen_pilot import evaluation_jobs, references
 from learning.nextgen_rollout import play_cohort
 from learning.bedwars_terrain_curriculum import TerrainCurriculum
+from learning import elongated_overnight as elongated
 from learning.terrain_actor import attach_terrain, terrain_manifest
 from learning.terrain_overnight import GATE_SEED, GateState, OvernightReviews
 from learning.sustained_overnight import AuditGame
@@ -73,17 +74,19 @@ def evaluate(learners, references_, out, summary, iteration, pairs, stopping, ev
                     print(json.dumps(cell), file=summary)
 
 
-def resident_source(run, original, cuts=None):
+def resident_source(run, original, cuts=None, *, allow_interrupted=False):
     """Load full per-lineage states and the completed run's historical archive."""
     config = json.loads((run / "config.json").read_text())
     if Path(config["source"]).resolve() != original.resolve():
         raise ValueError("resident run was initialized from a different sustained run")
     with (run / "progress.jsonl").open() as log:
-        rows = [json.loads(line) for line in log]
-    final = rows[-1]
-    if final["kind"] != "finished":
+        rows = [json.loads(line) for line in log if line.endswith("\n")]
+    if rows and rows[-1]["kind"] == "finished":
+        iteration = rows[-1]["iteration"]
+    elif allow_interrupted:
+        iteration = max(int(path.stem.split("-")[-1]) for path in (run/"archive").glob("round-*.pt"))
+    else:
         raise ValueError("resident source has no clean final checkpoint marker")
-    iteration = final["iteration"]
     if cuts is not None and any(not 0 <= cut <= iteration for cut in cuts):
         raise ValueError("requested cut is outside the completed run")
 
@@ -104,8 +107,10 @@ def resident_source(run, original, cuts=None):
         bundle, path = (state, final_path) if cut == iteration else read(cut)
         learner = bundle["lineages"][i]
         update = next((r for r in reversed(rows) if r["kind"] == "update"
-                       and r["lineage"] == label and r["iteration"] == cut), None)
-        expected = config["initial_ticks"][label] if cut == 0 else None if update is None else update["ticks"]
+                       and r["lineage"] == label and r["iteration"] <= cut), None)
+        if update is None and cut and not allow_interrupted:
+            raise ValueError(f"missing lineage {label} update for round {cut}")
+        expected = config["initial_ticks"][label] if update is None else update["ticks"]
         if learner["ticks"] != expected:
             raise ValueError(f"resident lineage {label} round {cut} disagrees with progress")
         selected.append(learner)
@@ -159,6 +164,10 @@ def main():
                    help="enable staged overnight mode using a completed independent comparison directory")
     p.add_argument("--first-gate-seconds", type=int, default=900)
     p.add_argument("--gate-every-seconds", type=int, default=2700)
+    p.add_argument("--elongated-overnight", action="store_true",
+                   help="run the exact 30M pilot and independently gate elevated terrain progression")
+    p.add_argument("--elongated-resume", type=Path,
+                   help="resume the latest committed overnight bundle in a new output directory")
     p.add_argument("--execute",action="store_true")
     a = p.parse_args()
     if min(a.width,a.length,a.threads,a.iterations,a.seconds,a.checkpoint_every,a.eval_every,a.eval_pairs) < 1 or (
@@ -166,6 +175,12 @@ def main():
         p.error("positive bounds and a width divisible by at least two workers are required")
     if a.profile_every < 0:
         p.error("--profile-every must be nonnegative")
+    resumed = None
+    if a.elongated_resume:
+        if not a.elongated_overnight or a.resident_source or a.resident_cuts:
+            p.error("elongated resume requires the overnight mode and selects its own resident source")
+        a.elongated_resume = a.elongated_resume.resolve()
+        a.resident_source = a.elongated_resume
     if (a.resident_cuts or a.resident_source_b) and a.resident_source is None:
         p.error("--resident-cuts requires --resident-source")
     if a.resident_source_b and a.resident_cuts is None:
@@ -185,8 +200,17 @@ def main():
         p.error("use a positive P4 weight and an explicit terrain curriculum stage for overrides")
     if a.enchanted_kits and a.terrain_stage is None:
         p.error("enchanted kits require an explicit terrain curriculum stage")
+    pilot_decisions = 30_001_152
+    if a.elongated_overnight and (
+            a.terrain_stage != 1 or a.terrain_stage_b is not None or a.stage_gate_references or a.terrain_panel
+            or a.edge_mix or a.edge_mix_b or a.profile != "vanilla" or a.cps_profile != "wide"
+            or not a.synchronize_blocking or not a.unbreakable_equipment or not a.resident_source
+            or a.width != 1536 or a.length != 32 or a.decisions is not None
+            or a.seconds > 28_800 or a.iterations*a.width*a.length <= pilot_decisions):
+        p.error("elongated overnight mode requires the vanilla terrain pilot configuration and an 8 h maximum")
     configure = (None if a.terrain_stage is None else
-                 TerrainCurriculum(a.terrain_stage,a.terrain_limit,a.enchanted_kits,a.p4_script_weight,edge_mix=a.edge_mix))
+                 TerrainCurriculum(a.terrain_stage,a.terrain_limit,a.enchanted_kits,a.p4_script_weight,edge_mix=a.edge_mix,
+                                   elongated=a.elongated_overnight))
     configure_b = configure
     if a.terrain_stage_b is not None or a.edge_mix_b is not None:
         edge_mix_b = a.edge_mix if a.edge_mix_b is None else a.edge_mix_b
@@ -212,7 +236,8 @@ def main():
             p.error("source continuation counters and anchor checkpoints differ")
     else:
         primary_cuts = (a.resident_cuts[0],)*2 if a.resident_source_b else a.resident_cuts
-        states, prior_archive, cuts = resident_source(a.resident_source, a.source, primary_cuts)
+        states, prior_archive, cuts = resident_source(a.resident_source, a.source, primary_cuts,
+                                                    allow_interrupted=bool(a.elongated_resume))
         if a.resident_source_b:
             cut_b = a.resident_cuts[1]
             other_states, other_archive, other_paths = resident_source(a.resident_source_b, a.source, (cut_b,cut_b))
@@ -242,6 +267,21 @@ def main():
     source_iterations = [int(cut.stem.split("-")[-1]) for cut in cuts] if a.resident_source else []
     # A process restart builds a new arena bank; in-flight queues are not serialized.
     arena_seed = a.seed ^ int(cut_hashes[0][:12], 16) if cut_hashes and a.profile != "vanilla" else a.seed
+    independent = [elongated.Progress(), elongated.Progress()] if a.elongated_overnight else None
+    if a.elongated_resume:
+        prior = torch.load(cuts[0],map_location="cpu",weights_only=True)
+        resumed = prior["elongated_overnight"]
+        previous = json.loads((a.elongated_resume/"config.json").read_text())
+        for key in ("seed","width","length","workers","threads","seconds","iterations","terrain_radius",
+                    "p4_script_weight","terrain_limit","enchanted_kits","checkpoint_every","cps_profile"):
+            if previous[key] != getattr(a,key):
+                p.error(f"resume configuration changed: {key}")
+        independent = [elongated.Progress(**state) for state in resumed["lineages"]]
+        if resumed["elapsed"] >= a.seconds or not any(s.active for s in independent):
+            p.error("the saved run has exhausted its time budget or both lineages are stopped")
+        baseline_dir = Path(resumed["baseline"])
+        if not (baseline_dir/"metrics.json").is_file() and resumed["iteration"]:
+            p.error("saved overnight run is missing its original working baseline")
     gate_state = reviews = None
     gate_refs = {}
     if a.stage_gate_references:
@@ -254,7 +294,10 @@ def main():
         for path in gate_refs.values():
             load_actor(Path(path),None)
         gate_state = GateState(configure.stage,configure.rehearsal)
-    manifest = dict(vars(a),source=str(a.source.resolve()),output=str(a.output.resolve()),
+    manifest = dict(vars(a),elongated_resume=str(a.elongated_resume) if a.elongated_resume else None,
+                    pilot_decisions_per_lineage=pilot_decisions if independent else None,
+                    independent_gates=(dict(seed=elongated.SEED,pairs=elongated.PAIRS,interval=elongated.INTERVAL,
+                                            patience=elongated.PATIENCE) if independent else None),source=str(a.source.resolve()),output=str(a.output.resolve()),
                     library=str(a.library.resolve()),library_sha256=digest(a.library),
                     decisions_per_lineage=target,
                     resident_source=str(a.resident_source.resolve()) if a.resident_source else None,
@@ -268,7 +311,7 @@ def main():
                     source_iteration=0 if not source_iterations else
                         source_iterations[0] if len(set(source_iterations)) == 1 else None,
                     arena_seed=arena_seed,
-                    evaluation_cells_per_profile=0 if gate_state else 12*(len(panel)+(2 if a.resident_source else 0)),
+                    evaluation_cells_per_profile=0 if gate_state or independent else 12*(len(panel)+(2 if a.resident_source else 0)),
                     evaluation_cells_by_court={
                         f"stage-{configure.stage}":8*(len(panel)+(2 if a.resident_source else 0))
                     } if a.terrain_panel and configure else {},
@@ -278,6 +321,11 @@ def main():
                     gate_reference_sha256={k:digest(Path(v)) for k,v in gate_refs.items()},
                     independent_eval_seed=a.eval_seed,mix=[55,20,5,10,10],
                     caps=CPS_BANDS if a.cps_profile == "wide" else [50,30,20])
+    if independent:
+        missing = [str(path) for path in prior_archive.values() if not path.is_file()]
+        if missing:
+            p.error(f"missing {len(missing)} inherited snapshots, including {missing[0]}")
+        reviews = elongated.Reviews(a.output,a.artifact_root or str(Path.cwd()),asdict(profile_rules[a.profile]),a.workers)
     print(json.dumps(manifest,indent=2),flush=True)
     if not a.execute:
         return
@@ -298,7 +346,7 @@ def main():
                 torch.manual_seed(state["seed"])
                 attach_terrain(learner,a.terrain_radius)
         learners.append(learner)
-        if a.resident_source:
+        if a.resident_source and not resumed:
             name = f"{label}223" if int(state["ticks"] / 1e6 + .5) == 223 else f"{label}-source"
             if name in prior_archive:
                 selected_run = (a.resident_source_b or a.resident_source) if label == "B" else a.resident_source
@@ -309,7 +357,19 @@ def main():
                         if "terrain" in state else actor.state_dict(),frozen_path)
             prior_archive[name] = frozen_path
     frozen = {k:load_snapshot(v) for k,v in references().items()}
-    started = invoked if gate_state else monotonic()
+    started = invoked if gate_state or independent else monotonic()
+    if resumed:
+        started -= resumed["elapsed"]
+    iteration = resumed["iteration"] if resumed else 0
+    next_review = resumed["next_review"] if resumed else pilot_decisions
+    counters = list(resumed["decisions"]) if resumed else [0,0]
+    baseline_dir = (Path(resumed["baseline"]) if resumed and iteration else
+                    a.output/"gates"/"round-00000")
+    if resumed:
+        reviews.best = resumed["best"]
+    line_seeds = [arena_seed+i for i in range(2)]
+    if resumed:
+        line_seeds = [(arena_seed << 64) + (iteration << 2) + i for i in range(2)]
     stop = False
     stagnation = False
 
@@ -327,6 +387,9 @@ def main():
         path = a.output/"archive"/f"round-{iteration:05}.pt"
         atomic_save(dict(iteration=iteration, lineages=[terrain_manifest(s.state(),s.actor) for s in learners],
                          published={k:str(v) for k,v in published.items()},
+                         **(dict(elongated_overnight=dict(iteration=iteration,elapsed=monotonic()-started,
+                              lineages=[asdict(state) for state in independent],decisions=counters,
+                              baseline=str(baseline_dir),next_review=next_review,best=reviews.best)) if independent else {}),
                          **(dict(gate_state=asdict(gate_state),elapsed=monotonic()-started,
                                  decisions_per_lineage=decisions, arena_seed=arena_seed) if gate_state else {})), path)
         return path
@@ -354,40 +417,81 @@ def main():
         summaries = stack.enter_context((a.output/"evaluation-summary.jsonl").open("x",buffering=1))
         pool_context = stack.enter_context(ExitStack())
 
+        def open_pool(i):
+            settings = configure_b if i and not gate_state else configure
+            seed = arena_seed+i
+            if independent:
+                settings = replace(configure,stage=independent[i].stage)
+                seed = line_seeds[i]
+            return pool_context.enter_context(ShardedCollector(a.source,a.library,learners[i].actor,a.width,a.length,
+                a.workers,lineage=i,seed=seed,mixed=True,peer=learners[1-i].actor,
+                initial_archives=published,combat_rules=profile_rules[a.profile],cps_profile=a.cps_profile,
+                configure=settings))
+
         def open_pools():
-            return [pool_context.enter_context(ShardedCollector(a.source,a.library,learner.actor,a.width,a.length,
-                      a.workers,lineage=i,seed=arena_seed+i,mixed=True,peer=learners[1-i].actor,
-                      initial_archives=published,combat_rules=profile_rules[a.profile],cps_profile=a.cps_profile,
-                      configure=configure_b if i and not gate_state else configure))
-                    for i,learner in enumerate(learners)]
+            return [open_pool(i) if not independent or independent[i].active else None for i in range(2)]
+
+        def independent_review():
+            nonlocal next_review
+            checkpoint = save(iteration,published)
+            begin = monotonic()
+            metrics = reviews.run(independent,iteration,checkpoint,stopping,baseline_dir)
+            if metrics is None:
+                return
+            if iteration:
+                next_review = max(counters)+elongated.INTERVAL*a.width*a.length
+                for label, row in metrics.items():
+                    i = "AB".index(label)
+                    decision = independent[i].update(row,pilot=counters[i] == pilot_decisions)
+                    print(json.dumps(dict(kind="independent-gate",iteration=iteration,lineage=label,
+                          stage=independent[i].stage,active=independent[i].active,decision=decision,metrics=row)),file=log)
+                    if decision == "advance" or not independent[i].active:
+                        pools[i].close()
+                        pools[i] = None
+                        if independent[i].active and not stopping():
+                            line_seeds[i] = (arena_seed << 64) + (iteration << 2) + i
+                            pools[i] = open_pool(i)
+            directory = a.output/"gates"/f"round-{iteration:05d}"
+            (directory/"metrics.json").write_text(json.dumps(metrics,indent=2)+"\n")
+            print(json.dumps(dict(kind="gate-complete",iteration=iteration,wall_s=monotonic()-begin)),file=log)
+            save(iteration,published)
 
         published = dict(prior_archive)
-        iteration = decisions = 0
+        decisions = max(counters)
         pools = open_pools()
         if a.profile_every:
             print(json.dumps(dict(kind="setup",wall_s=monotonic()-started,
-                                  worker_initialization_s=[pool.setup for pool in pools])),file=log)
+                                  worker_initialization_s=[pool.setup if pool else None for pool in pools])),file=log)
         save(iteration, published)
         next_gate = a.first_gate_seconds
-        if not gate_state:
+        if independent:
+            if not iteration and not stopping():
+                independent_review()
+            elif decisions >= next_review and not stopping():
+                independent_review()
+        elif not gate_state:
             evaluation(iteration)
-        while decisions < target and not stopping():
-            length = min(a.length, (target-decisions)//a.width)
-            # Both rollouts sample from the same generation of the two policies.
-            batches = []
+        while decisions < target and not stopping() and any(pool is not None for pool in pools):
+            boundary = min(target,next_review) if independent else target
+            length = min(a.length, (boundary-decisions)//a.width)
+            batches = [None,None]
             round_start = monotonic()
             for i,pool in enumerate(pools):
-                batches.append(pool.collect(peer=learners[1-i].actor,rotate=bool(iteration and iteration%16==0),
-                                            archives=published,length=length))
+                if pool is not None:
+                    batches[i] = pool.collect(peer=learners[1-i].actor,rotate=bool(iteration and iteration%16==0),
+                                              archives=published,length=length)
             collection_end = monotonic()
             detailed = a.profile_every and (iteration == 0 or (iteration+1) % a.profile_every == 0)
             ppo_profiles = []
             for i,(s,batch) in enumerate(zip(learners,batches,strict=True)):
+                if batch is None:
+                    continue
+                counters[i] += a.width*length
                 ppo_profile = defaultdict(float) if detailed else None
                 result = update_fragment(s.actor,s.opt,s.critic,s.critic_opt,batch,a.seed+iteration*2+i,
                                          profile=ppo_profile)
                 if detailed:
-                    ppo_profiles.append(ppo_profile)
+                    ppo_profiles.append(dict(lineage="AB"[i],**ppo_profile) if independent else ppo_profile)
                 s.updates += 1
                 s.ticks += batch.ticks
                 courses = (dict(completed_courses=Counter(row["terrain_course"] for row in batch.completed))
@@ -396,24 +500,28 @@ def main():
                                 completed_opponent_cps=Counter(row["opponent_cps"] for row in batch.completed))
                            if a.cps_profile is not None else {})
                 print(json.dumps(dict(kind="update",lineage="AB"[i],iteration=iteration+1,
-                                      cumulative_decisions=decisions+a.width*length,ticks=s.ticks,sim_ticks=batch.ticks,
+                                      cumulative_decisions=counters[i],ticks=s.ticks,sim_ticks=batch.ticks,
                                       **courses,**cadence,**result)),file=log)
-            decisions += a.width*length
+            decisions = max(counters)
             iteration += 1
             span = monotonic()-round_start
-            for s in learners:
-                s.train_seconds += span/2
+            active_count = sum(b is not None for b in batches)
+            for s,b in zip(learners,batches,strict=True):
+                if b is not None:
+                    s.train_seconds += span/active_count
             print(json.dumps(dict(kind="round",iteration=iteration,seconds=monotonic()-started,
-                                  ticks_per_second=sum(b.ticks for b in batches)/span,
-                                  decisions_per_second=2*a.width*length/span,
+                                  ticks_per_second=sum(b.ticks for b in batches if b is not None)/span,
+                                  decisions_per_second=active_count*a.width*length/span,
                                   **(dict(collection_s=collection_end-round_start,
                                           ppo_wall_s=monotonic()-collection_end) if a.profile_every else {}),
                                   **(dict(stage=gate_state.stage,rehearsal=gate_state.rehearsal) if gate_state else {}))),file=log)
             if detailed:
-                print(json.dumps(dict(kind="profile",iteration=iteration,collection=[pool.profile for pool in pools],
+                print(json.dumps(dict(kind="profile",iteration=iteration,collection=[pool.profile if pool else None for pool in pools],
                                       ppo=ppo_profiles)),file=log)
             if iteration % a.checkpoint_every == 0:
                 for i,s in enumerate(learners):
+                    if batches[i] is None:
+                        continue
                     label = f'league-{"AB"[i]}-{iteration:05}'
                     if label in published:
                         label = f"{a.output.name}/{label}"
@@ -422,7 +530,9 @@ def main():
                                 if configure is not None else s.actor.state_dict(),path)
                     published[label] = path
                 save(iteration, published)
-            if gate_state and monotonic()-started >= next_gate and not stopping():
+            if independent and decisions == next_review and not stopping():
+                independent_review()
+            elif gate_state and monotonic()-started >= next_gate and not stopping():
                 checkpoint = save(iteration,published)
                 tested_stage = gate_state.stage
                 metrics = reviews.run(tested_stage,iteration,checkpoint,stopping)
@@ -442,13 +552,15 @@ def main():
                     if decision in ("advance","more-rehearsal") and not stopping():
                         pool_context.close()
                         pools = open_pools()
-            elif not gate_state and iteration % a.eval_every == 0 and not stopping():
+            elif not gate_state and not independent and iteration % a.eval_every == 0 and not stopping():
                 evaluation(iteration)
         save(iteration, published)
-        if not gate_state and iteration % a.eval_every and not stopping():
+        if not gate_state and not independent and iteration % a.eval_every and not stopping():
             evaluation(iteration)
         print(json.dumps(dict(kind="finished",iteration=iteration,decisions_per_lineage=decisions,matched=decisions==target,
+                              **(dict(decisions_by_lineage=dict(zip("AB",counters))) if independent else {}),
                               reason=("budget" if decisions == target else
+                                      "independent-gates" if independent and not any(s.active for s in independent) else
                                       "stagnation" if stagnation else
                                       "stop" if stop or (a.output/"STOP").exists() else "time"),
                               seconds=monotonic()-started)),file=log)

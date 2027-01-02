@@ -12,7 +12,7 @@ import torch
 
 from learning import combat_stage0_review as baseline
 from learning.bedwars_mixed import MixedJob
-from learning.bedwars_terrain_curriculum import KIT, contested_spawns, wide_bridge, wide_ledge
+from learning.bedwars_terrain_curriculum import KIT, contested_spawns, long_course, narrow_course, wide_bridge, wide_ledge
 from learning.combat_stage1_review import PlatformGame, RIVALS, edge, fight, platform
 from learning.nextgen_rollout import play_cohort
 from learning.sustained_resume import digest
@@ -113,6 +113,11 @@ def cps_fight(task):
             elif course in ("wide-bridge","wide-ledge"):
                 geometry = wide_ledge if course == "wide-ledge" else wide_bridge
                 world, spawns = geometry(i, room=6)
+                if seat:
+                    spawns = spawns[::-1]
+            elif course in ("elongated", "narrow"):
+                geometry = long_course if course == "elongated" else narrow_course
+                world, spawns = geometry(seed+i, held_out=True)
                 if seat:
                     spawns = spawns[::-1]
             elif course == "platform":

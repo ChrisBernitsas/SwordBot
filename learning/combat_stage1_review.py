@@ -48,7 +48,7 @@ class PlatformGame(ReviewGame):
         for i, state in enumerate(self.scheduler.duel.server):
             if state.on_ground:
                 self.initial_exit[i] = None
-            elif state.feet[1] < 4 and self.initial_exit[i] is None:
+            elif state.feet[1] < self.scheduler.duel._world.height and self.initial_exit[i] is None:
                 self.initial_exit[i] = self.ticks
         if self.outcome and self.outcome.reason is EndReason.VOID:
             for i in (0, 1):

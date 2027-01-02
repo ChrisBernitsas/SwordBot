@@ -349,3 +349,5 @@ The [CompMC private-duel menu](COMBAT-NEXT-MILESTONE.md#authorized-compmc-privat
 keeps KDK0 as the default and supports selecting another administrator-approved
 opponent in F12. F8 remains manual and the guard requires server confirmation
 of that exact private-duel opponent.
+
+The [elongated-terrain overnight runbook](ELONGATED-TERRAIN-OVERNIGHT.md) prepares a 30M-decision pilot from both Low245 bundles, independent advancement and stagnation gates, and an eight-hour cap. Keep the radius-two schema for this run and the promotion holdout sealed.
