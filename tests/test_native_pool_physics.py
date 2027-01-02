@@ -60,7 +60,8 @@ class NativePoolTest(unittest.TestCase):
                 from physics.terrain import elongated_platform
                 world, spawns = elongated_platform(distance=4, edge_margins=(1.2, 1.8),
                                                    rotated=(i + episode) % 2 == 0)
-                terrain = dict(terrain=world, terrain_spawns=spawns)
+                terrain = dict(terrain=world, terrain_spawns=spawns,
+                               approach_motion=((.12, .08), (-.06, -.05)))
             return Game(job, actor, {}, other=actor, training=True, measure=False, combat_rules=rules, **terrain), caps
 
         actor = new_actor(CombatSpec(3, 30, history=10))

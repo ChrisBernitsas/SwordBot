@@ -76,6 +76,8 @@ The [multiscale overnight review](MULTISCALE-OVERNIGHT-REVIEW.md) compares the L
 
 The [unified passive recorder](UNIFIED-PASSIVE-RECORDER.md) adds opt-in compressed client terrain, entity, inventory, protocol and policy evidence. Keep CompMC recording scoped to confirmed authorized private duels. Use the localhost fixture and provenance rules before interpreting captures.
 
+The [matched multiscale contested pilot](MULTISCALE-CONTESTED-PILOT.md) compares 12M-decision continuations from A-2147 and B-611. It keeps the redirection diagnostic outside the training population and carries the unified passive recorder into the multiscale private-duel build.
+
 ## 4. Environment
 - The current benchmark host reports Mac16,1, Apple M4 (4 performance and 6 efficiency cores), 24 GiB, macOS, arm64. The original handoff described an M4 Pro.
 - Java: Zulu 8 (x86_64, 1.8.0_502), an Oracle arm64 1.8 browser-plugin JRE (server.sh currently picks this one and

@@ -169,6 +169,7 @@ def main():
     p.add_argument("--gate-every-seconds", type=int, default=2700)
     p.add_argument("--elongated-overnight", action="store_true",
                    help="run the exact 30M pilot and independently gate elevated terrain progression")
+    p.add_argument("--varied-contested", action="store_true", help="shift 10 points to varied edge starts")
     p.add_argument("--elongated-resume", type=Path,
                    help="resume the latest committed overnight bundle in a new output directory")
     p.add_argument("--execute",action="store_true")
@@ -213,9 +214,11 @@ def main():
             or not a.width <= pilot_decisions <= overnight_pilot
             or a.seconds > 28_800 or (a.decisions is None and a.iterations*a.width*a.length <= pilot_decisions)):
         p.error("elongated overnight mode requires the vanilla terrain pilot configuration and an 8 h maximum")
+    if a.varied_contested and not a.elongated_overnight:
+        p.error("varied contested terrain requires elongated curriculum mode")
     configure = (None if a.terrain_stage is None else
                  TerrainCurriculum(a.terrain_stage,a.terrain_limit,a.enchanted_kits,a.p4_script_weight,edge_mix=a.edge_mix,
-                                   elongated=a.elongated_overnight))
+                                   elongated=a.elongated_overnight, varied_contested=a.varied_contested))
     configure_b = configure
     if a.terrain_stage_b is not None or a.edge_mix_b is not None:
         edge_mix_b = a.edge_mix if a.edge_mix_b is None else a.edge_mix_b
@@ -283,8 +286,8 @@ def main():
         resumed = prior["elongated_overnight"]
         previous = json.loads((a.elongated_resume/"config.json").read_text())
         for key in ("seed","width","length","workers","threads","seconds","iterations","decisions","terrain_radius",
-                    "p4_script_weight","terrain_limit","enchanted_kits","checkpoint_every","cps_profile","multiscale_terrain"):
-            if previous.get(key, False if key == "multiscale_terrain" else None) != getattr(a,key):
+                    "p4_script_weight","terrain_limit","enchanted_kits","checkpoint_every","cps_profile","multiscale_terrain","varied_contested"):
+            if previous.get(key, False if key in ("multiscale_terrain", "varied_contested") else None) != getattr(a,key):
                 p.error(f"resume configuration changed: {key}")
         independent = [elongated.Progress(**state) for state in resumed["lineages"]]
         if resumed["elapsed"] >= a.seconds or not any(s.active for s in independent):

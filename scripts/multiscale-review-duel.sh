@@ -15,7 +15,7 @@ case "${1:-}" in
     [[ $# == 1 ]] || exit 2
     flags=()
     if [[ $1 == compmc-install ]]; then flags+=(--install); fi
-    exec "$python" -B -m diagnostics.compmc_duel "${flags[@]}" --model-root ../SwordBot-terrain-fall \
+    exec "$python" -B -m diagnostics.compmc_duel ${flags[@]+"${flags[@]}"} --model-root ../SwordBot-terrain-fall \
       --extra-model A-ms611 "$models/A-611.pt" "A / multiscale working-best, +30M decisions" \
       --extra-model A-ms2147 "$models/A-2147.pt" "A / multiscale intermediate, +105.5M decisions" \
       --extra-model A-ms3683 "$models/A-3683.pt" "A / multiscale endpoint, +181.0M decisions" \

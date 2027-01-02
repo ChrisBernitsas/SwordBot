@@ -47,7 +47,7 @@ def prepare(model_root=ROOT, extra=()):
     catalog = {label: (category, model_root / filename, description)
                for label, (category, filename, description) in MODELS.items()}
     for label, filename, description in extra:
-        if (not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", label) or label in catalog
+        if (not re.fullmatch(r"[A-Za-z0-9-]{1,40}", label) or label in catalog
                 or not description.strip() or any(c in description for c in "\r\n\t")):
             raise ValueError(f"Invalid or duplicate extra policy label {label}")
         catalog[label] = ("Multiscale terrain", Path(filename).resolve(), description)

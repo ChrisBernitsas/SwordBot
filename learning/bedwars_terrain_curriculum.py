@@ -51,10 +51,11 @@ class TerrainCurriculum:
     rehearsal: int = 10
     edge_mix: str | None = None
     elongated: bool = False
+    varied_contested: bool = False
 
     def __post_init__(self):
         if (self.stage not in (0,1,2,3) or self.max_ticks < 1 or self.p4_script_weight < 1
-                or self.elongated and self.stage == 0
+                or self.elongated and self.stage == 0 or self.varied_contested and not self.elongated
                 or self.rehearsal not in (10,15,20) or self.edge_mix not in (None,"centered","contested")):
             raise ValueError("invalid terrain stage, cap, P4 weight or rehearsal share")
 
@@ -80,12 +81,16 @@ class TerrainCurriculum:
             )[self.stage]
             if self.edge_mix == "centered":
                 layouts = tuple("platform" if name == "edge" else name for name in layouts)
-        return Random(job.seed ^ 0x6AB932).choices(layouts, weights)[0]
+        course = Random(job.seed ^ 0x6AB932).choices(layouts, weights)[0]
+        if self.varied_contested and course == "bounded" and Random(job.seed ^ 0x48AF0).randrange(weights[0]) < 10:
+            return "edge"
+        return course
 
     def __call__(self, job):
         name = self.course(job)
         if name == "rehearsal":
             return job, {}
+        approach = ((0., 0.), (0., 0.))
         if name == "bounded":
             world, spawns = bounded_flat(), None
         elif name == "irregular":
@@ -101,7 +106,13 @@ class TerrainCurriculum:
         elif name == "edge":
             world, _ = terrain_stage(job, "platform")
             rng = Random(job.seed ^ 0x0C412)
-            spawns, _, _ = contested_spawns(world,rng.randrange(144),rng.randrange(2))
+            index, exposed = rng.randrange(144), rng.randrange(2)
+            if self.varied_contested:
+                spawns, _, _ = varied_contested_spawns(world, index, exposed)
+                approach = tuple((rng.choice((-.09, 0., .09, .16)), rng.choice((-.08, 0., .08)))
+                                 for _ in range(2))
+            else:
+                spawns, _, _ = contested_spawns(world, index, exposed)
         else:
             world, spawns = terrain_stage(job, name)
         options = tuple(KIT) if self.enchants else ("leather-wood","iron-wood")
@@ -110,7 +121,7 @@ class TerrainCurriculum:
                       else (rng.choice(options) for _ in job.hp))
         loadouts = tuple(replace(KIT[name], health=hp) for name,hp in zip(names,job.hp,strict=True))
         return replace(job, tick_limit=self.max_ticks, armor=names), dict(
-            terrain=world, terrain_spawns=spawns, loadouts=loadouts, administrative_limit=True,
+            terrain=world, terrain_spawns=spawns, approach_motion=approach, loadouts=loadouts, administrative_limit=True,
             guard_scripts=name!="bounded" and Random(job.seed ^ 0x771AB).random()<.5)
 
 
@@ -127,17 +138,26 @@ def wide_ledge(index, room=7):
     return replace(world,blocks=(slab,)), (near, (far[0],far[1]+1,far[2]))
 
 
-def contested_spawns(world, index, exposed):
+def varied_contested_spawns(world, index, exposed):
+    return contested_spawns(world, index, exposed, varied=True)
+
+
+def contested_spawns(world, index, exposed, *, varied=False):
     platform = world.platforms[0]
     axis = index % 2
     sign = (-1,1)[(index//2)%2]
     bounds = ((platform.x_min, platform.x_max),(platform.z_min, platform.z_max))
     margin = (.7,1.25,2.15)[(index//4)%3]
+    if varied:
+        margin = (.55, 1.1, 1.8, 2.7, 3.5, 4.5)[(index * 5 + index // 6) % 6]
     feet = [.5,float(world.height),.5]
     feet[2*axis] = bounds[axis][sign>0]-sign*margin
     inner = feet.copy()
     inner[2*axis] -= sign * (2.4, 3.0, 4.1)[(index//3)%3]
-    inner[2*(1-axis)] += (-.85,0.,.85)[index%3]
+    inner[2*(1-axis)] += ((-2., -1., 0., 1., 2.) if varied else (-.85,0.,.85))[index % (5 if varied else 3)]
+    if varied:
+        for i, (low, high) in enumerate(bounds):
+            inner[2*i] = min(high-.4, max(low+.4, inner[2*i]))
     seats = (tuple(feet),tuple(inner))
     return (seats if exposed == 0 else seats[::-1]), axis, sign
 

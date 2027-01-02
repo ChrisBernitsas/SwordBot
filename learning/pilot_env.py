@@ -129,21 +129,25 @@ def scenario(seed, flipped, max_rtt_ms, targeting, *, half_separation=(1.6, 2.4)
     if equipment_override is not None:
         equipment = [(armor, original[1], weapon)
                      for original, (armor, weapon) in zip(equipment, equipment_override, strict=True)]
-    # Positive radial motion is toward the other spawn. Positive lateral
-    # motion is to the left of that bearing, regardless of initial facing.
-    velocity = []
-    u, v = cos(angle), sin(angle)
-    for sign, (radial, lateral) in zip((1, -1), approach_motion, strict=True):
-        vx, vz = sign * (radial * u + lateral * v), sign * (radial * v - lateral * u)
-        velocity.append((vx or 0., -.0784, vz or 0.))
     if terrain_spawns is not None:
         if terrain is None or len(terrain_spawns) != 2 or any(len(feet) != 3 for feet in terrain_spawns):
             raise ValueError("expected two terrain spawn coordinates")
         ax, _, az = terrain_spawns[0]
         bx, _, bz = terrain_spawns[1]
         yaw = degrees(atan2(ax-bx, bz-az))
-        if any(radial or lateral for radial,lateral in approach_motion):
-            raise ValueError("terrain spawn overrides require zero starting horizontal motion")
+    # Positive radial motion is toward the other spawn. Positive lateral
+    # motion is to the left of that bearing, regardless of initial facing.
+    velocity = []
+    u, v = cos(angle), sin(angle)
+    if terrain_spawns is not None:
+        separation = hypot(bx-ax, bz-az)
+        if separation <= 0 and any(radial or lateral for radial,lateral in approach_motion):
+            raise ValueError("terrain approach motion requires distinct horizontal spawns")
+        if separation:
+            u, v = (bx-ax)/separation, (bz-az)/separation
+    for sign, (radial, lateral) in zip((1, -1), approach_motion, strict=True):
+        vx, vz = sign * (radial * u + lateral * v), sign * (radial * v - lateral * u)
+        velocity.append((vx or 0., -.0784, vz or 0.))
     height = terrain.height if terrain is not None else 4
     feet = terrain_spawns if terrain_spawns is not None else ((-x, height, -z), (x, height, z))
     grounded = tuple(terrain is None or terrain.move(pos, (0., -.01, 0.)).clipped_y for pos in feet)
